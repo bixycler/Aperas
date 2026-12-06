@@ -1,14 +1,22 @@
 ---
 name: oxigraph
 description: >-
-  Reference for Oxigraph, an embeddable Rust RDF/SPARQL graph database, used here via
-  its Node.js/WASM package (`oxigraph` on npm) as ApeironNgn's storage engine. Use whenever
-  the user mentions Oxigraph, an embedded/in-process RDF or triple store, SPARQL in Node.js,
-  `@rdfjs/data-model`, or ApeironNgn's substrate specifically — even if they don't say
-  "Oxigraph" by name.
+  Reference for Oxigraph, an embeddable Rust RDF/SPARQL graph database, and for its Node.js/WASM
+  package (`oxigraph` on npm), which was ApeironNgn's storage engine until the cutover of
+  2026-10-24. The live engine is now the in-house JavaScript ApeironNgn; Oxigraph survives only on
+  the `oxigraph` branch of the Aperas repository. Use it when working on that branch, reading the
+  history of the engine, comparing engines (the reference side of the differential harness), or
+  when the user mentions Oxigraph, an embedded RDF/triple store, SPARQL in Node.js,
+  `@rdfjs/data-model`, or why the WASM route was left. Not for the live engine: for that, read the
+  core design.
 ---
 
 # Oxigraph Skill
+
+**Status.** Oxigraph is no longer the engine of Aperas. The in-house JavaScript ApeironNgn replaced
+it at the cutover of 2026-10-24, and the Oxigraph code lives only on the `oxigraph` branch. The WASM
+boundary and its memory behaviour are why the route was left; the history of the engine records it.
+What follows describes Oxigraph as that branch used it.
 
 Oxigraph is an open-source graph database written in Rust implementing SPARQL 1.1. It ships three
 ways: a native Rust crate (with a RocksDB-backed persistent storage option), a standalone CLI/server

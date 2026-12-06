@@ -117,7 +117,7 @@ describe('profile and view commands', () => {
   describe('zoom', () => {
     test('sets the root of the view and unfolds the node, and answers the node\'s path, label and title', () => {
       const r = runZoom(fx.store, 'cmd_demo/beta.md', resolveTreeView(fx.store, 'mine'));
-      assert.deepEqual(r, { id: c.betaArt, view: 'mine', path: 'cmd_demo/beta.md', label: 'ArtifactNode', title: 'beta.md  ║  Beta intro.' });
+      assert.deepEqual(r, { id: c.betaArt, view: 'mine', path: 'cmd_demo/beta.md', address: 'aperas://tree/cmd_demo/beta.md', label: 'ArtifactNode', title: 'beta.md  ║  Beta intro.' });
       assert.ok(unfoldsOf('mine').includes(c.betaArt));
     });
 

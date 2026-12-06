@@ -2,15 +2,15 @@
 // sweep, the sweeps (a vacuous container, an unreachable tombstone: the engine's sweep of each graph) at boot, reload, clobber and shutdown, the standing link warning at boot
 // and reload, the divergence guard (a flush refused when a file of the mirror changed outside, `flush --clobber` and `reload --discard` as the two ways out),
 // the thread size cap, and the stop. The service is real, started from source in a scratch directory (`support/serviceHarness.ts`); the runtime directory, the port
-// and both roots are asserted to be scratch ones before anything starts, and the last case finds no process left. The cases share the service and run in order;
+// and the project is asserted to be scratch ones before anything starts, and the last case finds no process left. The cases share the service and run in order;
 // the shutdowns and the second boot come last. The timers of the graphs are in `flush.test.ts`, which sets their intervals through the table of settings; the idle exit after
 // 30 minutes is not reached here, and `ops.test.ts` names it as waived. An unfold of an id no node has is no sweep's: it is logged as an id referenced and never defined.
 import { describe, test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { makeFixtureStore, type FixtureStore } from '../support/fixture.ts';
-import { buildCorpus, writeArtifact, type Corpus } from '../support/commandsCorpus.ts';
+import { SCRATCH_PROJECT_ID, makeFixtureStore, type FixtureStore } from '../support/fixture.ts';
+import { buildCorpus, ingestThreadDocument, writeArtifact, type Corpus } from '../support/commandsCorpus.ts';
 import {
   assertIsolated, dumpMirror, isolateService, leftoverProcesses, rawRequest, readMirrorFile, serviceLog, startService, stopService, withStderr, writeMirrorFile,
   type ServiceIsolation,
@@ -44,11 +44,11 @@ interface Seed {
   ghost: string;
   /** One artifact and one list with a live item per sweep that runs after the boot: remove both and the sweep has something to count. */
   fodder: Fodder[];
-  /** The thread artifact `.threads/t.md`, over the cap. */
+  /** The thread document `.threads/t.md` (the stored path `t.md` in the threads graph), over the cap. */
   thread: string;
   /** The `BlockNode.jsonld` of the mirror as it is after the boot sweeps with the dropped link restored: what a repair of the mirror outside would leave. */
   goodBytes: string;
-  /** The `.state/TreeView.jsonld` of the mirror before the boot sweeps: the view unfolds the ghost. */
+  /** The `.views/TreeView.jsonld` before the boot sweeps: the view unfolds the ghost. */
   staleState: string;
 }
 
@@ -79,10 +79,7 @@ function buildSeed(fx: FixtureStore): Seed {
     runIngest(fx.store, [artifactPath], true, false);
     fodder.push({ artifactPath, ...addList(fx.store, c.alpha, `fodder ${k}`, false) });
   }
-  writeArtifact(fx, '.threads/t.md', '# T\n\n- a\n- b\n- c\n');
-  runIngest(fx.store, ['.threads/t.md'], true, false);
-  const thread = fx.store.maps.liveAtPath('.threads/t.md');
-  if (!thread) throw new Error('The thread artifact was not ingested.');
+  const thread = ingestThreadDocument(fx, 't.md', '# T\n\n- a\n- b\n- c\n');
 
   const vacuous = addList(fx.store, c.alpha, 'gone', true).list;
   const orphanNode = createNode(fx.store, `BlockNode:${generateNodeId()}`, { under: c.alpha }) as unknown as BlockNode;
@@ -93,7 +90,7 @@ function buildSeed(fx: FixtureStore): Seed {
   const view = resolveTreeView(fx.store) as unknown as TreeView;
   view.unfolds = [...((view.unfolds as unknown as ApeironNode[] | undefined) ?? []), ghostId] as unknown as ApeironNode[];
 
-  // The mirrors are written under a root of their own: the relative mapping of the fixture puts `Apeiron/` and `Apeiron/.state/` under it.
+  // The mirrors are written under a root of their own: the relative mapping of the fixture puts `Apeiron/`, `.threads/Apeiron/` and `.views/` under it.
   const variants = join(fx.root, 'variants');
   dumpEngineMirror(fx.store.engine, variants, fx.store.mapping);
 
@@ -108,7 +105,7 @@ function buildSeed(fx: FixtureStore): Seed {
   dumpEngineMirror(g.engine, clean, newDb().mapping);
   return {
     c, orphan: orphanNode.id, vacuous, ghost: ghostId, fodder, thread, goodBytes: readFileSync(join(clean, 'Apeiron', 'BlockNode.jsonld'), 'utf-8'),
-    staleState: readFileSync(join(variants, 'Apeiron', '.state', 'TreeView.jsonld'), 'utf-8'),
+    staleState: readFileSync(join(variants, '.views', 'TreeView.jsonld'), 'utf-8'),
   };
 }
 
@@ -118,8 +115,8 @@ describe('service lifecycle', () => {
   let seed: Seed;
   let brokenBytes = '';
   const req = <T>(r: ServiceRequest): Promise<T> => request<T>(r);
-  const stateFile = (kind: string): string => readFileSync(join(fx.apeironRoot, '.state', `${kind}.jsonld`), 'utf-8');
-  const writeStateFile = (kind: string, text: string): void => writeFileSync(join(fx.apeironRoot, '.state', `${kind}.jsonld`), text, 'utf-8');
+  const stateFile = (kind: string): string => readFileSync(join(fx.viewsRoot, `${kind}.jsonld`), 'utf-8');
+  const writeStateFile = (kind: string, text: string): void => writeFileSync(join(fx.viewsRoot, `${kind}.jsonld`), text, 'utf-8');
   const hasGcLine = (counts: string): boolean => serviceLog(iso).some((l) => l.includes(`Startup GC: cleaned ${counts}.`));
   const danglingLine = (id: string): boolean => serviceLog(iso).some((l) => /WARNING: \d+ id\(s\) referenced and never defined/.test(l) && l.includes(id));
   const fail = async (r: ServiceRequest): Promise<string> => {
@@ -151,11 +148,11 @@ describe('service lifecycle', () => {
       assert.throws(() => assertIsolated({ ...iso, port: 2736 }), /working service|not the scratch/);
       assert.throws(() => assertIsolated({ ...iso, runDir: iso.ambient.runDir }), /not the scratch|working one/);
       assert.throws(() => assertIsolated({ ...iso, ambient: { ...iso.ambient, port: iso.port } }), /working service's/);
-      const saved = process.env.APERAS_APEIRON_ROOT;
+      const saved = process.env.APERAS_CWD;
       try {
-        process.env.APERAS_APEIRON_ROOT = join(fx.root, '..', 'elsewhere');
-        assert.throws(() => assertIsolated(iso), /not the scratch ones/);
-      } finally { process.env.APERAS_APEIRON_ROOT = saved; }
+        process.env.APERAS_CWD = join(fx.root, '..'); // the caller's directory is elsewhere: the walk-up no longer finds the scratch config
+        assert.throws(() => assertIsolated(iso), /There is no graph|not the scratch|outside the scratch/);
+      } finally { process.env.APERAS_CWD = saved; }
       assertIsolated(iso);
     });
 
@@ -166,10 +163,10 @@ describe('service lifecycle', () => {
   });
 
   describe('the start, on a mirror with something to sweep', () => {
-    test('start spawns one service bound to the scratch roots and leaves a ready lock', async () => {
+    test('start spawns one service bound to the scratch project and leaves a ready lock', async () => {
       const pid = await startService(iso);
       const lock = readLock()!;
-      assert.deepEqual([lock.pid, lock.status, lock.apeironRoot, lock.artifactsRoot, lock.httpPort], [pid, 'ready', fx.apeironRoot, fx.artifactsRoot, iso.port]);
+      assert.deepEqual([lock.pid, lock.status, lock.projectId, lock.pairs, lock.httpPort], [pid, 'ready', SCRATCH_PROJECT_ID, [{ apeiron: fx.apeironRoot, artifacts: fx.artifactsRoot }, { apeiron: fx.threadsApeiron, artifacts: fx.threadsArtifacts }, { apeiron: fx.viewsRoot, artifacts: '' }], iso.port]);
       assert.ok(leftoverProcesses(iso).includes(pid), 'the pid of the lock is among the processes of the scratch service');
       assert.equal(await ping(), true);
     });
@@ -305,18 +302,18 @@ describe('service lifecycle', () => {
       assert.ok(res.ok && res.conflict === undefined, JSON.stringify(res));
     });
 
-    test('a file of the state mirror changed outside refuses the flush of the state alone, names it, and flush --clobber is the way out', async () => {
-      await req({ op: 'unfold', ref: 'cmd_demo/alpha.md', showTombstoned: false, flush: false, reload: false }); // the default view: the state mirror is pending
+    test('a file of the views graph changed outside refuses the flush of that graph alone, names it, and flush --clobber is the way out', async () => {
+      await req({ op: 'unfold', ref: 'cmd_demo/alpha.md', showTombstoned: false, flush: false, reload: false }); // the default view: the views graph is pending
       const external = stateFile('TreeView') + '\n';
       writeStateFile('TreeView', external);
       const error = await fail({ op: 'flush', clobber: false });
-      assert.ok(error.startsWith('Refusing to flush: .state/TreeView.jsonld changed on disk since this service last read it'), error);
+      assert.ok(error.startsWith('Refusing to flush: views.scratch.test: TreeView.jsonld changed on disk since this service last read it'), error);
       assert.ok(error.includes(CONFLICT_RESOLUTION_HINT));
       assert.equal(stateFile('TreeView'), external, 'the file the outside wrote is untouched');
       const res = await rawRequest({ op: 'ping' });
-      assert.ok(res.ok && res.conflict?.state?.startsWith('.state/TreeView.jsonld changed on disk') && res.conflict.content === undefined, JSON.stringify(res));
+      assert.ok(res.ok && res.conflict?.state?.startsWith('views.scratch.test: TreeView.jsonld changed on disk') && res.conflict.content === undefined, JSON.stringify(res));
       const { stderr } = await withStderr(() => req({ op: 'ping' }));
-      assert.ok(stderr.some((l) => l.startsWith('[ApeironNgn service] UNRESOLVED CONFLICT (.state mirror): .state/TreeView.jsonld')), stderr.join('\n'));
+      assert.ok(stderr.some((l) => l.startsWith('[ApeironNgn service] UNRESOLVED CONFLICT (project graphs): views.scratch.test: TreeView.jsonld')), stderr.join('\n'));
       assert.equal((await req<{ clobbered: boolean }>({ op: 'flush', clobber: true })).clobbered, true);
       assert.notEqual(stateFile('TreeView'), external);
       const after = await rawRequest({ op: 'ping' });

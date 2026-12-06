@@ -103,6 +103,7 @@ def build(out, reference_code, port, workdir):
             h.write(json.dumps(docs, indent=2, ensure_ascii=False) + "\n")
     os.makedirs(side.artifacts)
     os.makedirs(side.xdg_config)
+    harness.place_config(side, workdir)   # none for the reference code; the config of a scratch project for code that reads its project (the snapshot being built has no config of its own)
     world = harness.World(workdir)
     harness.assert_isolated(side, world)
     started = False
@@ -127,7 +128,7 @@ def build(out, reference_code, port, workdir):
         aperas(side, ["track", "--no-prompt", "--flush"] + list(files))
         aperas(side, ["ingest", "--no-prompt", "--flush"] + list(files))
         # A thread is made by holders, as the real graph's are (the track and the ingest leave the hidden folder `.threads` out). The reference marks the state of the
-        # threads graph dirty on a write to a view only, so the thread is written to `.state/` with the first view.
+        # threads graph dirty on a write to a view only, so the thread is written to `.state/` with the first view. Code that has the threads graph reads `.threads/...` as its alias.
         turn = ".threads/coder.md/Coder-thread/topic/task/Turn-1"
         aperas(side, ["resolve", "--create-holder", turn, "--titles", "# Coder thread", "## topic", "### task", "#### Turn 1", "--flush"])
         aperas(side, ["insert", turn, "--flush"], stdin="- **Ask**: do the thing\n- **Report**: done\n")
@@ -141,8 +142,8 @@ def build(out, reference_code, port, workdir):
     if left:
         raise harness.Failure("processes left: %s" % left)
     os.makedirs(out)
-    for sub in ("Apeiron", "artifacts"):
-        shutil.copytree(os.path.join(side.root, sub), os.path.join(out, sub), symlinks=True)
+    harness.copy_side_legacy(side, os.path.join(out, "Apeiron"))   # the files of the project graphs of code that has them are put in `.state/` in the older layout, where a snapshot holds them
+    shutil.copytree(side.artifacts, os.path.join(out, "artifacts"), symlinks=True)
     add_ghost(os.path.join(out, "Apeiron"))
     return out
 

@@ -48,6 +48,7 @@ export interface RenderLinkItem {
   hiddenCount?: number;
   starred?: boolean;
   zoomPath?: string;
+  zoomAddress?: string;
   pointerTarget?: string;
   tombstonedAt?: string;
   children: RenderItem[];

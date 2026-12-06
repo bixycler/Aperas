@@ -1,27 +1,30 @@
 // The isolation and the lifecycle of the ApeironNgn service for the tests of the group `service/` (planning/core.md, Batch 11, step 10 for step 8).
 //
-// A test file gets a fixture store (`makeFixtureStore`: scratch Apeiron and artifacts roots), builds the mirror it wants in them, then calls
-// `isolateService(fx)`, which moves the three things that name a service to the scratch directory: the runtime directory (`XDG_RUNTIME_DIR`, which holds the
-// socket, the lock, the token and the log), the HTTP port (`APERAS_HTTP_PORT`, a free port chosen here) and, through the fixture, the two roots. `startService` and
+// A test file gets a fixture store (`makeFixtureStore`: a scratch project with its `aperas.config.json`, Apeiron and artifacts), builds the mirror it wants in it, then calls
+// `isolateService(fx)`, which moves the three things that name a service to the scratch directory: the runtime directory (`runtimeDir` of the scratch config, which holds the
+// socket, the lock, the token and the log; `XDG_RUNTIME_DIR` is moved there too), the HTTP port (`httpPort` of the scratch config, a free port chosen here) and, through the fixture, the project itself (`APERAS_CWD`). `startService` and
 // `stopService` assert all of it again, and only then start or signal anything, so a test that has not isolated cannot reach the working service: its socket,
 // its lock and its port are never named. The service is the real one, started the way `aperas service start` starts it (`runStart`: claim the lock, spawn
 // `service.ts` under `tsx`, wait for the ping). It is stopped with SIGTERM on the pid its own scratch lock names, after the lock's socket is checked to be the scratch socket.
 import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer, connect } from 'node:net';
 import { join, relative, isAbsolute } from 'node:path';
-import { resolveEffectiveApeironRoot, resolveEffectiveArtifactsRoot } from '@aperas/core/graphConfig';
+import { resolveProjectConfig } from '@aperas/core/graphConfig';
 import { dumpMirror as dumpEngineMirror } from '@aperas/core/shell/mirrorDump';
 import { runStart } from '../../kgService';
 import { getRunDir, getSocketPath, getLockPath, getTokenPath, readLock, resolveHttpPort, isProcessAlive } from '../../service/serviceLock';
-import { ping } from '../../service/serviceClient';
-import { encodeMessage, decodeMessage, type ServiceRequest, type ServiceResponse } from '../../service/serviceProtocol';
+import { ping, clientIdentity, lockIdentity, projectIdentityOf, sameProject } from '../../service/serviceClient';
+import { encodeMessage, decodeMessage, type ClientIdentity, type ServiceRequest, type ServiceResponse } from '../../service/serviceProtocol';
 import { assertNotRealMirror, type FixtureStore } from './fixture.ts';
 
 /** The default port of a service of the working checkout; a test service never uses it. */
 const DEFAULT_SERVICE_PORT = 2736;
 
-export interface ServiceIsolation {
-  fx: FixtureStore;
+/** What the harness needs of a scratch project: the directory and the config. A `FixtureStore` is one, and so is the project of two mirrors of `severalMirrors.ts`. */
+export type ScratchProject = Pick<FixtureStore, 'root' | 'configPath'>;
+
+export interface ServiceIsolation<F extends ScratchProject = FixtureStore> {
+  fx: F;
   /** The run directory the test service uses: `<scratch>/run/aperas`. */
   runDir: string;
   port: number;
@@ -46,20 +49,33 @@ async function freePort(): Promise<number> {
   });
 }
 
-/** Points the run directory and the port at the scratch directory of `fx` and asserts the result. `threadSizeCap` is set in the environment too, for the service to read at boot. */
-export async function isolateService(fx: FixtureStore, options: { threadSizeCap?: number } = {}): Promise<ServiceIsolation> {
+/** Reads the scratch config of `fx`, merges the top-level keys of `patch` into it and writes it back; the `graphs` list is kept unless `patch` gives one. */
+export function updateScratchConfig(fx: ScratchProject, patch: Record<string, unknown>): void {
+  const current = JSON.parse(readFileSync(fx.configPath, 'utf-8')) as Record<string, unknown>;
+  writeFileSync(fx.configPath, JSON.stringify({ ...current, ...patch }, null, 2) + '\n', 'utf-8');
+}
+
+/** Points the run directory and the port at the scratch directory of `fx`, through the scratch config, and asserts the result. `threadSizeCap` is set in the environment too, for the service to read at boot.
+ *  The run directory is named outright (`runtimeDir` of the config, the second rung of the precedence; `APERAS_RUNTIME_DIR` and `APERAS_HTTP_PORT` are taken out of this process's environment, so that the config
+ *  is the rung that answers), and `XDG_RUNTIME_DIR` is moved under the scratch directory as well, so that even the default run directory (`$XDG_RUNTIME_DIR/<projectId>-aperas-<uid>`) of a process that lost the setting
+ *  would lie in the scratch directory. `ambient` is what the scratch config resolved before: the default run directory of its project and the port of the environment or the built-in one. */
+export async function isolateService<F extends ScratchProject>(fx: F, options: { threadSizeCap?: number } = {}): Promise<ServiceIsolation<F>> {
+  delete process.env.APERAS_RUNTIME_DIR;
+  delete process.env.APERAS_HTTP_PORT;
   const ambient = { runDir: getRunDir(), port: resolveHttpPort() };
   process.env.XDG_RUNTIME_DIR = join(fx.root, 'run');
-  process.env.APERAS_HTTP_PORT = String(await freePort());
+  const runDir = join(fx.root, 'run', 'aperas');
+  const port = await freePort();
+  updateScratchConfig(fx, { httpPort: port, runtimeDir: runDir });
   if (options.threadSizeCap !== undefined) process.env.APERAS_THREAD_SIZE_CAP = String(options.threadSizeCap);
-  const iso: ServiceIsolation = { fx, runDir: join(fx.root, 'run', 'aperas'), port: Number(process.env.APERAS_HTTP_PORT), ambient };
+  const iso: ServiceIsolation<F> = { fx, runDir, port, ambient };
   assertIsolated(iso);
   process.once('exit', () => { try { killScratchService(iso); } catch { /* the process is ending */ } });
   return iso;
 }
 
-/** Throws unless the runtime directory, the socket, the lock, the token, the port and both roots are the scratch ones and none is the working service's or the real mirror's. */
-export function assertIsolated(iso: ServiceIsolation): void {
+/** Throws unless the runtime directory, the socket, the lock, the token, the port and the project are the scratch ones and none is the working service's or the real mirror's. */
+export function assertIsolated(iso: ServiceIsolation<ScratchProject>): void {
   const { fx } = iso;
   const fail = (what: string): never => { throw new Error(`Refusing to touch a service: ${what}`); };
   if (getRunDir() !== iso.runDir) fail(`the run directory is ${getRunDir()}, not the scratch ${iso.runDir}`);
@@ -69,17 +85,18 @@ export function assertIsolated(iso: ServiceIsolation): void {
   }
   if (resolveHttpPort() !== iso.port) fail(`the port is ${resolveHttpPort()}, not the scratch ${iso.port}`);
   if (iso.port === DEFAULT_SERVICE_PORT || iso.port === iso.ambient.port) fail(`the port ${iso.port} is the working service's`);
-  const apeiron = resolveEffectiveApeironRoot();
-  const artifacts = resolveEffectiveArtifactsRoot();
-  if (apeiron !== fx.apeironRoot || artifacts !== fx.artifactsRoot) fail(`the roots are ${apeiron} and ${artifacts}, not the scratch ones`);
-  for (const root of [apeiron, artifacts]) {
-    assertNotRealMirror(root);
-    if (!isInside(root, fx.root)) fail(`the root ${root} is outside the scratch directory ${fx.root}`);
+  const project = resolveProjectConfig();
+  if (project.configPath !== fx.configPath) fail(`the config is ${project.configPath}, not the scratch ${fx.configPath}`);
+  for (const mirror of project.mirrors) {
+    for (const root of [mirror.apeiron, mirror.artifacts ?? fx.root]) {
+      assertNotRealMirror(root);
+      if (root !== fx.root && !isInside(root, fx.root)) fail(`the root ${root} is outside the scratch directory ${fx.root}`);
+    }
   }
 }
 
 /** Starts the service the way `aperas service start` does; refuses to run if anything is listening or locked in the scratch run directory already. Returns the pid of the service. */
-export async function startService(iso: ServiceIsolation, options: { startAnyway?: boolean } = {}): Promise<number> {
+export async function startService(iso: ServiceIsolation<ScratchProject>, options: { startAnyway?: boolean } = {}): Promise<number> {
   assertIsolated(iso);
   if (readLock() !== null) throw new Error(`A lock already exists in the scratch run directory ${iso.runDir}`);
   if (await ping()) throw new Error(`Something already answers on the scratch socket ${getSocketPath()}`);
@@ -88,7 +105,8 @@ export async function startService(iso: ServiceIsolation, options: { startAnyway
   try { await runStart(options); } finally { console.log = log; }
   const lock = readLock();
   if (!lock || lock.status !== 'ready') throw new Error(`The service did not leave a ready lock: ${JSON.stringify(lock)}`);
-  if (lock.socketPath !== getSocketPath() || lock.apeironRoot !== iso.fx.apeironRoot || lock.artifactsRoot !== iso.fx.artifactsRoot || lock.httpPort !== iso.port) {
+  const served = lockIdentity(lock);
+  if (lock.socketPath !== getSocketPath() || served === null || !sameProject(served, projectIdentityOf(resolveProjectConfig())) || lock.httpPort !== iso.port) {
     killScratchService(iso);
     throw new Error(`The service bound to something other than the scratch: ${JSON.stringify(lock)}`);
   }
@@ -96,16 +114,17 @@ export async function startService(iso: ServiceIsolation, options: { startAnyway
 }
 
 /**
- * Writes the table of settings of the graphs (`aperas.config.json` in the scratch directory, which the service finds above the mirror): the flush interval of each graph, in
- * milliseconds. The service reads it at its start; a case sets an interval of a few hundred milliseconds so that a timer is reached by the setting and not by waiting for the default.
+ * Sets the flush intervals of the scratch project, in milliseconds: `main` is the `flushIntervalMs` of the record of its mirror (the scratch config, which the service reads at its start), and
+ * `projectGraphs` the interval of the two project graphs, the threads graph and the views graph, which no config sets in the implicit form: the test hook `APERAS_TEST_STATE_FLUSH_MS` of the service, in the
+ * environment the service is started with. A case sets an interval of a few hundred milliseconds so that a timer is reached by the setting and not by waiting for the default.
  */
-export function writeGraphIntervals(fx: FixtureStore, intervals: Record<string, number>): void {
-  const graphs = Object.fromEntries(Object.entries(intervals).map(([graph, flushIntervalMs]) => [graph, { flushIntervalMs }]));
-  writeFileSync(join(fx.root, 'aperas.config.json'), JSON.stringify({ graphs }, null, 2), 'utf-8');
+export function writeGraphIntervals(fx: FixtureStore, intervals: { main?: number; projectGraphs?: number }): void {
+  if (intervals.main !== undefined) updateScratchConfig(fx, { graphs: [{ apeiron: 'Apeiron', artifacts: 'artifacts', flushIntervalMs: intervals.main }] });
+  if (intervals.projectGraphs !== undefined) process.env.APERAS_TEST_STATE_FLUSH_MS = String(intervals.projectGraphs);
 }
 
 /** The pid the scratch lock names, after checking that the lock is the scratch one. */
-function scratchPid(iso: ServiceIsolation): number | null {
+function scratchPid(iso: ServiceIsolation<ScratchProject>): number | null {
   assertIsolated(iso);
   const lock = readLock();
   if (!lock) return null;
@@ -114,12 +133,12 @@ function scratchPid(iso: ServiceIsolation): number | null {
 }
 
 /** SIGKILL on the scratch service, synchronously: the safety net at the exit of the test process. */
-function killScratchService(iso: ServiceIsolation): void {
+function killScratchService(iso: ServiceIsolation<ScratchProject>): void {
   for (const pid of leftoverProcesses(iso)) { try { process.kill(pid, 'SIGKILL'); } catch { /* gone */ } }
 }
 
 /** Stops the scratch service with SIGTERM (its own graceful shutdown: sweep, flush, clear the lock) and waits for the process to be gone. Returns false if none was running. */
-export async function stopService(iso: ServiceIsolation, timeoutMs = 10_000): Promise<boolean> {
+export async function stopService(iso: ServiceIsolation<ScratchProject>, timeoutMs = 10_000): Promise<boolean> {
   const pid = scratchPid(iso);
   if (pid === null) return false;
   process.kill(pid, 'SIGTERM');
@@ -131,10 +150,10 @@ export async function stopService(iso: ServiceIsolation, timeoutMs = 10_000): Pr
   return true;
 }
 
-/** The pids of the processes of a service of this scratch directory: a command line with `service.ts` and, in the environment the service was started with, the scratch Apeiron root. Linux only. */
-export function leftoverProcesses(iso: ServiceIsolation): number[] {
+/** The pids of the processes of a service of this scratch project: a command line with `service.ts` and, in the environment the service was started with, `APERAS_CWD` set to the scratch project. Linux only. */
+export function leftoverProcesses(iso: ServiceIsolation<ScratchProject>): number[] {
   if (!existsSync('/proc/self/environ')) return [];
-  const needle = `APERAS_APEIRON_ROOT=${iso.fx.apeironRoot}\0`;
+  const needle = `APERAS_CWD=${iso.fx.root}\0`;
   const pids: number[] = [];
   for (const name of readdirSync('/proc')) {
     if (!/^\d+$/.test(name) || Number(name) === process.pid) continue;
@@ -147,12 +166,14 @@ export function leftoverProcesses(iso: ServiceIsolation): number[] {
   return pids;
 }
 
-/** One request on the scratch socket, answered whole (`request` of the client returns the result only and prints the standing warnings). */
-export function rawRequest(req: ServiceRequest): Promise<ServiceResponse> {
+/** One request on the scratch socket, answered whole (`request` of the client returns the result only and prints the standing warnings). The envelope carries this process's identity, as
+ *  the client's does; `client` replaces it (`null`: a bare request without the fields, as older code sends it, which the service refuses). */
+export function rawRequest(req: ServiceRequest, client: ClientIdentity | null = clientIdentity()): Promise<ServiceResponse> {
+  const message: object = client === null ? req : { ...req, client };
   return new Promise((resolve, reject) => {
     const socket = connect(getSocketPath());
     let buffer = '';
-    socket.on('connect', () => socket.write(encodeMessage(req)));
+    socket.on('connect', () => socket.write(encodeMessage(message)));
     socket.on('data', (chunk) => {
       buffer += chunk.toString('utf-8');
       const idx = buffer.indexOf('\n');
@@ -165,7 +186,7 @@ export function rawRequest(req: ServiceRequest): Promise<ServiceResponse> {
 }
 
 /** The lines of the service log of the scratch run directory (`logService`), or none. */
-export function serviceLog(iso: ServiceIsolation): string[] {
+export function serviceLog(iso: ServiceIsolation<ScratchProject>): string[] {
   const file = join(iso.runDir, 'service.log');
   return existsSync(file) ? readFileSync(file, 'utf-8').split('\n').filter(Boolean) : [];
 }
@@ -188,7 +209,7 @@ export function readMirrorFile(iso: ServiceIsolation, kind: string): string {
   return readFileSync(join(iso.fx.apeironRoot, `${kind}.jsonld`), 'utf-8');
 }
 
-/** Writes the whole store of a fixture to its scratch Apeiron root, content mirror and `.state/`, the files a service reads at boot. */
+/** Writes the whole store of a fixture to its scratch project, the content mirror, the threads graph and the views graph, the files a service reads at boot. */
 export function dumpMirror(fx: FixtureStore): void {
   dumpEngineMirror(fx.store.engine, fx.root, fx.store.mapping);
 }

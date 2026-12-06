@@ -4,25 +4,26 @@
  * `kg:xxx` script loading/dumping the whole mirror on its own. Listens on a Unix domain socket; every request is
  * serialized through `enqueue()` so concurrent connections never interleave store mutations.
  *
- * Each graph is flushed on its own (planning/core.md, Batch 11 step 8): the table of settings (`graphConfig.ts`, `resolveGraphSettings`, read from the
- * configuration above the mirror at boot) gives every graph its directory and its flush interval, one timer runs for each graph at its interval
- * (the defaults are the main graph `tree` every 10 s, and `threads.tree` and `treeviews`, the git-ignored `.state/`, every 3 s), and a graph is
+ * Each graph is flushed on its own (planning/core.md, Batch 11 step 8): the settings of the graphs (`graphConfig.ts`, `graphSettingsOf`, made at boot from the records of the
+ * project config) give every graph its directory and its flush interval, one timer runs for each graph at its interval
+ * (each content mirror every `flushIntervalMs` of its record, else 10 s, and the threads graph and the views graph, the project's own git-ignored graphs, every 3 s), and a graph is
  * flushed when it was written (`Db.changed`, which the write layer fills: an op does not say which graph it dirtied, the write layer knows) or
  * immediately when a request carries `flush: true`. Exits after 30 idle minutes or on SIGTERM/SIGINT, flushing every graph written either way.
  *
  * Started explicitly by `aperas service start`/`restart` (`kgService.ts`) — not meant to be run
- * directly, though doing so still works: `getApeironExportDir()`/`getArtifactsDir()` below are
- * called with no argument, so their own default resolution applies — `APERAS_APEIRON_ROOT`/
- * `APERAS_ARTIFACTS_ROOT` (set by `serviceClient.ts#spawnService` in the env of the process it
- * spawns) if present, else the same cwd-or-fallback default a direct run would get anyway (see
- * `graphConfig.ts`'s own doc comment). A direct run just skips the lock-claim race and the graph
- * resolution that only matter when going through the real `start`/`restart` path.
+ * directly, though doing so still works: the project is the one `resolveProjectConfig()` finds from the caller's directory, which for a spawned service is the
+ * `APERAS_CWD` that `serviceClient.ts#spawnService` sets to the directory of the config the claimer found, and for a direct run is its own `APERAS_CWD` or working directory
+ * (see `graphConfig.ts`). A direct run just skips the lock-claim race that only matters when going through the real `start`/`restart` path.
+ *
+ * The service serves every content mirror of the project (design/packaging.md, "Several content mirrors and the operations that take a path"): each is loaded, flushed on its
+ * own interval and locked beside it, and so are the threads graph `threads.<projectId>` and the views graph `views.<projectId>` of the project (`.threads` and `.views` beside the config unless the config places them). A path
+ * means the default graph, or the threads graph by the alias `.threads`; a node of another mirror is reached by its id.
  *
  * A mirror the load did not read in full (design/packaging.md, the rule for a load that rejects a document): when the load returns `rejected` or `errors`
  * the service refuses to start and a reload refuses to replace the graph in memory, naming the files and ids in the log and the response, because a flush
  * would write each file whole and remove what the load skipped. The start-anyway option (`--start-anyway` of `aperas service start`/`restart` and of
  * `aperas reload`) accepts such a load: before anything can flush, the raw documents the load skipped are copied to a side file next to their file
- * (`<file>.rejected-<UTC stamp>.json`, the `.state/` files too), and the service works on the unaffected parts. The load's `warnings` are logged and the
+ * (`<file>.rejected-<UTC stamp>.json`, the files of the project graphs too), and the service works on the unaffected parts. The load's `warnings` are logged and the
  * service starts; the ids referenced and never defined (`dangling`) are logged as one warning and nothing more.
  *
  * Staleness: the `Db` held here is a snapshot from whenever it was last (re)loaded — nothing
@@ -50,20 +51,24 @@ import { createServer as createHttpServer } from 'node:http';
 import { unlinkSync, readFileSync, readdirSync, writeFileSync, existsSync, appendFileSync, mkdirSync } from 'node:fs';
 import { join, resolve, dirname, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { legacyRefusal, legacyWarning } from '@aperas/core/legacyState';
+import { migrationScriptPath } from '../migrationScript';
 import { openDb, closeDb, loadRefusal, REFUSAL_SHOWN_IDS, isThreadScoped, type Db, type Opened } from '@aperas/core/shell/db';
 import { dumpMirror } from '@aperas/core/shell/mirrorDump';
 import { skippedDocuments } from '@aperas/core/shell/mirrorLoad';
-import { MAIN_GRAPH, documentsText } from '@aperas/core/shell/mirrorFiles';
+import { documentsText } from '@aperas/core/shell/mirrorFiles';
 import type { GraphName } from '@aperas/core/apeironNgn/interface';
 import type { GraphSettings } from '@aperas/core/graphConfig';
-import { computeFileHash, getArtifactsDir } from '@aperas/core/artifacts';
+import { computeFileHash } from '@aperas/core/artifacts';
 import { sweepTombstones, tombstoneVacuousContainers, wrap, type TreeNode } from '@aperas/core/shell/node';
 import { checkLinkIntegrity, checkArtifactLinkIntegrity, owningArtifactId, repairLinkIntegrity, type LinkIntegrityReport } from '@aperas/core/shell/linkIntegrity';
 import { resolveDeepPath } from '@aperas/core/shell/resolve';
-import { resolveEffectiveApeironRoot, resolveEffectiveThreadSizeCap, resolveGraphSettings } from '@aperas/core/graphConfig';
-import { getRunDir, getSocketPath, markReady, clearLock, writeToken, resolveHttpPort } from './serviceLock';
+import { defaultMirrorOf, graphSettingsOf, graphsOfProject, resolveEffectiveThreadSizeCap, resolveProjectConfig } from '@aperas/core/graphConfig';
+import { getRunDir, getLockPath, getSocketPath, markReady, clearLock, readLock, writeToken, resolveHttpPort, writeMirrorLock, mirrorLockStanding, mirrorLockStaleReason, clearMirrorLock, mirrorLockPath } from './serviceLock';
+import { projectIdentityOf } from './serviceClient';
 import { computeCodeFingerprint } from './codeVersion';
-import { encodeMessage, decodeMessage, CONFLICT_RESOLUTION_HINT, START_ANYWAY_ENV, type ServiceRequest, type ServiceResponse } from './serviceProtocol';
+import { readCliVersion } from '../cliVersion';
+import { encodeMessage, decodeMessage, clientRefusal, CONFLICT_RESOLUTION_HINT, START_ANYWAY_ENV, PROTOCOL, type PingResult, type ServiceEnvelope, type ServiceIdentity, type ServiceRequest, type ServiceResponse } from './serviceProtocol';
 import { handleApiRoute, readRequestBody } from './apiRoutes';
 import { checkAuth, allowedOrigins } from './listenerAuth';
 import { serveStatic } from './staticServe';
@@ -93,7 +98,7 @@ import { runRemove } from '../kgRemove';
 import { runRetype } from '../kgRetype';
 import { runProject } from '../kgProject';
 import { runTree } from '../kgTree';
-import { runPath } from '../kgPath';
+import { runPathAddress } from '../kgPath';
 import { runBacklinks } from '../kgBacklinks';
 import { runShow } from '../kgShow';
 import { runProfileCreate, runProfileList, runProfileRemove, runProfileCreateView, runProfileListView, runProfileRemoveView } from '../kgProfile';
@@ -155,34 +160,44 @@ export function main(): void {
   // superseded (Node doesn't hot-reload; only a restart picks up a source change).
   const codeFingerprint = computeCodeFingerprint();
 
-  // The one binding for this process's whole lifetime — see this file's own doc comment above.
-  // Both resolve via their own default (env var, then config discovery, then fallback); nothing
-  // here re-derives cwd itself.
-  const contentDir = resolveEffectiveApeironRoot();
-  const artifactsDir = getArtifactsDir();
+  // The one binding for this process's whole lifetime: the project config found from the caller's directory (for a spawned service, the `APERAS_CWD` the claimer set), read once.
+  // Nothing here re-derives the working directory itself.
+  const project = resolveProjectConfig();
+  const mirror = defaultMirrorOf(project);
+  const contentDir = mirror.apeiron;
 
   // Per-run trust anchor for the production HTTP+auth listener below (discussion/webapp.md's
   // "Auth for the in-service listener") — fresh every service start, same as the socket itself.
   const httpToken = writeToken();
   const httpPort = resolveHttpPort();
 
-  /** Ends the start: the lock is cleared so that the client's wait ends at once and `aperas service start` can say why from the log. */
+  /** What this service says of itself, in its lock and to every ping: the project id and the real pairs of its mirrors, its version, its protocol and the fingerprint of its code. A client
+   *  compares them with what it resolved and refuses another project or older code; this service refuses in turn a request without a matching identity (`handleConnection`). */
+  const identity: ServiceIdentity = { ...projectIdentityOf(project), version: readCliVersion(), protocol: PROTOCOL, codeFingerprint };
+
+  /** Ends the start: the lock is cleared so that the client's wait ends at once and `aperas service start` can say why from the log; the mirror lock too, when this process wrote it. */
   const refuseToStart = (why: string): never => {
     logService(`[ApeironNgn service] REFUSING TO START: ${why}`);
+    for (const m of graphsOfProject(project)) clearMirrorLock(m.apeiron); // only a lock that names this run directory is removed, never another service's
     clearLock();
     process.exit(1);
   };
 
-  // The table of settings (directory and flush interval of each graph) is read from the configuration above the mirror, once, and used for every load of this process.
-  let settings: readonly GraphSettings[];
-  try {
-    const table = resolveGraphSettings(contentDir);
-    settings = table.graphs;
-    for (const warning of table.warnings) logService(`[ApeironNgn service] WARNING: ${warning}`);
-    logService(`[ApeironNgn service] Flush intervals: ${settings.map((g) => `${g.graph} ${g.flushIntervalMs} ms`).join(', ')}.`);
-  } catch (err: any) {
-    return refuseToStart(`the table of graph settings is not readable: ${err.message || err}`);
-  }
+  // The older layout (design/packaging.md, "The migration of the legacy state directory"): legacy state present and none of the new directories refuses the start, before any graph is opened or lock written
+  // (the client refuses first, in `kgService.ts`; a service run directly meets the same check); legacy state left beside a new directory is logged once, below, and never read.
+  const legacyScript = migrationScriptPath();
+  const legacy = legacyRefusal(project, legacyScript);
+  if (legacy !== null) refuseToStart(legacy);
+
+  // The settings of the graphs (directory and flush interval of each) are made from the records of the project, once, and used for every load of this process.
+  // A hook of the tests: `APERAS_TEST_STATE_FLUSH_MS` shortens the interval of the two project graphs, the threads graph and the views graph, so that a case reaches their timer without waiting for 3 s.
+  const stateFlushMs = Number(process.env.APERAS_TEST_STATE_FLUSH_MS);
+  const settings: readonly GraphSettings[] = graphSettingsOf(project)
+    .map((g) => (g.role !== 'default' && g.role !== 'content' && Number.isFinite(stateFlushMs) && stateFlushMs > 0 ? { ...g, flushIntervalMs: stateFlushMs } : g));
+  logService(`[ApeironNgn service] Serving ${project.mirrors.length} content mirror(s): ${project.mirrors.map((m) => `${m.graphId}${m.graphId === project.defaultGraph ? ' (default)' : ''}: ${m.apeiron}`).join('; ')}; the project graphs: ${[project.threads, project.views].map((g) => `${g.graphId}${g.implicit ? ' (implicit)' : ''}: ${g.apeiron}`).join('; ')}.`);
+  const legacyLeft = legacyWarning(project, legacyScript);
+  if (legacyLeft !== null) logService(`[ApeironNgn service] ${legacyLeft}`);
+  logService(`[ApeironNgn service] Flush intervals: ${settings.map((g) => `${g.graph} ${g.flushIntervalMs} ms`).join(', ')}.`);
 
   const startAnyway = process.env[START_ANYWAY_ENV] === '1';
 
@@ -216,7 +231,7 @@ export function main(): void {
     return written;
   }
 
-  const opened = openDb(contentDir, settings);
+  const opened = openDb(contentDir, settings, project.configPath);
   let store: Db = opened.db;
   const bootRefusal = loadRefusal(opened.load);
   if (bootRefusal !== undefined && !startAnyway) {
@@ -229,6 +244,26 @@ export function main(): void {
   }
   acceptLoad(opened, true);
 
+  // The lock beside each mirror (`Apeiron/.state/service.lock`, the run directory only), taken once the mirrors are read and before anything is bound: a second service on this mirror through another run
+  // directory (a leftover `APERAS_RUNTIME_DIR`, two configs naming one graph) would otherwise flush over this one's files, and the handshake, which compares a client with its own service, cannot see it.
+  // The holder is found from the lock: its run directory, then the runtime lock there (`mirrorLockStanding`). A live holder refuses this start, naming the pid read from that runtime lock; a lock that is stale
+  // (the run directory is missing, its runtime lock names a dead pid, its pairs do not name this mirror, or it is the lock of an earlier service of this run directory) is written over, with a word in the log.
+  // The holder of every mirror is checked before any lock is written: a live holder of any one refuses the start, naming the mirror, and this process has written none yet.
+  // A project always has at least three graphs (its content mirror, the threads graph and the views graph), so the text names the graph that is held.
+  const named = (m: { graphId: string; apeiron: string }): string => `the mirror ${m.graphId} (${m.apeiron})`;
+  const beside = (m: { graphId: string }): string => `beside the mirror ${m.graphId}`;
+  const standings = graphsOfProject(project).map((m) => ({ m, standing: mirrorLockStanding(m.apeiron) }));
+  for (const { m, standing } of standings) {
+    if (standing.kind === 'held') refuseToStart(`another service (pid ${standing.pid}, run directory ${standing.runDir}) serves ${named(m)}; stop it first (its lock is ${mirrorLockPath(m.apeiron)})`);
+  }
+  // The client claims the runtime lock (`starting`) before it spawns this service, in `start`, `restart` and `serve` alike, and the test harness starts through `start`; the mirror lock names this run directory, and a
+  // second service finds the holder in the runtime lock there. A service run directly, with no client behind it, has none: its mirror locks read as stale to any other service, so the log says so.
+  if (readLock() === null) logService(`[ApeironNgn service] WARNING: no service lock (${getLockPath()}) was claimed for this run directory before this service started: the lock beside a mirror names it, and another service would find no holder there.`);
+  for (const { m, standing } of standings) {
+    if (standing.kind === 'stale') logService(`[ApeironNgn service] A stale service lock ${beside(m)}${standing.runDir === null ? '' : ` (run directory ${standing.runDir})`} is written over: ${mirrorLockStaleReason(standing)}.`);
+    writeMirrorLock(m.apeiron);
+  }
+
   /** The stamps of the files of each graph as this process last read or wrote them, and the standing conflict of each graph. */
   const stamps = new Map<GraphName, Stamps>();
   const conflicts = new Map<GraphName, string | null>();
@@ -240,19 +275,24 @@ export function main(): void {
   };
   stampGraphs();
   const threadSizeCap = resolveEffectiveThreadSizeCap();
+  logService(`[ApeironNgn service] Thread size cap: ${threadSizeCap} blocks.`);
 
   // Standing result of the last corpus-wide link-integrity sweep (startup/reload), attached to every
   // response the same way the conflicts are — see `serviceProtocol.ts#ServiceResponse`.
   let linkWarning: string | null = null;
 
-  /** The conflicts as a response carries them: `content` is the main graph's, `state` the others'. Recorded at the service level, rather than only thrown to whichever
+  /** The conflicts as a response carries them: `content` is those of the content mirrors (each text names its graph), `state` those of the two legacy graphs. Recorded at the service level, rather than only thrown to whichever
    *  single request happened to hit it: the timers hit `flushGraph` too, with no request behind them to surface an error to — without this, a conflict the *timer*
    *  discovers would sit pending forever, with nothing ever telling anyone. `handleConnection` below attaches it to *every* response it sends, regardless of
    *  that request's own `op` — so a conflict "emerges" on the very next `kg:xxx` call of any kind, not just a `flush`/`reload`. */
   function standingConflict(): { content?: string; state?: string } | undefined {
-    const content = conflicts.get(MAIN_GRAPH) ?? undefined;
-    const others = [...conflicts].filter(([graph, text]) => graph !== MAIN_GRAPH && text).map(([, text]) => text);
-    const state = others.length > 0 ? others.join(' ') : undefined;
+    const isContent = (graph: GraphName): boolean => store.mirrors.some((m) => m.graph === graph);
+    const texts = (content: boolean): string | undefined => {
+      const found = [...conflicts].filter(([graph, text]) => text && isContent(graph) === content).map(([, text]) => text);
+      return found.length > 0 ? found.join(' ') : undefined;
+    };
+    const content = texts(true);
+    const state = texts(false);
     return content || state ? { content, state } : undefined;
   }
 
@@ -304,7 +344,10 @@ export function main(): void {
     if (!store.changed.has(graph)) return;
     const bad = diverged(mirrorFilesOf(store, contentDir, graph), stamps.get(graph) ?? {});
     if (bad.length > 0) {
-      const text = `${bad.map((file) => relative(contentDir, file)).join(', ')} changed on disk since this service last read it — an external ` +
+      // A file is named relative to the directory of its graph; a project graph (the threads graph, the views graph) and one of several content mirrors are named by their id too, since the name of a kind file alone is no place.
+      const directory = store.settings.find((g) => g.graph === graph)!.directory;
+      const isContent = store.mirrors.some((m) => m.graph === graph);
+      const text = `${bad.map((file) => (isContent && store.mirrors.length === 1 ? relative(directory, file) : `${graph}: ${relative(directory, file)}`)).join(', ')} changed on disk since this service last read it — an external ` +
         `process (another git pull, a hand-edit) wrote to the mirror while this service held unflushed local changes.`;
       conflicts.set(graph, text);
       throw new Error(`Refusing to flush: ${text} ${CONFLICT_RESOLUTION_HINT}`);
@@ -392,7 +435,7 @@ export function main(): void {
     let out = result;
     if (introduced.length > 0) out = { ...out, linkBreakage: introduced };
     if (after.totalLiveBlocks > threadSizeCap && isThreadScoped(store, artifactId)) {
-      const artifactPath = (wrap(store, artifactId) as unknown as TreeNode).toPath();
+      const artifactPath = (wrap(store, artifactId) as unknown as TreeNode).toDisplayPath();
       out = { ...out, threadSize: { count: after.totalLiveBlocks, cap: threadSizeCap, artifactPath } };
     }
     return out;
@@ -425,7 +468,7 @@ export function main(): void {
       flushAll();
     }
     // What is on disk is read after the flush; with `discard` it is read before the pending changes are given up, so that a load that cannot be accepted leaves them.
-    const result = openDb(contentDir, settings);
+    const result = openDb(contentDir, settings, project.configPath);
     const refusal = loadRefusal(result.load);
     if (refusal !== undefined && !anyway) {
       closeDb(result.db);
@@ -514,6 +557,7 @@ export function main(): void {
         try { flushGraph(graph); } catch (err: any) { logService(`[ApeironNgn service] Shutdown WARNING: ${graph} mirror flush refused — ${err.message}. Discarding un-flushed in-memory changes.`); }
       }
     }).finally(() => {
+      for (const m of graphsOfProject(project)) clearMirrorLock(m.apeiron);
       clearLock();
       process.exit(code);
     });
@@ -521,8 +565,10 @@ export function main(): void {
 
   async function handle(req: ServiceRequest): Promise<unknown> {
     switch (req.op) {
-      case 'ping':
-        return { pong: true, codeFingerprint };
+      case 'ping': {
+        const answer: PingResult = { pong: true, ...identity };
+        return answer;
+      }
       case 'reload':
         return reloadStore(req.discard, req.startAnyway === true);
       case 'flush':
@@ -628,7 +674,7 @@ export function main(): void {
         return runTree(store, req);
       case 'path':
         if (req.reload) reloadStore();
-        return runPath(store, req.idArg);
+        return runPathAddress(store, req.idArg);
       case 'backlinks':
         if (req.reload) reloadStore();
         return runBacklinks(store, req.pathArg, req.includeText);
@@ -693,7 +739,11 @@ export function main(): void {
       buffer = '';
       enqueue(async (): Promise<ServiceResponse> => {
         try {
-          const req = decodeMessage<ServiceRequest>(line);
+          const req = decodeMessage<ServiceEnvelope>(line);
+          // The handshake on the service's side: a request of older code (no identity), of another protocol or of another graph is not run. The answer carries this service's
+          // identity, so that the client can name both graphs. The in-service HTTP listener does not pass here: its token and port bind it to this service already.
+          const why = clientRefusal(req.client, identity);
+          if (why !== null) return { ok: false, error: `protocol error: ${why}`, refused: 'protocol', service: identity };
           const result = await handle(req);
           resetIdleTimer();
           // Attached regardless of `req.op` — see `standingConflict`'s own doc
@@ -830,7 +880,7 @@ export function main(): void {
   }
 
   function onReady(): void {
-    markReady(contentDir, artifactsDir, httpPort);
+    markReady(identity.projectId, identity.pairs, httpPort);
     resetIdleTimer();
   }
 }

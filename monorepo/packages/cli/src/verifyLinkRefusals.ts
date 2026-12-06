@@ -2,7 +2,7 @@
  * Test-only checks for the link refusals, the stored bad-target report of `check-links` and the
  * single-anchor preview rendering (issues/linking.md, issues/treeview.md). Written as functions of a
  * `Db` so `tests/links/refusals.test.ts` runs them on a tiny fixture handle, and also runnable on
- * their own on a tiny scratch handle (an empty `newDb()` and a scratch artifacts root, never
+ * their own on a tiny scratch handle (an empty `newDb()` and a scratch project whose config names the artifacts root, never
  * the real mirror):
  *
  *   tsx packages/cli/src/verifyLinkRefusals.ts
@@ -180,8 +180,8 @@ export function checkSingleAnchorRendering(store: Db, DEMO_DIR: string, linkTarg
 
 if (typeof process !== 'undefined' && process.argv[1]?.endsWith('verifyLinkRefusals.ts')) {
   const root = mkdtempSync(join(tmpdir(), 'link-refusals-'));
-  process.env.APERAS_APEIRON_ROOT = join(root, 'Apeiron');
-  process.env.APERAS_ARTIFACTS_ROOT = join(root, 'artifacts');
+  writeFileSync(join(root, 'aperas.config.json'), JSON.stringify({ projectId: 'link-refusals.test', graphs: [{ apeiron: 'Apeiron', artifacts: 'artifacts' }] }), 'utf-8'); // a scratch project
+  process.env.APERAS_CWD = root;
   const DEMO = 'link_demo';
   mkdirSync(join(getArtifactsDir(), DEMO), { recursive: true });
   const t0 = performance.now();

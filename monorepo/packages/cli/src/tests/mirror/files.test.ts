@@ -6,12 +6,12 @@ import { describe, test, afterEach, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync, readdirSync, statSync, utimesSync } from 'node:fs';
 import { join } from 'node:path';
-import { EMPTY_FILE_TEXT, KINDS_OF_GRAPH, checkMapping, checkMappingKinds, createMirrorGraphs, documentsText, fileNameOfKind, fileOf, graphsOf, mirrorMapping, type MirrorMapping } from '@aperas/core/shell/mirrorFiles';
-import { MIRROR_GRAPHS, type GraphSettings } from '@aperas/core/graphConfig';
+import { EMPTY_FILE_TEXT, KINDS_OF_ROLE, checkMapping, checkMappingKinds, createMirrorGraphs, documentsText, fileNameOfKind, fileOf, graphsOf, mirrorMapping, type MirrorMapping } from '@aperas/core/shell/mirrorFiles';
+import { type GraphRole, type GraphSettings } from '@aperas/core/graphConfig';
 import { DEFAULT_GRAPH } from '@aperas/core/apeironNgn/interface';
 import { dumpMirror } from '@aperas/core/shell/mirrorDump';
 import { loadMirror } from '@aperas/core/shell/mirrorLoad';
-import { THREADS, TREE, VIEWS, idOf, newEngine, scratchRoot, testMapping } from '../support/mirrorFixture.ts';
+import { ALL_GRAPHS, THREADS, TREE, VIEWS, idOf, newEngine, scratchRoot, testMapping } from '../support/mirrorFixture.ts';
 
 let scratch: ReturnType<typeof scratchRoot>;
 beforeEach(() => { scratch = scratchRoot(); });
@@ -32,7 +32,7 @@ describe('a mapping from a graph and a kind to a file', () => {
   test('gives the graphs it names once each, in order, and the file of a graph and a kind', () => {
     assert.deepEqual(graphsOf(m), [TREE, THREADS, VIEWS]);
     assert.equal(fileOf(m, TREE, 'BlockNode'), 'Apeiron/BlockNode.jsonld');
-    assert.equal(fileOf(m, THREADS, 'BlockNode'), 'Apeiron/.state/BlockNode.jsonld');
+    assert.equal(fileOf(m, THREADS, 'BlockNode'), '.threads/Apeiron/BlockNode.jsonld');
     assert.equal(fileOf(m, THREADS, 'Nonesuch'), undefined);
   });
 
@@ -70,7 +70,7 @@ describe('a mapping from a graph and a kind to a file', () => {
 describe('the writers of the dump', () => {
   test('write whole files under the root, make their directories, give an empty file to a kind with no record, and report what they wrote', () => {
     const engine = newEngine();
-    createMirrorGraphs(engine);
+    createMirrorGraphs(engine, ALL_GRAPHS);
     engine.build(TREE, { id: idOf('BlockNode', 1), kind: 'BlockNode', fields: { title: 'x', type: 'p' } });
     const mapping = testMapping();
     const written = dumpMirror(engine, scratch.root, mapping);
@@ -78,8 +78,9 @@ describe('the writers of the dump', () => {
     assert.deepEqual(written.filter((w) => w.documents > 0).map((w) => [w.graph, w.kind, w.documents]), [[TREE, 'BlockNode', 1]]);
     for (const w of written) assert.equal(existsSync(w.path), true, w.path);
     assert.equal(readFileSync(join(scratch.root, 'Apeiron/Profile.jsonld'), 'utf8'), EMPTY_FILE_TEXT);
-    assert.equal(readFileSync(join(scratch.root, 'Apeiron/.state/TreeView.jsonld'), 'utf8'), EMPTY_FILE_TEXT);
-    assert.equal(statSync(join(scratch.root, 'Apeiron/.state')).isDirectory(), true);
+    assert.equal(readFileSync(join(scratch.root, '.views/TreeView.jsonld'), 'utf8'), EMPTY_FILE_TEXT);
+    assert.equal(statSync(join(scratch.root, '.threads/Apeiron')).isDirectory(), true);
+    assert.equal(statSync(join(scratch.root, '.views')).isDirectory(), true);
   });
 
   test('take a path from the root, whatever its place, and an absolute file as it is', () => {
@@ -97,7 +98,7 @@ describe('the writers of the dump', () => {
 
   test('rewrite a file that is there, whole, and a second dump of the same engine gives the same bytes', () => {
     const engine = newEngine();
-    createMirrorGraphs(engine);
+    createMirrorGraphs(engine, ALL_GRAPHS);
     for (let i = 1; i <= 5; i++) engine.build(TREE, { id: idOf('BlockNode', i), kind: 'BlockNode', fields: { title: `t${i}`, type: 'p' } });
     const mapping = testMapping();
     dumpMirror(engine, scratch.root, mapping);
@@ -114,8 +115,9 @@ describe('the writers of the dump', () => {
 });
 
 describe('the shell\'s mapping, made from the table of settings', () => {
-  const settings = (directory: Record<string, string>): GraphSettings[] => MIRROR_GRAPHS.map((graph) => ({ graph, directory: directory[graph]!, flushIntervalMs: 1000 }));
-  const defaults = settings({ [TREE]: '/r/Apeiron', [THREADS]: '/r/Apeiron/.state', [VIEWS]: '/r/Apeiron/.state' });
+  const ROLES: Record<string, GraphRole> = { [TREE]: 'default', [THREADS]: 'threads', [VIEWS]: 'views' };
+  const settings = (directory: Record<string, string>): GraphSettings[] => ALL_GRAPHS.map((graph) => ({ graph, directory: directory[graph]!, flushIntervalMs: 1000, role: ROLES[graph]! }));
+  const defaults = settings({ [TREE]: '/r/Apeiron', [THREADS]: '/r/.threads/Apeiron', [VIEWS]: '/r/.views' });
 
   test('gives the file of each of the eight pairs of a graph and a kind, in the order of the graphs, and the file is a function of the graph alone', () => {
     const m = mirrorMapping(defaults);
@@ -124,13 +126,13 @@ describe('the shell\'s mapping, made from the table of settings', () => {
       [TREE, 'FolderNode', '/r/Apeiron/FolderNode.jsonld'],
       [TREE, 'BlockNode', '/r/Apeiron/BlockNode.jsonld'],
       [TREE, 'Profile', '/r/Apeiron/Profile.jsonld'],
-      [THREADS, 'ArtifactNode', '/r/Apeiron/.state/ArtifactNode.jsonld'],
-      [THREADS, 'FolderNode', '/r/Apeiron/.state/FolderNode.jsonld'],
-      [THREADS, 'BlockNode', '/r/Apeiron/.state/BlockNode.jsonld'],
-      [VIEWS, 'TreeView', '/r/Apeiron/.state/TreeView.jsonld'],
+      [THREADS, 'ArtifactNode', '/r/.threads/Apeiron/ArtifactNode.jsonld'],
+      [THREADS, 'FolderNode', '/r/.threads/Apeiron/FolderNode.jsonld'],
+      [THREADS, 'BlockNode', '/r/.threads/Apeiron/BlockNode.jsonld'],
+      [VIEWS, 'TreeView', '/r/.views/TreeView.jsonld'],
     ]);
-    assert.deepEqual(Object.fromEntries(MIRROR_GRAPHS.map((g) => [g, KINDS_OF_GRAPH[g]])), { [TREE]: ['ArtifactNode', 'FolderNode', 'BlockNode', 'Profile'], [THREADS]: ['ArtifactNode', 'FolderNode', 'BlockNode'], [VIEWS]: ['TreeView'] });
-    const moved = mirrorMapping(settings({ [TREE]: '/r/Apeiron', [THREADS]: '/elsewhere', [VIEWS]: '/r/Apeiron/.state' }));
+    assert.deepEqual(Object.fromEntries(ALL_GRAPHS.map((g) => [g, KINDS_OF_ROLE[ROLES[g]!]])), { [TREE]: ['ArtifactNode', 'FolderNode', 'BlockNode', 'Profile'], [THREADS]: ['ArtifactNode', 'FolderNode', 'BlockNode'], [VIEWS]: ['TreeView'] });
+    const moved = mirrorMapping(settings({ [TREE]: '/r/Apeiron', [THREADS]: '/elsewhere', [VIEWS]: '/r/.views' }));
     assert.equal(fileOf(moved, THREADS, 'BlockNode'), '/elsewhere/BlockNode.jsonld', 'a directory changes the files of its graph');
     assert.equal(fileOf(moved, TREE, 'BlockNode'), '/r/Apeiron/BlockNode.jsonld', 'and no other');
     assert.equal(fileOf(m, VIEWS, 'Profile'), undefined, 'a Profile is in the main graph only');
@@ -145,14 +147,32 @@ describe('the shell\'s mapping, made from the table of settings', () => {
   });
 
   test('refuses two graphs given one directory, through the file names of the kinds they share', () => {
-    const same = mirrorMapping(settings({ [TREE]: '/r/Apeiron', [THREADS]: '/r/Apeiron', [VIEWS]: '/r/Apeiron/.state' }));
+    const same = mirrorMapping(settings({ [TREE]: '/r/Apeiron', [THREADS]: '/r/Apeiron', [VIEWS]: '/r/.views' }));
     assert.throws(() => checkMapping(same), /file \/r\/Apeiron\/ArtifactNode.jsonld is named twice/);
     assert.throws(() => dumpMirror(newEngine(), scratch.root, same), /named twice/);
-    assert.doesNotThrow(() => checkMapping(mirrorMapping(settings({ [TREE]: '/r/Apeiron', [THREADS]: '/r/Apeiron/.state', [VIEWS]: '/r/Apeiron' }))), 'the views share no kind with the main graph');
+    assert.doesNotThrow(() => checkMapping(mirrorMapping(settings({ [TREE]: '/r/Apeiron', [THREADS]: '/r/.threads/Apeiron', [VIEWS]: '/r/Apeiron' }))), 'the views share no kind with the main graph');
   });
 
-  test('needs the settings of all three graphs', () => {
-    assert.throws(() => mirrorMapping(defaults.slice(0, 2)), /no entry for the graph treeviews/);
+  test('follows the settings it is given: a content mirror holds the kinds of a mirror and no Profile, and the graphs are the mapping\'s in the order of the settings', () => {
+    const two: GraphSettings[] = [
+      { graph: 'aperas.kg', directory: '/r/a/Apeiron', flushIntervalMs: 1000, role: 'default' },
+      { graph: 'notes.kg', directory: '/r/n/Apeiron', flushIntervalMs: 200, role: 'content' },
+      ...defaults.slice(1),
+    ];
+    const m = mirrorMapping(two);
+    assert.deepEqual(graphsOf(m), ['aperas.kg', 'notes.kg', THREADS, VIEWS]);
+    assert.equal(fileOf(m, 'aperas.kg', 'Profile'), '/r/a/Apeiron/Profile.jsonld');
+    assert.equal(fileOf(m, 'notes.kg', 'Profile'), undefined, 'a Profile is in the default graph only');
+    assert.equal(fileOf(m, 'notes.kg', 'BlockNode'), '/r/n/Apeiron/BlockNode.jsonld');
+    assert.doesNotThrow(() => checkMapping(m));
+  });
+
+  test('refuses two content mirrors given one directory, naming both graphs', () => {
+    const clash: GraphSettings[] = [
+      { graph: 'aperas.kg', directory: '/r/Apeiron', flushIntervalMs: 1000, role: 'default' },
+      { graph: 'notes.kg', directory: '/r/Apeiron', flushIntervalMs: 1000, role: 'content' },
+    ];
+    assert.throws(() => checkMapping(mirrorMapping(clash)), /ArtifactNode.jsonld is named twice, by the graphs aperas.kg and notes.kg/);
   });
 });
 
@@ -167,10 +187,10 @@ describe('the graphs the shell creates at start', () => {
     return { engine: wrap, created, dropped };
   }
 
-  test('are tree, threads.tree and treeviews, created in that order, and the engine\'s default is dropped', () => {
+  test('are tree, the threads graph and the views graph of the project, created in that order, and the engine\'s default is dropped', () => {
     const { engine, created, dropped } = watched();
-    assert.deepEqual(createMirrorGraphs(engine), []);
-    assert.deepEqual(created, ['tree', 'threads.tree', 'treeviews']);
+    assert.deepEqual(createMirrorGraphs(engine, ALL_GRAPHS), []);
+    assert.deepEqual(created, ['tree', 'threads.scratch.test', 'views.scratch.test']);
     assert.deepEqual(dropped, [DEFAULT_GRAPH]);
     for (const g of created) assert.throws(() => engine.createGraph(g), /exists/, `${g} is there`);
     assert.throws(() => engine.dropGraph(DEFAULT_GRAPH), /no graph default/, 'and default is gone');
@@ -178,25 +198,25 @@ describe('the graphs the shell creates at start', () => {
 
   test('are made again on a fresh engine, which shares nothing with the first', () => {
     const a = newEngine(); const b = newEngine();
-    createMirrorGraphs(a);
+    createMirrorGraphs(a, ALL_GRAPHS);
     a.build(TREE, { id: idOf('BlockNode', 1), kind: 'BlockNode', fields: { title: 'x', type: 'p' } });
-    createMirrorGraphs(b);
+    createMirrorGraphs(b, ALL_GRAPHS);
     assert.deepEqual(b.idsOfKind(TREE, 'BlockNode'), []);
   });
 
   test('keep the default graph when it holds a record, with a warning', () => {
     const engine = newEngine();
     engine.build(DEFAULT_GRAPH, { id: idOf('BlockNode', 1), kind: 'BlockNode', fields: { title: 'x', type: 'p' } });
-    assert.deepEqual(createMirrorGraphs(engine), ['the graph default holds records and is not dropped']);
+    assert.deepEqual(createMirrorGraphs(engine, ALL_GRAPHS), ['the graph default holds records and is not dropped']);
     assert.deepEqual(engine.idsOfKind(DEFAULT_GRAPH, 'BlockNode'), [idOf('BlockNode', 1)]);
   });
 
   test('hold a dump that loads back to the same graphs and the same bytes', () => {
     const engine = newEngine();
-    createMirrorGraphs(engine);
-    engine.build(TREE, { id: idOf('FolderNode', 1), kind: 'FolderNode', fields: { title: 'root', path: '.', children: [idOf('FolderNode', 2)] } });
-    engine.build(THREADS, { id: idOf('FolderNode', 2), kind: 'FolderNode', fields: { title: '.threads', path: '.threads', children: [idOf('ArtifactNode', 3)] } });
-    engine.build(THREADS, { id: idOf('ArtifactNode', 3), kind: 'ArtifactNode', fields: { title: 'coder', path: '.threads/coder.md', children: [idOf('BlockNode', 4)] } });
+    createMirrorGraphs(engine, ALL_GRAPHS);
+    engine.build(TREE, { id: idOf('FolderNode', 1), kind: 'FolderNode', fields: { title: 'root', path: '.' } });
+    engine.build(THREADS, { id: idOf('FolderNode', 2), kind: 'FolderNode', fields: { title: 'threads', path: '.', children: [idOf('ArtifactNode', 3)] } });
+    engine.build(THREADS, { id: idOf('ArtifactNode', 3), kind: 'ArtifactNode', fields: { title: 'coder', path: 'coder.md', children: [idOf('BlockNode', 4)] } });
     engine.build(THREADS, { id: idOf('BlockNode', 4), kind: 'BlockNode', fields: { title: 'a turn', type: 'heading' } });
     engine.build(TREE, { id: idOf('Profile', 5), kind: 'Profile', fields: { handle: 'will' } });
     engine.build(VIEWS, { id: idOf('TreeView', 6), kind: 'TreeView', fields: { profile: idOf('Profile', 5), name: 'main', unfolds: [idOf('BlockNode', 4)], root: idOf('ArtifactNode', 3) } });

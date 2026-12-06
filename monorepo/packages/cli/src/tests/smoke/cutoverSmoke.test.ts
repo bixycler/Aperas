@@ -1,6 +1,7 @@
 // The smoke list of the cutover (planning/core.md, Batch 13, piece 8): `scripts/cutover-smoke.sh` takes the command to run (a shim) and prints one PASS or FAIL line per check,
 // then `SMOKE: PASS` or `SMOKE: FAIL` and its status. It is run here against a real scratch service on the small corpus of the command tests, through a shim that is the
-// real one (`cd monorepo && exec tsx packages/cli/src/aperas.ts "$@"`) in the environment of the harness (run directory, port and both roots are the scratch ones):
+// real one (`here=$(pwd)`, then `cd monorepo && exec env -u LD_LIBRARY_PATH APERAS_CWD="${APERAS_CWD:-$here}" tsx packages/cli/src/aperas.ts "$@"`: it hands the caller's directory on, and keeps the
+// `APERAS_CWD` that the harness sets, so the config found from it chooses the project, the run directory and the port) in the environment of the harness (run directory, port and project are the scratch ones):
 //   1. the clean corpus: every check passes, the write leaves no block and no byte in the mirror, and the service is up again at the end;
 //   2. the file of one document is changed on disk after the projection (the disagreement `track --reverse` does not report: it reports the graph being ahead of the disk, not the disk
 //      being ahead of the graph): the `project --dry-run` of that document FAILs, the status is 1, and the write checks are skipped, so the mirror is untouched;
@@ -11,7 +12,7 @@ import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { chmodSync, existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { join, relative, resolve } from 'node:path';
 import { makeFixtureStore, type FixtureStore } from '../support/fixture.ts';
 import { buildCorpus, projectToDisk } from '../support/commandsCorpus.ts';
 import { dumpMirror, isolateService, leftoverProcesses, startService, stopService, type ServiceIsolation } from '../support/serviceHarness.ts';
@@ -40,8 +41,8 @@ describe('scripts/cutover-smoke.sh on a scratch service with the small corpus', 
   });
   const hashes = (): Record<string, string> => {
     const found: Record<string, string> = {};
-    for (const dir of [fx.apeironRoot, join(fx.apeironRoot, '.state')]) {
-      for (const name of readdirSync(dir)) if (name.endsWith('.jsonld')) found[`${dir === fx.apeironRoot ? '' : '.state/'}${name}`] = createHash('sha256').update(readFileSync(join(dir, name))).digest('hex');
+    for (const dir of [fx.apeironRoot, fx.threadsApeiron, fx.viewsRoot]) {
+      for (const name of readdirSync(dir)) if (name.endsWith('.jsonld')) found[`${relative(fx.root, dir)}/${name}`] = createHash('sha256').update(readFileSync(join(dir, name))).digest('hex');
     }
     return found;
   };
@@ -56,7 +57,7 @@ describe('scripts/cutover-smoke.sh on a scratch service with the small corpus', 
     dumpMirror(fx);
     iso = await isolateService(fx);
     shim = join(fx.root, 'aperas-shim');
-    writeFileSync(shim, `#!/bin/sh\ncd ${MONOREPO} && exec env -u LD_LIBRARY_PATH node_modules/.bin/tsx packages/cli/src/aperas.ts "$@"\n`);
+    writeFileSync(shim, `#!/bin/sh\nhere=$(pwd)\ncd ${MONOREPO} && exec env -u LD_LIBRARY_PATH APERAS_CWD="\${APERAS_CWD:-$here}" node_modules/.bin/tsx packages/cli/src/aperas.ts "$@"\n`);
     chmodSync(shim, 0o755);
   });
   after(async () => {

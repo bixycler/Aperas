@@ -6,7 +6,10 @@
 //   - The `name` field is shared by a profile and a view, so the map of views is over `TreeView` alone: the lookup does not filter a kind, the map does.
 //   - A key held by more than one live node answers the first holder in `compareIds` order, and `duplicates` lists the keys with more than one holder,
 //     for the load to warn about. The real mirror has none.
-//   - The path map is one over all the graphs it was made for (the paths of `tree` and `threads.tree` are one namespace); a lookup may name a graph.
+//   - The path map is one namespace over the graphs it is told share one (the default graph alone, in the shell), and one map of its own for every other graph (a content mirror besides
+//     the default one, and the threads graph: its root folder `.` and every path it shares with the default are keys of its own map, so that nothing of it is found by a path of the
+//     default graph and no duplicate is raised between two graphs). A lookup with no graph asks the shared namespace; one that names a graph asks the namespace of that graph
+//     (design/packaging.md, "Several content mirrors and the operations that take a path", "The address of a thread document").
 //   - The key of the path map is made in one place, `pathKeyOf`, so that Batch 16 changes it to the derived path and nothing else moves.
 // The maps are rebuilt by `rebuild` (the load's) and kept by one function for each write that changes them. Nothing here writes to the engine, and
 // each update is made after the engine accepted its write: it reads the engine for the state of the node and does not trust the call, so a call for a
@@ -39,6 +42,8 @@ export interface Duplicate {
   readonly map: MapName;
   readonly key: string;
   readonly ids: readonly Id[];
+  /** The graph whose path map holds the key, when it is the map of one graph alone (a content mirror besides the default one); absent for the shared namespace. */
+  readonly graph?: GraphName;
 }
 
 /** What a lookup by path may be limited to: the graph the node is in, and its kind (a path is a file or a directory, never both). */
@@ -77,11 +82,11 @@ class Holders {
   }
 
   /** The keys with more than one holder, by code point. */
-  many(map: MapName): Duplicate[] {
+  many(map: MapName, graph?: GraphName): Duplicate[] {
     return [...this.byKey.entries()]
       .filter(([, ids]) => ids.length > 1)
       .sort(([a], [b]) => compareIds(a, b))
-      .map(([key, ids]) => ({ map, key, ids: [...ids] }));
+      .map(([key, ids]) => ({ map, key, ids: [...ids], ...(graph === undefined ? {} : { graph }) }));
   }
 
   /** The number of ids held, counting a key's every holder. */
@@ -107,7 +112,7 @@ export interface Lookups {
   profileByHandle(handle: string): Id | undefined;
   /** The live view with this name. A profile with the same `name` is not a view and is not found. */
   viewByName(name: string): Id | undefined;
-  /** The live artifact or folder with this stored path, whatever order the nodes came to hold it in; the graph and the kind are optional filters. */
+  /** The live artifact or folder with this stored path, whatever order the nodes came to hold it in; the graph and the kind are optional filters. With no graph it answers from the shared namespace (the default graph's); with a graph, from that graph's namespace. */
   liveAtPath(path: string, filter?: PathFilter): Id | undefined;
   /** The keys with more than one live holder, in each map: by map (`handle`, `name`, `path`), then by key. */
   duplicates(): Duplicate[];
@@ -133,13 +138,22 @@ export interface Lookups {
 
 /**
  * The maps over `engine`, for the graphs of a mapping (they must exist in the engine). Made empty; `rebuild` fills them. The kinds and the fields
- * are the shell's own (the Aperas schema), the tombstone marker is the engine's role.
+ * are the shell's own (the Aperas schema), the tombstone marker is the engine's role. `shared` are the graphs whose paths are one namespace (default: the first graph of `graphs`, the default graph);
+ * a graph of `graphs` that is not in it has a path map of its own.
  */
-export function createLookups(engine: Engine, graphs: readonly GraphName[]): Lookups {
+export function createLookups(engine: Engine, graphs: readonly GraphName[], shared: readonly GraphName[] = graphs.slice(0, 1)): Lookups {
   const marker = engine.schema.roles.tombstone;
   const profiles = new Holders();
   const views = new Holders();
-  const paths = new Holders();
+  /** The path maps: the shared one under the key `''` (no graph name is empty), and one for each graph outside it. */
+  const pathMaps = new Map<string, Holders>([['', new Holders()]]);
+  const namespaceOf = (graph: GraphName): string => (shared.includes(graph) ? '' : graph);
+  const pathsOf = (graph: GraphName): Holders => {
+    const ns = namespaceOf(graph);
+    let held = pathMaps.get(ns);
+    if (held === undefined) { held = new Holders(); pathMaps.set(ns, held); }
+    return held;
+  };
   const filed = new Map<Id, Filed>();
   const watched = new Set<string>([HANDLE_FIELD, NAME_FIELD, PATH_FIELD, ...(marker !== undefined ? [marker] : [])]);
 
@@ -149,7 +163,7 @@ export function createLookups(engine: Engine, graphs: readonly GraphName[]): Loo
     filed.delete(id);
     if (was.handle !== undefined) profiles.delete(was.handle, id);
     if (was.name !== undefined) views.delete(was.name, id);
-    if (was.path !== undefined) paths.delete(was.path, id);
+    if (was.path !== undefined) pathsOf(was.graph).delete(was.path, id);
   };
 
   /** Files the node as the engine holds it now: not at all when it has no record, is not of a kind of a map, or is tombstoned. */
@@ -166,23 +180,23 @@ export function createLookups(engine: Engine, graphs: readonly GraphName[]): Loo
     filed.set(id, { graph, kind, ...(handle !== undefined ? { handle } : {}), ...(name !== undefined ? { name } : {}), ...(path !== undefined ? { path } : {}) });
     if (handle !== undefined) profiles.add(handle, id);
     if (name !== undefined) views.add(name, id);
-    if (path !== undefined) paths.add(path, id);
+    if (path !== undefined) pathsOf(graph).add(path, id);
   };
 
-  const duplicates = (): Duplicate[] => [...profiles.many('handle'), ...views.many('name'), ...paths.many('path')];
+  const duplicates = (): Duplicate[] => [...profiles.many('handle'), ...views.many('name'), ...[...pathMaps].flatMap(([ns, held]) => held.many('path', ns === '' ? undefined : ns))];
 
   return {
     profileByHandle: (handle) => profiles.first(handle),
     viewByName: (name) => views.first(name),
-    liveAtPath: (path, filter = {}) => paths.first(path, (id) => {
+    liveAtPath: (path, filter = {}) => pathMaps.get(filter.graph === undefined ? '' : namespaceOf(filter.graph))?.first(path, (id) => {
       const at = filed.get(id)!;
       return (filter.graph === undefined || at.graph === filter.graph) && (filter.kind === undefined || at.kind === filter.kind);
     }),
     duplicates,
-    size: () => ({ profiles: profiles.count, views: views.count, paths: paths.count }),
+    size: () => ({ profiles: profiles.count, views: views.count, paths: [...pathMaps.values()].reduce((n, held) => n + held.count, 0) }),
 
     rebuild() {
-      profiles.clear(); views.clear(); paths.clear(); filed.clear();
+      profiles.clear(); views.clear(); for (const held of pathMaps.values()) held.clear(); filed.clear();
       for (const graph of graphs) for (const kind of [PROFILE_KIND, VIEW_KIND, ...PATH_KINDS]) for (const id of engine.idsOfKind(graph, kind)) sync(graph, id);
       return duplicates();
     },

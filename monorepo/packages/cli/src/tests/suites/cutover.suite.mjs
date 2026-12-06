@@ -6,5 +6,7 @@ import { defineSuite } from '../support/suite.mjs';
 export default defineSuite(import.meta.url, [
   '../rehearsal/cutoverRehearsal.test.ts',
   '../rehearsal/migrationScripts.test.ts',
+  '../rehearsal/migrateProjectGraphs.test.ts',
+  '../rehearsal/corpusCopy.test.ts',
   '../smoke/cutoverSmoke.test.ts',
 ], 40);

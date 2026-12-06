@@ -221,7 +221,7 @@ class Labels(unittest.TestCase):
 class Settle(unittest.TestCase):
     def setUp(self):
         self.dir = scratch(self)
-        self.side = harness.Side("ref", harness.MONOREPO, os.path.join(self.dir, "o"), 2800, 509, "g")
+        self.side = harness.Side("ref", harness.MONOREPO, os.path.join(self.dir, "o"), 2800, 509, "g", project=False)
         os.makedirs(self.side.run_dir)
 
     def serve(self, answer=b'{"ok":true}\n', pause=0.0):
@@ -251,7 +251,19 @@ class Settle(unittest.TestCase):
     def test_a_service_that_answers_a_ping_is_answering(self):
         got = self.serve()
         self.assertTrue(harness.answers_ping(self.side))
-        self.assertEqual(got, [b'{"op":"ping"}\n'])
+        self.assertEqual(got, [harness.ping_request(self.side)])
+        request = json.loads(got[0])
+        self.assertEqual(request["op"], "ping")
+        self.assertEqual(request["client"], {"apeironRoot": os.path.realpath(self.side.apeiron), "artifactsRoot": os.path.realpath(self.side.artifacts), "protocol": harness.REFERENCE_PROTOCOL})
+
+    def test_the_ping_of_the_new_side_carries_its_project_id_its_real_pairs_and_protocol_2(self):
+        self.side = harness.Side("new", harness.MONOREPO, os.path.join(self.dir, "n"), 2801, 509, "g")
+        os.makedirs(self.side.run_dir)
+        got = self.serve()
+        self.assertTrue(harness.answers_ping(self.side))
+        self.assertEqual(json.loads(got[0])["client"], {"projectId": harness.PROJECT_ID, "pairs": self.side.pairs(), "protocol": 2})
+        self.assertEqual([p["apeiron"] for p in self.side.pairs()], [os.path.realpath(d) for d in (self.side.apeiron, self.side.threads_apeiron, self.side.views)], "the content mirror, the threads graph and the views graph")
+        self.assertEqual(harness.PROTOCOL, 2)
 
     def test_no_socket_a_refusal_and_a_silent_service_are_not_answering(self):
         self.assertFalse(harness.answers_ping(self.side, timeout=0.3))

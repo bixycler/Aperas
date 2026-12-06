@@ -4,7 +4,8 @@
   python3 monorepo/scripts/cutover-rehearsal.py <graph-root> --out <dir> [--allow-real-root] [--tools <dir>]
 
 <graph-root> is a graph root: a directory that holds `Apeiron/` (and so `Apeiron/.state/`). The script only reads it. It copies
-`Apeiron/` into `<dir>/Apeiron`, makes `<dir>` a git repository with a baseline commit of everything it holds (`.state/` too, which
+`Apeiron/` into `<dir>/Apeiron` (and `artifacts/.threads`, the projections of the threads, into `<dir>/artifacts/.threads`, when the root has them), writes the
+`aperas.config.json` of a scratch project in `<dir>`, makes `<dir>` a git repository with a baseline commit of everything it holds (`.state/` too, which
 the real graph's own repository ignores), then runs, in this order, and checks each step:
 
   1. the copy and the baseline commit            (the commit holds every file of the copy; the working tree is clean)
@@ -12,9 +13,11 @@ the real graph's own repository ignores), then runs, in this order, and checks e
   3. `migrate-mirror.py`                         (exit 0; changes the files the dry run named, and no others)
   4. `verify-migration.py`                       (exit 0, `UNEXPECTED differences: 0`, every conformity count 0)
   5. `migrate-mirror.py` again                   (exit 0, `files that differ after the rules: 0`, no byte changes)
-  6. the load with the new engine, in a child process (`packages/cli/diagnostics/mirror_loaddump.ts`): no error, no warning,
+  6. `migrate-project-graphs.py`                 (a dry run that changes no byte, the apply with `--apply` (exit 0, `MIGRATION: done`: the threads graph, the views and the projections
+                                                  move to `.threads/` and `.views/`), and a second apply that says `nothing to do` and changes no byte)
+  7. the load with the new engine, in a child process (`packages/cli/diagnostics/mirror_loaddump.ts --project`): no error, no warning,
      no rejected id, nothing dangling, as many documents loaded as the files hold
-  7. the dump of that load: each of the eight files of the mapping is the migrated file byte for byte, and the migrated copy
+  8. the dump of that load: each of the eight files of the mapping (`Apeiron/`, `.threads/Apeiron/`, `.views/`) is the migrated file byte for byte, and the migrated copy
      holds no other `.jsonld` file
 
 It prints a table with the result, the time and the counts of each step, and ends `REHEARSAL: PASS` (exit 0) or `REHEARSAL: FAIL`
@@ -24,7 +27,7 @@ a usage error or a refusal, with nothing read or written.
 
 The real graph root (`AperasKG` beside this monorepo, however it is spelled) is refused unless `--allow-real-root` is given: the
 rehearsal belongs on a copy of it made with `cp -a`, and run on the real one it is still read-only, but only on purpose.
-`--tools <dir>` names the directory that holds `migrate-mirror.py` and `verify-migration.py` (default: this script's own).
+`--tools <dir>` names the directory that holds `migrate-mirror.py`, `migrate-project-graphs.py` and `verify-migration.py` (default: this script's own).
 The rehearsal is of this project's own graph, so both scripts run with `--rules 123456`: all six rules, the two that are the project's own included
 (the scripts' default is the four general ones).
 """
@@ -79,12 +82,28 @@ def git(out, *args):
     return run(["git", "-c", "user.name=rehearsal", "-c", "user.email=rehearsal@localhost", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=" + os.devnull] + list(args), cwd=out)
 
 
+PROJECT_FOLDERS = ("Apeiron", os.path.join(".threads", "Apeiron"), ".views")   # the folders of the kind files: the mirror, the threads graph and the views graph of the layout of the project graphs
+
+
 def jsonld_files(base):
-    """The `.jsonld` files under `<base>/Apeiron`, as paths relative to `base`, sorted."""
+    """The `.jsonld` files under `<base>/Apeiron`, and under `<base>/.threads/Apeiron` and `<base>/.views` once the project graphs are there, as paths relative to `base`, sorted."""
     found = []
-    for d, _, names in os.walk(os.path.join(base, "Apeiron")):
-        found += [os.path.relpath(os.path.join(d, n), base) for n in names if n.endswith(".jsonld")]
+    for folder in PROJECT_FOLDERS:
+        for d, _, names in os.walk(os.path.join(base, folder)):
+            found += [os.path.relpath(os.path.join(d, n), base) for n in names if n.endswith(".jsonld")]
     return sorted(found)
+
+
+def all_files(base):
+    """{relative path: sha256} of every file under `base` but its `.git`: what a dry run, or a second run, must leave as it was."""
+    import hashlib
+    out = {}
+    for d, dirs, names in os.walk(base):
+        dirs[:] = [x for x in dirs if x != ".git"]
+        for n in names:
+            f = os.path.join(d, n)
+            out[os.path.relpath(f, base)] = hashlib.sha256(open(f, "rb").read()).hexdigest()
+    return out
 
 
 def digests(base):
@@ -155,8 +174,9 @@ def main(argv):
     if os.path.exists(out) and (not os.path.isdir(out) or os.listdir(out)):
         return usage_error("--out %s exists and is not an empty directory" % out)
     migrate = os.path.join(tools, "migrate-mirror.py")
+    migrate_project = os.path.join(tools, "migrate-project-graphs.py")
     verify = os.path.join(tools, "verify-migration.py")
-    for needed in (migrate, verify, LOADDUMP, TSX):
+    for needed in (migrate, migrate_project, verify, LOADDUMP, TSX):
         if not os.path.exists(needed):
             return usage_error("%s does not exist" % needed)
 
@@ -167,6 +187,11 @@ def main(argv):
     # 1. the copy and the baseline commit
     t = time.time()
     shutil.copytree(os.path.join(root, "Apeiron"), os.path.join(out, "Apeiron"), symlinks=False)
+    if os.path.isdir(os.path.join(root, "artifacts", ".threads")):   # the projections of the threads: the script of step 6 moves them
+        shutil.copytree(os.path.join(root, "artifacts", ".threads"), os.path.join(out, "artifacts", ".threads"), symlinks=False)
+    with open(os.path.join(out, "aperas.config.json"), "w", encoding="utf-8") as fh:   # a scratch project: the id is not the real project's, and no port or run directory is named, so nothing can start a service here
+        json.dump({"projectId": "rehearsal.test", "graphs": [{"apeiron": "./Apeiron", "artifacts": "./artifacts"}]}, fh, indent=2)
+        fh.write("\n")
     rels = jsonld_files(out)
     docs_before = count_documents(out, rels)
     status, text, _ = git(out, "init", "-q")
@@ -230,10 +255,27 @@ def main(argv):
     ok = status == 0 and again == 0 and same
     table.add("5 migrate again", ok, secs, "exit %s, %s files differ after the rules, bytes %s" % (status, again, "unchanged" if same else "CHANGED"), [] if ok else [text.strip()[-400:]])
 
-    # 6 and 7. the load with the new engine and the dump
+    # 6. the layout of the project graphs: a dry run, the apply, a second apply
+    t = time.time()
+    before = all_files(out)
+    d_status, d_text, _ = run([py, migrate_project, out])
+    unchanged_dry = all_files(out) == before
+    a_status, a_text, _ = run([py, migrate_project, out, "--apply"])
+    moved = all_files(out)
+    r_status, r_text, _ = run([py, migrate_project, out, "--apply"])
+    unchanged_again = all_files(out) == moved
+    gone = sorted(set(before) - set(moved))
+    made = sorted(f for f in set(moved) - set(before) if f != ".gitignore")   # the script also makes the `.gitignore` of the project
+    ok = (d_status == 0 and "MIGRATION: dry run, nothing written" in d_text and unchanged_dry and a_status == 0 and "MIGRATION: done" in a_text and r_status == 0
+          and "MIGRATION: nothing to do" in r_text and unchanged_again and len(gone) == len(made) and all(f.startswith((".threads", ".views")) for f in made))
+    detail = "dry run exit %s, %s; apply exit %s, %d files moved to %s; second run exit %s, %s" % (
+        d_status, "no byte changed" if unchanged_dry else "BYTES CHANGED", a_status, len(made), ".threads/ and .views/" if made else "nowhere", r_status, "nothing to do, no byte changed" if "nothing to do" in r_text and unchanged_again else "NOT a no-op")
+    table.add("6 migrate-project-graphs", ok, time.time() - t, detail, [] if ok else [(d_text + a_text + r_text).strip()[-600:]])
+
+    # 7 and 8. the load with the new engine in the layout of the project graphs, and the dump
     dump = tempfile.mkdtemp(prefix="cutover-dump-")
     try:
-        status, text, secs = run([TSX, LOADDUMP, out, dump], cwd=MONOREPO)
+        status, text, secs = run([TSX, LOADDUMP, out, dump, "--project"], cwd=MONOREPO)
         report = None
         try:
             report = json.loads(text.strip().splitlines()[-1])
@@ -242,15 +284,15 @@ def main(argv):
         after = jsonld_files(out)
         docs_after = count_documents(out, after) if after else 0
         if report is None:
-            table.add("6 load, new engine", False, secs, "exit %s, no report" % status, [text.strip()[-600:]])
-            table.add("7 dump, eight files", False, 0.0, "no dump", [])
+            table.add("7 load, new engine", False, secs, "exit %s, no report" % status, [text.strip()[-600:]])
+            table.add("8 dump, eight files", False, 0.0, "no dump", [])
         else:
             clean = all(report[k] == 0 for k in ("errors", "warnings", "rejected", "dangling"))
             built = report["documents"] == docs_after
             ok = status == 0 and clean and built
             detail = "exit %s, %d documents of %d in the files, %d embedded; errors %d, warnings %d, rejected %d, dangling %d; load %d ms, dump %d ms" % (
                 status, report["documents"], docs_after, report["embedded"], report["errors"], report["warnings"], report["rejected"], report["dangling"], report["loadMs"], report["dumpMs"])
-            table.add("6 load, new engine", ok, secs, detail, [] if ok else report["firstProblems"])
+            table.add("7 load, new engine", ok, secs, detail, [] if ok else report["firstProblems"])
             files = report["files"]
             differ = []
             for rel in files:
@@ -259,7 +301,7 @@ def main(argv):
                     differ.append(rel)
             outside = [rel for rel in after if rel not in files]
             ok = not differ and not outside and len(files) == 8
-            table.add("7 dump, byte for byte", ok, report["dumpMs"] / 1000.0, "%d of %d files identical%s" % (len(files) - len(differ), len(files), "" if not outside else ", files outside the mapping: " + ", ".join(outside)), differ if differ else [])
+            table.add("8 dump, byte for byte", ok, report["dumpMs"] / 1000.0, "%d of %d files identical%s" % (len(files) - len(differ), len(files), "" if not outside else ", files outside the mapping: " + ", ".join(outside)), differ if differ else [])
     finally:
         shutil.rmtree(dump, ignore_errors=True)
 

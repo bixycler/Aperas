@@ -46,7 +46,7 @@
  * whichever body-update mode ran.
  */
 
-import type { Db } from '@aperas/core/shell/db';
+import { graphOfId, type Db } from '@aperas/core/shell/db';
 import { resolveDeepPath } from '@aperas/core/shell/resolve';
 import {
   wrap, createNode, applyTombstone, rejectSlugPathCollisions,
@@ -256,7 +256,7 @@ function updateNode(store: Db, req: UpdateReq): UpdateResult {
     if (parentPath) {
       rejectSlugPathCollisions(store, parentPath, [
         { '@type': 'BlockNode', blockId: target.key, type: target.type, title, children: [] } as ParsedBlockNode,
-      ]);
+      ], graphOfId(store, target.id));
     }
   }
 

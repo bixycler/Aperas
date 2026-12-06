@@ -8,7 +8,7 @@ import { createEngine } from '@aperas/core/apeironNgn/engine';
 import type { BuildRecord, Engine } from '@aperas/core/apeironNgn/interface';
 import { dumpDocuments, dumpText } from '@aperas/core/shell/mirrorDump';
 import { rng } from '../support/prng.ts';
-import { FORMAT_ORDER, THREADS, TREE, idOf, newEngine } from '../support/mirrorFixture.ts';
+import { FORMAT_ORDER, TREE, idOf, newEngine } from '../support/mirrorFixture.ts';
 
 const ALPHABET = [...'0123456789ABCDEFGHJKMNPQRSTVWXYZ'];
 const codePoint = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
@@ -202,19 +202,5 @@ describe('the derived entry', () => {
     const engine = engineWith([{ id: box, kind: 'BlockNode', fields: { title: 'b', type: 'p', children: [kid] } }, { id: kid, kind: 'BlockNode', fields: { title: 'k', type: 'p' } }]);
     assert.deepEqual(Object.keys(dumpDocuments(engine, TREE, 'BlockNode').find((d) => d['@id'] === kid)!), ['@id', '@type', 'title', 'parent', 'type', 'children']);
     assert.equal(dumpDocuments(engine, TREE, 'BlockNode').find((d) => d['@id'] === kid)!.parent, box);
-  });
-
-  test('is written for a node whose container is in another graph, and left out for a node that has none', () => {
-    const root = idOf('FolderNode', 1); const threads = idOf('FolderNode', 2); const lone = idOf('FolderNode', 3);
-    const engine = newEngine();
-    engine.createGraph(TREE); engine.createGraph(THREADS);
-    engine.build(TREE, { id: root, kind: 'FolderNode', fields: { title: '.', path: '.', children: [threads] } });
-    engine.build(THREADS, { id: threads, kind: 'FolderNode', fields: { title: '.threads', path: '.threads' } });
-    engine.build(THREADS, { id: lone, kind: 'FolderNode', fields: { title: 'lone', path: 'lone' } });
-    assert.equal(engine.record(THREADS, threads)!.fields.some((f) => f.name === 'parent'), false, 'the record of the node holds none: a read is filtered to the graph');
-    const [withContainer, without] = dumpDocuments(engine, THREADS, 'FolderNode', [TREE, THREADS]);
-    assert.equal(withContainer!.parent, root);
-    assert.equal('parent' in without!, false);
-    assert.equal('parent' in dumpDocuments(engine, THREADS, 'FolderNode', [THREADS])[0]!, false, 'the bridge reads the graphs the caller names and no others');
   });
 });

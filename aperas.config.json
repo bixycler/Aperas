@@ -1,0 +1,8 @@
+{
+  "projectId": "aperas.prj",
+  "name": "Aperas",
+  "graphs": [
+    { "apeiron": "AperasKG/Apeiron", "artifacts": "AperasKG/artifacts" }
+  ],
+  "threadSizeCap": 10000
+}

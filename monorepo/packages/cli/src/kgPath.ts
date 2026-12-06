@@ -4,11 +4,18 @@
  */
 
 import type { Db } from '@aperas/core/shell/db';
+import { treeAddressOf } from '@aperas/core/shell/address';
 import { resolveDeepPath } from '@aperas/core/shell/resolve';
 import { wrap, type TreeNode } from '@aperas/core/shell/node';
 import { nodeKindFromId } from '@aperas/core/shell/nodeIds';
 import { ensureServiceRunning, request } from './service/serviceClient';
 import { wantsHelp, printHelp } from './kgHelp';
+
+/** The service's `path`: the address of the node, `aperas://<graph id>/<path>`. */
+export function runPathAddress(store: Db, idArg: string): string {
+  const id = resolveDeepPath(store, idArg);
+  return treeAddressOf(store, runPath(store, idArg), id ?? undefined);
+}
 
 export function runPath(store: Db, idArg: string): string {
   const id = resolveDeepPath(store, idArg);
@@ -48,8 +55,8 @@ export async function main(): Promise<void> {
   }
 
   await ensureServiceRunning();
-  const path = await request<ReturnType<typeof runPath>>({ op: 'path', idArg, reload });
-  console.log(`aperas://tree/${path}`);
+  const address = await request<ReturnType<typeof runPathAddress>>({ op: 'path', idArg, reload });
+  console.log(address);
 }
 
 if (process.argv[1]?.endsWith('kgPath.ts')) {

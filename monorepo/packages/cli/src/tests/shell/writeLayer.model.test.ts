@@ -27,7 +27,7 @@ import type { Duplicate } from '@aperas/core/shell/lookups';
 import { generateNodeId } from '@aperas/core/snowflake';
 import { createNode, sweepTombstones, wrap, type BlockNode } from '@aperas/core/shell/node';
 import { dumpText } from '@aperas/core/shell/mirrorDump';
-import { KINDS_OF_GRAPH } from '@aperas/core/shell/mirrorFiles';
+import { KINDS_OF_ROLE } from '@aperas/core/shell/mirrorFiles';
 import { runRemove } from '../../kgRemove';
 import { Oracle } from '../support/oracle.ts';
 import { noNode } from '../support/refusals.ts';
@@ -41,8 +41,9 @@ const LENGTH = 200;
 const MARKER = 'tombstonedAt';
 const HANDLES = ['h0', 'h1', 'h2', 'shared'];
 const NAMES = ['n0', 'n1', 'shared'];
-const PATHS = ['p0', 'p1', 'p2', '.threads/t0', '.threads/t1', 'shared'];
+const PATHS = ['p0', 'p1', 'p2', 't0', 't1', 'shared'];
 const GRAPHS = [TREE, THREADS, VIEWS];
+const ROLE_OF: Record<string, 'default' | 'threads' | 'views'> = { [TREE]: 'default', [THREADS]: 'threads', [VIEWS]: 'views' };
 const PATH_KINDS = ['ArtifactNode', 'FolderNode'];
 const KINDS = ['ArtifactNode', 'FolderNode', 'BlockNode', 'Profile', 'TreeView', 'Link', 'StringProp'];
 const REFERENCE_FIELDS = ['children', 'target', 'links', 'profile', 'unfolds'];
@@ -93,7 +94,7 @@ function applyReal(db: Db, o: Op): Outcome {
 function applyOracle(x: Oracle, o: Op): Outcome {
   try {
     switch (o.op) {
-      case 'create': { const graph = graphOfNewNode(x, o.node); x.createNode(graph, o.id, o.node.kind); return { ok: true, value: graph }; }
+      case 'create': { const graph = graphOfNewNode(x, o.node, { defaultGraph: TREE, viewsGraph: VIEWS }); x.createNode(graph, o.id, o.node.kind); return { ok: true, value: graph }; }
       case 'add': x.addPair(o.graph, o.id, o.field, o.value); break;
       case 'clear': x.clearField(o.graph, o.id, o.field); break;
       case 'removePair': x.removePair(o.graph, o.id, o.field, o.value); break;
@@ -111,13 +112,16 @@ function applyOracle(x: Oracle, o: Op): Outcome {
   }
 }
 
-/** The text the dump would write for all the files of a graph, the other graphs read for the derived entries. */
-const dumpOfGraph = (db: Db, graph: string): string => KINDS_OF_GRAPH[graph]!.map((kind) => dumpText(db.engine, graph, kind, GRAPHS)).join('\n');
+/** The text the dump would write for all the files of a graph. */
+const dumpOfGraph = (db: Db, graph: string): string => KINDS_OF_ROLE[ROLE_OF[graph]!].map((kind) => dumpText(db.engine, graph, kind)).join('\n');
 
 const byId = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
 
-/** What a linear scan of the oracle gives for each map: the live holders of each key, by id, with the graph and kind of each. */
+/** What a linear scan of the oracle gives for each map: the live holders of each key, by id, with the graph and kind of each. A path is a key of the namespace of its graph: the default graph's is the shared one, every other graph has one of its own. */
 interface Held { readonly id: Id; readonly graph: string; readonly kind: string }
+const NS = '\u0001';
+/** The key of a path in the scan: the path itself in the namespace of the default graph, the graph and the path in another. */
+const pathKey = (graph: string, key: string): string => (graph === TREE ? key : `${graph}${NS}${key}`);
 interface Scan { readonly handle: Map<string, Held[]>; readonly name: Map<string, Held[]>; readonly path: Map<string, Held[]> }
 
 function scan(x: Oracle): Scan {
@@ -130,14 +134,18 @@ function scan(x: Oracle): Scan {
         if (record === undefined || record.fields.some((f) => f.name === MARKER && f.values.length > 0)) continue;
         const key = record.fields.find((f) => f.name === KEY_FIELD[kind])?.values[0];
         if (typeof key !== 'string') continue;
-        put(kind === 'Profile' ? out.handle : kind === 'TreeView' ? out.name : out.path, key, { id, graph, kind });
+        put(kind === 'Profile' ? out.handle : kind === 'TreeView' ? out.name : out.path, kind === 'Profile' || kind === 'TreeView' ? key : pathKey(graph, key), { id, graph, kind });
       }
     }
   }
   return out;
 }
 
-const dupsOf = (s: Scan): Duplicate[] => (['handle', 'name', 'path'] as const).flatMap((map) => [...s[map].entries()].filter(([, h]) => h.length > 1).sort(([a], [b]) => byId(a, b)).map(([key, h]) => ({ map, key, ids: h.map((x) => x.id) })));
+const dupsOf = (s: Scan): Duplicate[] => (['handle', 'name', 'path'] as const).flatMap((map) => [...s[map].entries()].filter(([, h]) => h.length > 1).sort(([a], [b]) => byId(a, b)).map(([key, h]) => {
+  const at = map === 'path' ? key.indexOf(NS) : -1;
+  return at < 0 ? { map, key, ids: h.map((x) => x.id) } : { map, key: key.slice(at + 1), ids: h.map((x) => x.id), graph: key.slice(0, at) };
+}));
+const normalized = (ds: readonly Duplicate[]): string[] => ds.map((d) => JSON.stringify(d)).sort();
 const count = (m: Map<string, Held[]>): number => [...m.values()].reduce((n, h) => n + h.length, 0);
 
 /** Fails when the maps differ from the scan. */
@@ -146,14 +154,14 @@ function agreeMaps(db: Db, s: Scan, where: string): void {
   for (const key of [...HANDLES, ...NAMES, ...PATHS, 'absent']) {
     assert.equal(maps.profileByHandle(key), s.handle.get(key)?.[0]?.id, `${where}: profile ${JSON.stringify(key)}`);
     assert.equal(maps.viewByName(key), s.name.get(key)?.[0]?.id, `${where}: view ${JSON.stringify(key)}`);
-    const held = s.path.get(key) ?? [];
-    assert.equal(maps.liveAtPath(key), held[0]?.id, `${where}: path ${JSON.stringify(key)}`);
+    assert.equal(maps.liveAtPath(key), s.path.get(pathKey(TREE, key))?.[0]?.id, `${where}: path ${JSON.stringify(key)} (the namespace of the default graph)`);
     for (const graph of GRAPHS) {
-      assert.equal(maps.liveAtPath(key, { graph }), held.find((h) => h.graph === graph)?.id, `${where}: path ${JSON.stringify(key)} in ${graph}`);
-      for (const kind of PATH_KINDS) assert.equal(maps.liveAtPath(key, { graph, kind }), held.find((h) => h.graph === graph && h.kind === kind)?.id, `${where}: path ${JSON.stringify(key)} in ${graph} of ${kind}`);
+      const held = s.path.get(pathKey(graph, key)) ?? [];
+      assert.equal(maps.liveAtPath(key, { graph }), held[0]?.id, `${where}: path ${JSON.stringify(key)} in ${graph}`);
+      for (const kind of PATH_KINDS) assert.equal(maps.liveAtPath(key, { graph, kind }), held.find((h) => h.kind === kind)?.id, `${where}: path ${JSON.stringify(key)} in ${graph} of ${kind}`);
     }
   }
-  assert.deepEqual(maps.duplicates(), dupsOf(s), `${where}: duplicates`);
+  assert.deepEqual(normalized(maps.duplicates()), normalized(dupsOf(s)), `${where}: duplicates`);
   assert.deepEqual(maps.size(), { profiles: count(s.handle), views: count(s.name), paths: count(s.path) }, `${where}: size`);
 }
 
@@ -211,7 +219,7 @@ function plan(seed: number) {
       // A bare node, then (most of the time) the writes of its keys, which are separate operations.
       const kind = g.pick(['Profile', 'TreeView', 'ArtifactNode', 'ArtifactNode', 'FolderNode', 'FolderNode'] as const);
       const id = g.pick(g.chance(0.9) && absent(ids[kind]!).length > 0 ? absent(ids[kind]!) : ids[kind]!);
-      const node: NewNode = PATH_KINDS.includes(kind) ? { kind, path: keyOf(kind) } : { kind };
+      const node: NewNode = PATH_KINDS.includes(kind) ? { kind, path: keyOf(kind), graph: g.pick([TREE, TREE, THREADS]) } : { kind };
       if (g.chance(0.85)) {
         const graph = (): string => graphFor(id, probe);
         queue.push({ op: 'add', graph: graph(), id, field: KEY_FIELD[kind]!, value: keyOf(kind) });

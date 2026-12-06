@@ -4,8 +4,8 @@
 #   scripts/cutover-smoke.sh [<aperas>] [--expect-root <graph-root>] [--parent <path>] [--docs <n>] [--read-only]
 #
 # <aperas> is the command to run: the name of a shim on the PATH or the path to one (default `aperas`). The script runs it and nothing else that has a side effect: the
-# service it is pointed at is the one the shim reaches (the shim chooses the run directory, the port and the graph), it reads the artifacts directory and the mirror files that
-# service names, and it writes nowhere itself. A line is printed for each check, `PASS` or `FAIL`, the seconds it took and what it checked, and the script ends
+# service it is pointed at is the one the shim reaches (the shim hands the caller's directory on as APERAS_CWD, and the config found from it chooses the run directory, the port and
+# the graph), it reads the artifacts directory and the mirror files that service names, and it writes nowhere itself. A line is printed for each check, `PASS` or `FAIL`, the seconds it took and what it checked, and the script ends
 # `SMOKE: PASS` (exit 0) or `SMOKE: FAIL` (exit 1). Exit status 2: a usage error, with nothing run.
 #
 # The checks, in this order. The service must be up: the first check is `check-links`, and a service that is not answering ends the script there, because nothing after it can
@@ -19,11 +19,10 @@
 #               same two counts as at the beginning · `show` of the scratch node, which now names no node
 #   --read-only runs the read-only checks and stops.
 #
-# The scratch node is a paragraph created under --parent (default `.threads/coder.md`: the thread tree is the `.state` mirror, which git ignores), then tombstoned with `remove`.
+# The scratch node is a paragraph created under --parent (default `.threads/coder.md`: the thread tree is the threads graph, in the folder `.threads` beside the config, which git ignores), then tombstoned with `remove`.
 # A tombstone stays in the mirror until the next stop or start of the service prunes it, and the script stops and starts the service for that: afterwards the node names nothing
 # and the mirror files are byte for byte what they were before the write. A script that dies between the `insert` and the `remove` leaves a live paragraph whose text says
-# `cutover-smoke scratch node`, to be removed by hand. The five documents are the first five tracked ones, in the order of their paths, under the artifacts directory (not `.threads/`, not
-# `archive/`, no README) that `track --reverse` does not list as changed or never projected; --docs changes the five. A document's dry run is the file plus the newline the command adds.
+# `cutover-smoke scratch node`, to be removed by hand. The five documents are the first five tracked ones, in the order of their paths, under the artifacts directory (not `archive/`, no README) that `track --reverse` does not list as changed or never projected; --docs changes the five. A document's dry run is the file plus the newline the command adds.
 set -u
 
 AP=aperas
@@ -90,9 +89,20 @@ fi
 report 1 $US "check-links: $LIVE0 live blocks, $DANG0 stored links that name no node"
 
 run service start
-BIND=$(printf '%s\n' "$OUT" | grep 'bound to graph:' | head -1)
-GRAPH=$(printf '%s\n' "$BIND" | sed -n 's/.*bound to graph: \(.*\), artifacts: .*/\1/p')
-ART=$(printf '%s\n' "$BIND" | sed -n 's/.*, artifacts: \(.*\)\.$/\1/p')
+BIND=$(printf '%s\n' "$OUT" | grep 'bound to project:' | head -1)
+PAIRS=$(printf '%s\n' "$BIND" | sed -n 's/.*, graphs: \(.*\)\.$/\1/p')   # "<apeiron> (artifacts <artifacts>)", one pair for each graph of the project, separated by "; "
+# The content mirror is the first pair that is not a folder of the threads graph (`.threads/Apeiron`) or of the views graph (`.views`) beside the config; the threads graph's pair is kept for the end.
+GRAPH=; ART=; THREADS_DIR=
+IFS=';' read -ra ENTRIES <<< "$PAIRS"
+for entry in "${ENTRIES[@]}"; do
+  entry=${entry# }
+  g=${entry%% (artifacts *}
+  case "$g" in
+    */.threads/*) [ -n "$THREADS_DIR" ] || THREADS_DIR=$g; continue ;;
+    */.views|*/.views/*) continue ;;
+  esac
+  if [ -z "$GRAPH" ]; then GRAPH=$g; ART=${entry#* (artifacts }; ART=${ART%)}; fi
+done
 if [ $RC -eq 0 ] && printf '%s' "$OUT" | grep -q 'Already running' && [ -n "$GRAPH" ] && [ -d "$ART" ] && [ -d "$GRAPH" ]; then
   ok=1; text="binding: graph $GRAPH, artifacts $ART"
   if [ -n "$EXPECT_ROOT" ]; then
@@ -101,7 +111,7 @@ if [ $RC -eq 0 ] && printf '%s' "$OUT" | grep -q 'Already running' && [ -n "$GRA
   fi
   report $ok $US "$text"
 else
-  report 0 $US "binding: exit $RC, no 'Already running ... bound to graph' line or a directory it names is missing: $(printf '%s' "$OUT" | tail -c 300 | tr '\n' ' ')"
+  report 0 $US "binding: exit $RC, no 'Already running ... bound to project: ..., graphs: ...' line or a directory it names is missing: $(printf '%s' "$OUT" | tail -c 300 | tr '\n' ' ')"
   [ -n "$ART" ] || { echo "SMOKE: FAIL (no artifacts directory known; the rest cannot run)"; exit 1; }
 fi
 
@@ -121,7 +131,7 @@ while IFS= read -r f; do
   rel=${f#"$ART"/}
   printf '%s\n%s\n' "$CHANGED" "$NEVER" | grep -qxF "$rel" && continue
   DOCLIST+=("$rel")
-done < <(find "$ART" -name '*.md' -not -path "$ART/.threads/*" -not -path "$ART/archive/*" ! -name README.md 2>/dev/null | LC_ALL=C sort)
+done < <(find "$ART" -name '*.md' -not -path "$ART/archive/*" ! -name README.md 2>/dev/null | LC_ALL=C sort)
 if [ ${#DOCLIST[@]} -lt $DOCS ]; then report 0 0 "documents: ${#DOCLIST[@]} candidate document(s) under $ART, fewer than the $DOCS to compare"; fi
 
 DOC1=${DOCLIST[0]:-}
@@ -192,7 +202,7 @@ else
     run check-links
     LIVE_R=$(live_blocks "$OUT")
     left=0
-    for f in "$GRAPH/BlockNode.jsonld" "$GRAPH/.state/BlockNode.jsonld"; do [ -f "$f" ] && grep -qF "$MARKER" "$f" && left=$((left + 1)); done
+    for f in "$GRAPH/BlockNode.jsonld" "$THREADS_DIR/BlockNode.jsonld"; do [ -f "$f" ] && grep -qF "$MARKER" "$f" && left=$((left + 1)); done
     if [ "$LIVE_R" = "$LIVE0" ] && [ $left -eq 0 ]; then
       report 1 $(($(now_us) - t0)) "insert after $ANCHOR, which is not a child of $PARENT: refused (exit $INS_RC), $LIVE_R live blocks as before, the text is in no file of the mirror"
     else

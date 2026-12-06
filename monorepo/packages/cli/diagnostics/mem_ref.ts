@@ -19,6 +19,7 @@ if (rootArg === undefined || dumpArg === undefined) {
   process.exit(2);
 }
 const root = resolve(rootArg);
+// The reference engine (`Aperas/` at its `HEAD`, the Oxigraph branch) finds its artifacts directory through this variable, which the code of this branch has retired: the one line of this file that sets it.
 process.env.APERAS_ARTIFACTS_ROOT = resolve(root, 'artifacts');
 const ref = resolve(process.env.APERAS_REF_ROOT ?? '/home/will/source/Aperas/monorepo', 'packages/core/src');
 

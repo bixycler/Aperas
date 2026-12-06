@@ -3,6 +3,7 @@
 // list or a pair and described by no document) is not an existing node; a listing is sorted by id across the graphs; a write the engine refuses leaves the
 // maps as they were; a write it takes is told to them, a subtree by the ids collected before the write. The random sequences are in `writeLayer.model.test.ts`.
 import { describe, test, beforeEach, afterEach } from 'node:test';
+import { join } from 'node:path';
 import assert from 'node:assert/strict';
 import { Refused } from '@aperas/core/apeironNgn/engine';
 import type { Id } from '@aperas/core/apeironNgn/interface';
@@ -17,10 +18,10 @@ const fol = (n: number): Id => idOf('FolderNode', n);
 const blk = (n: number): Id => idOf('BlockNode', n);
 const linkOf = (owner: Id, n: number): Id => `${owner}:links:Link:${idOf('Link', n).split(':')[1]}`;
 
-/** A db with an artifact at `path` in the graph its path gives it. */
-function withArtifact(db: Db, n: number, path: string): Id {
+/** A db with an artifact at `path` in `graph` (default: the default graph). */
+function withArtifact(db: Db, n: number, path: string, graph?: string): Id {
   const id = art(n);
-  db.write.createNode(id, { kind: 'ArtifactNode', path });
+  db.write.createNode(id, { kind: 'ArtifactNode', path, ...(graph === undefined ? {} : { graph }) });
   db.write.addPair(graphOfId(db, id)!, id, 'title', `a${n}`);
   db.write.addPair(graphOfId(db, id)!, id, 'path', path);
   return id;
@@ -36,8 +37,8 @@ describe('newDb', () => {
     assert.deepEqual(db.graphs, [TREE, THREADS, VIEWS]);
     assert.deepEqual(db.mapping.map((m) => `${m.graph}:${m.kind}:${m.file}`), [
       `${TREE}:ArtifactNode:Apeiron/ArtifactNode.jsonld`, `${TREE}:FolderNode:Apeiron/FolderNode.jsonld`, `${TREE}:BlockNode:Apeiron/BlockNode.jsonld`, `${TREE}:Profile:Apeiron/Profile.jsonld`,
-      `${THREADS}:ArtifactNode:Apeiron/.state/ArtifactNode.jsonld`, `${THREADS}:FolderNode:Apeiron/.state/FolderNode.jsonld`, `${THREADS}:BlockNode:Apeiron/.state/BlockNode.jsonld`,
-      `${VIEWS}:TreeView:Apeiron/.state/TreeView.jsonld`,
+      `${THREADS}:ArtifactNode:.threads/Apeiron/ArtifactNode.jsonld`, `${THREADS}:FolderNode:.threads/Apeiron/FolderNode.jsonld`, `${THREADS}:BlockNode:.threads/Apeiron/BlockNode.jsonld`,
+      `${VIEWS}:TreeView:.views/TreeView.jsonld`,
     ]);
     assert.deepEqual(db.maps.size(), { profiles: 0, views: 0, paths: 0 });
     for (const kind of ['ArtifactNode', 'FolderNode', 'BlockNode', 'Profile', 'TreeView']) assert.deepEqual(allIdsOfKind(db, kind), [], kind);
@@ -56,12 +57,13 @@ describe('newDb', () => {
 });
 
 describe('defaultSettings', () => {
-  test('the main graph at the root, the other two under its .state, today\'s intervals', () => {
+  test('the main graph at the root, the threads graph in .threads/Apeiron and the views graph in .views of the directory that holds it, the intervals of the shell', () => {
     assert.deepEqual(defaultSettings('/r/Apeiron'), [
-      { graph: TREE, directory: '/r/Apeiron', flushIntervalMs: 10_000 },
-      { graph: THREADS, directory: '/r/Apeiron/.state', flushIntervalMs: 3_000 },
-      { graph: VIEWS, directory: '/r/Apeiron/.state', flushIntervalMs: 3_000 },
+      { graph: TREE, directory: '/r/Apeiron', flushIntervalMs: 10_000, role: 'default' },
+      { graph: THREADS, directory: '/r/.threads/Apeiron', flushIntervalMs: 3_000, role: 'threads' },
+      { graph: VIEWS, directory: '/r/.views', flushIntervalMs: 3_000, role: 'views', artifacts: null },
     ]);
+    assert.equal(defaultSettings('/r/Apeiron', 'other.prj')[1]!.graph, 'threads.other.prj', 'the ids of the project graphs are functions of the project id');
   });
 });
 
@@ -81,20 +83,23 @@ describe('openDb', () => {
     assert.equal(db.maps.profileByHandle('default'), P_BARE);
     assert.equal(db.maps.viewByName('main'), V_MAIN);
     assert.equal(db.maps.liveAtPath('docs/design.md'), A_DESIGN);
-    assert.equal(db.maps.liveAtPath('.threads/coder.md'), A_THREAD);
-    assert.equal(db.maps.liveAtPath('.threads/coder.md', { graph: TREE }), undefined);
+    assert.equal(db.maps.liveAtPath('coder.md', { graph: THREADS }), A_THREAD, 'the path of the threads graph is relative to its own root');
+    assert.equal(db.maps.liveAtPath('coder.md'), undefined, 'and is no path of the default graph');
+    assert.equal(db.maps.liveAtPath('.threads/coder.md'), undefined, 'the alias is the shell\'s: no stored path has it');
   });
 
-  test('with no settings the files are under the root and its .state', () => {
+  test('with no settings the files are under the root, and those of the threads graph in .threads/Apeiron beside it', () => {
+    const root = join(scratch.root, 'Apeiron');
     writeTexts(scratch.root, {
-      'ArtifactNode.jsonld': documentsText([{ '@id': art(1), '@type': 'ArtifactNode', title: 'a', path: 'a.md', children: [] }]),
-      '.state/ArtifactNode.jsonld': documentsText([{ '@id': art(2), '@type': 'ArtifactNode', title: 't', path: '.threads/t.md', children: [] }]),
+      'Apeiron/ArtifactNode.jsonld': documentsText([{ '@id': art(1), '@type': 'ArtifactNode', title: 'a', path: 'a.md', children: [] }]),
+      '.threads/Apeiron/ArtifactNode.jsonld': documentsText([{ '@id': art(2), '@type': 'ArtifactNode', title: 't', path: 't.md', children: [] }]),
     });
-    const { db, load } = openDb(scratch.root);
+    const { db, load } = openDb(root);
     assert.equal(load.documents, 2);
     assert.equal(graphOfId(db, art(1)), TREE);
     assert.equal(graphOfId(db, art(2)), THREADS);
     assert.equal(db.maps.liveAtPath('a.md'), art(1));
+    assert.equal(db.maps.liveAtPath('t.md', { graph: THREADS }), art(2));
   });
 
   test('a key held by two live nodes is a warning, and the maps answer the first by id', () => {
@@ -154,11 +159,11 @@ describe('openDb', () => {
 describe('closeDb', () => {
   const put = (files: Record<string, unknown[]>): void => writeTexts(scratch.root, textsOf(testMapping(), files));
 
-  test('drops the three graphs of a handle opened from the fixture, the views first, though the root folder of the main graph lists the threads folder and a main block links into the threads graph', () => {
+  test('drops the three graphs of a handle opened from the fixture, the views first, though a main block links into the threads graph', () => {
     put(fixtureDocs());
     const { db } = openDb(scratch.root, newDb().settings);
-    assert.equal(graphOfId(db, F_THREADS), THREADS, 'the threads folder is in the threads graph, listed by the root folder of the main graph');
-    assert.deepEqual(db.engine.items(TREE, F_ROOT, 'children'), [F_DOCS, F_THREADS]);
+    assert.equal(graphOfId(db, F_THREADS), THREADS, 'the root folder of the threads graph is in the threads graph');
+    assert.deepEqual(db.engine.items(TREE, F_ROOT, 'children'), [F_DOCS], 'and the root folder of the main graph holds no entry for it');
     const dropped = closeDb(db);
     assert.equal(dropped[0], VIEWS, 'the views, which nothing points into, go first');
     assert.deepEqual([...dropped].sort(), [THREADS, TREE, VIEWS].sort());
@@ -167,7 +172,7 @@ describe('closeDb', () => {
     assert.throws(() => db.engine.dropGraph(TREE), /no graph/, 'and the graph is gone');
   });
 
-  test('the pair against the order of the graphs, a container that lists a node of a later graph, is taken out of the list when two graphs wait for each other', () => {
+  test('a graph that points into another by a link goes after the graph that points into it: a threads link into the main graph does not keep the threads graph', () => {
     put(fixtureDocs());
     const { db } = openDb(scratch.root, newDb().settings);
     const owner = blk(9001);
@@ -175,7 +180,7 @@ describe('closeDb', () => {
     const link = linkOf(owner, 9001);
     db.write.addPair(THREADS, owner, 'links', link);
     db.write.createNode(link, { kind: 'Link', under: owner });
-    db.write.addPair(THREADS, link, 'target', A_DESIGN); // the threads graph points into the main graph, and the root folder of the main graph lists the threads folder
+    db.write.addPair(THREADS, link, 'target', A_DESIGN); // the threads graph points into the main graph
     db.write.removePair(TREE, B_ONE, 'links', linkOf(B_ONE, 9)); // the fixture's own link from the main graph into the threads graph is not what this case is about
     const dropped = closeDb(db);
     assert.deepEqual([...dropped].sort(), [THREADS, TREE, VIEWS].sort(), `all three go: ${dropped.join(', ')}`);
@@ -229,7 +234,7 @@ describe('nodeExists and graphOfId', () => {
 
   test('a node in a graph other than the one asked is found by its id alone', () => {
     const db = newDb();
-    const t = withArtifact(db, 1, '.threads/t.md');
+    const t = withArtifact(db, 1, 't.md', THREADS);
     assert.equal(nodeExists(db, t), true);
     assert.equal(graphOfId(db, t), THREADS);
     assert.equal(nodeExists(db, linkOf(t, 1)), false, 'an id nobody built');
@@ -246,7 +251,7 @@ describe('nodeExists and graphOfId', () => {
 describe('allIdsOfKind and liveIdsOfKind', () => {
   test('all the graphs of the mapping, sorted by id whatever order the nodes were made in and whichever graph holds them', () => {
     const db = newDb();
-    for (const [n, path] of [[5, 'e.md'], [2, '.threads/b.md'], [9, 'i.md'], [1, '.threads/a.md'], [7, 'g.md']] as const) withArtifact(db, n, path);
+    for (const [n, path, graph] of [[5, 'e.md', TREE], [2, 'b.md', THREADS], [9, 'i.md', TREE], [1, 'a.md', THREADS], [7, 'g.md', TREE]] as const) withArtifact(db, n, path, graph);
     assert.deepEqual(allIdsOfKind(db, 'ArtifactNode'), [1, 2, 5, 7, 9].map(art));
     assert.deepEqual(db.engine.idsOfKind(TREE, 'ArtifactNode'), [5, 9, 7].map(art), 'the engine lists a graph in insertion order');
   });
@@ -261,7 +266,7 @@ describe('allIdsOfKind and liveIdsOfKind', () => {
   test('the live ids drop a tombstone, in every graph; all the ids keep it', () => {
     const db = newDb();
     const a = withArtifact(db, 1, 'a.md');
-    const t = withArtifact(db, 2, '.threads/t.md');
+    const t = withArtifact(db, 2, 't.md', THREADS);
     const b = withArtifact(db, 3, 'b.md');
     db.write.tombstone(TREE, a, AT);
     db.write.tombstone(THREADS, t, AT);
@@ -271,7 +276,7 @@ describe('allIdsOfKind and liveIdsOfKind', () => {
 
   test('the live ids are sorted by id too, whatever order the nodes were made in and whichever graph holds them', () => {
     const db = newDb();
-    for (const [n, path] of [[5, 'e.md'], [2, '.threads/b.md'], [9, 'i.md'], [1, '.threads/a.md'], [7, 'g.md']] as const) withArtifact(db, n, path);
+    for (const [n, path, graph] of [[5, 'e.md', TREE], [2, 'b.md', THREADS], [9, 'i.md', TREE], [1, 'a.md', THREADS], [7, 'g.md', TREE]] as const) withArtifact(db, n, path, graph);
     db.write.tombstone(TREE, art(7), AT);
     assert.deepEqual(liveIdsOfKind(db, 'ArtifactNode'), [1, 2, 5, 9].map(art));
   });
@@ -297,7 +302,7 @@ describe('backlinksOf', () => {
   test('crosses graphs: the links of a tree artifact and of a threads artifact to one node, sorted by id', () => {
     const db = newDb();
     const target = withArtifact(db, 1, 'target.md');
-    const inThreads = withArtifact(db, 2, '.threads/threads.md');
+    const inThreads = withArtifact(db, 2, 'threads.md', THREADS);
     const inTree = withArtifact(db, 3, 'tree.md');
     // The tree's link has the higher id, so a union in the order of the graphs is not the order by id.
     for (const [owner, n] of [[inTree, 4], [inThreads, 9]] as const) {
@@ -331,7 +336,7 @@ describe('backlinksOf', () => {
 describe('isThreadScoped', () => {
   test('an artifact under .threads, the block built under it and the link it owns are; their counterparts in the main graph are not', () => {
     const db = newDb();
-    const t = withArtifact(db, 1, '.threads/t.md');
+    const t = withArtifact(db, 1, 't.md', THREADS);
     const a = withArtifact(db, 2, 'a.md');
     const tb = blk(1);
     const ab = blk(2);
@@ -364,7 +369,7 @@ describe('the write layer', () => {
     const a = art(1);
     assert.equal(db.write.createNode(idOf('Profile', 1), { kind: 'Profile' }), TREE);
     assert.equal(db.write.createNode(idOf('TreeView', 1), { kind: 'TreeView' }), VIEWS);
-    assert.equal(db.write.createNode(a, { kind: 'ArtifactNode', path: '.threads/a.md' }), THREADS);
+    assert.equal(db.write.createNode(a, { kind: 'ArtifactNode', path: 'a.md', graph: THREADS }), THREADS);
     assert.equal(db.write.createNode(art(2), { kind: 'ArtifactNode', path: 'a.md' }), TREE);
     assert.equal(db.write.createNode(blk(1), { kind: 'BlockNode', under: a }), THREADS);
     assert.deepEqual([idOf('Profile', 1), idOf('TreeView', 1), a, art(2), blk(1)].map((id) => graphOfId(db, id)), [TREE, VIEWS, THREADS, TREE, THREADS]);
@@ -436,18 +441,20 @@ describe('the write layer', () => {
     assert.deepEqual(db.maps.size(), { profiles: 0, views: 0, paths: 1 });
   });
 
-  test('tombstoneSubtree leaves a threads folder that the root of the main graph lists: it is not in the subtree', () => {
+  test('tombstoneSubtree of the root folder of the main graph leaves the root folder of the threads graph: both have the path ".", each in the namespace of its graph', () => {
     const db = newDb();
     const root = fol(1);
     db.write.createNode(root, { kind: 'FolderNode', path: '.' });
     db.write.addPair(TREE, root, 'path', '.');
     const threads = fol(2);
-    db.write.createNode(threads, { kind: 'FolderNode', path: '.threads' });
-    db.write.addPair(THREADS, threads, 'path', '.threads');
-    db.write.insertItem(TREE, root, 'children', threads);
+    db.write.createNode(threads, { kind: 'FolderNode', path: '.', graph: THREADS });
+    db.write.addPair(THREADS, threads, 'path', '.');
+    assert.equal(db.maps.liveAtPath('.'), root);
+    assert.equal(db.maps.liveAtPath('.', { graph: THREADS }), threads);
+    assert.deepEqual(db.maps.duplicates(), [], 'the same path in two graphs is no duplicate');
     db.write.tombstoneSubtree(TREE, root, AT);
     assert.equal(db.maps.liveAtPath('.'), undefined);
-    assert.equal(db.maps.liveAtPath('.threads'), threads, 'live in its own graph');
+    assert.equal(db.maps.liveAtPath('.', { graph: THREADS }), threads, 'live in its own graph');
     assert.equal(db.engine.first(THREADS, threads, 'tombstonedAt'), undefined);
     assert.equal(liveIdsOfKind(db, 'FolderNode').includes(threads), true);
   });

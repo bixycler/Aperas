@@ -10,14 +10,13 @@ import { join } from 'node:path';
 import { DEFAULT_GRAPH } from '@aperas/core/apeironNgn/interface';
 import { MirrorFileError, loadMirror, problemOf, skippedDocuments, startGraphs } from '@aperas/core/shell/mirrorLoad';
 import { documentsText, type MirrorMapping } from '@aperas/core/shell/mirrorFiles';
-import { dumpDocuments } from '@aperas/core/shell/mirrorDump';
 import { Refused } from '@aperas/core/apeironNgn/engine';
 import { THREADS, TREE, idOf, newEngine, scratchRoot, writeTexts } from '../support/mirrorFixture.ts';
 
 const MAPPING: MirrorMapping = [
   { graph: TREE, kind: 'FolderNode', file: 'Apeiron/FolderNode.jsonld' },
   { graph: TREE, kind: 'BlockNode', file: 'Apeiron/BlockNode.jsonld' },
-  { graph: THREADS, kind: 'BlockNode', file: 'Apeiron/.state/BlockNode.jsonld' },
+  { graph: THREADS, kind: 'BlockNode', file: '.threads/Apeiron/BlockNode.jsonld' },
 ];
 const blk = (n: number): string => idOf('BlockNode', n);
 const fld = (n: number): string => idOf('FolderNode', n);
@@ -32,7 +31,7 @@ const load = (mapping: MirrorMapping = MAPPING) => { const engine = newEngine();
 
 describe('the graph and the kind of a record', () => {
   test('a record is in the graph of the file it is read from, with the kind of its @type, and a document holds no graph field', () => {
-    write({ 'Apeiron/BlockNode.jsonld': [block(1)], 'Apeiron/.state/BlockNode.jsonld': [block(2)], 'Apeiron/FolderNode.jsonld': [folder(3)] });
+    write({ 'Apeiron/BlockNode.jsonld': [block(1)], '.threads/Apeiron/BlockNode.jsonld': [block(2)], 'Apeiron/FolderNode.jsonld': [folder(3)] });
     const { engine, result } = load();
     assert.deepEqual(result.graphs, [TREE, THREADS]);
     assert.equal(result.documents, 3);
@@ -64,7 +63,7 @@ describe('an embedded entry', () => {
   test('is built as a node of its own, with the id it carries, in the graph of its owner; its id is the value of the owner\'s field', () => {
     const link = `${blk(1)}:links:Link:00T5MX0000100`;
     const prop = `${link}:props:StringProp:00T5MX0000101`;
-    write({ 'Apeiron/.state/BlockNode.jsonld': [block(1, { links: [{ '@id': link, '@type': 'Link', target: blk(9), props: [{ '@id': prop, '@type': 'StringProp', key: 'position', value: '5' }] }] })] });
+    write({ '.threads/Apeiron/BlockNode.jsonld': [block(1, { links: [{ '@id': link, '@type': 'Link', target: blk(9), props: [{ '@id': prop, '@type': 'StringProp', key: 'position', value: '5' }] }] })] });
     const { engine, result } = load();
     assert.equal(result.documents, 1);
     assert.equal(result.embedded, 2);
@@ -106,13 +105,11 @@ describe('a reference to a node not built yet', () => {
     assert.deepEqual(result.errors, []);
   });
 
-  test('is not dangling when another graph defines it: the folder of the threads graph that the root folder lists', () => {
-    write({ 'Apeiron/FolderNode.jsonld': [folder(1, { children: [blk(2)] })], 'Apeiron/.state/BlockNode.jsonld': [block(2, { parent: fld(1) })] });
+  test('is not dangling when another graph defines it: a container of one graph that lists a node of another', () => {
+    write({ 'Apeiron/FolderNode.jsonld': [folder(1, { children: [blk(2)] })], '.threads/Apeiron/BlockNode.jsonld': [block(2, { parent: fld(1) })] });
     const { engine, result } = load();
     assert.deepEqual(result.dangling, []);
     assert.deepEqual(engine.items(TREE, fld(1), 'children'), [blk(2)]);
-    const dumped = dumpDocuments(engine, THREADS, 'BlockNode', [TREE, THREADS]);
-    assert.equal(dumped[0]!.parent, fld(1), 'and the dump states the parent that only the other graph holds');
   });
 });
 
@@ -130,7 +127,7 @@ describe('a repeated @id (the first reproduction)', () => {
   });
 
   test('across the files together: a main-graph document and a threads-graph document of one id', () => {
-    write({ 'Apeiron/BlockNode.jsonld': [block(1), block(3)], 'Apeiron/.state/BlockNode.jsonld': [block(1, { title: 'other' }), block(4)] });
+    write({ 'Apeiron/BlockNode.jsonld': [block(1), block(3)], '.threads/Apeiron/BlockNode.jsonld': [block(1, { title: 'other' }), block(4)] });
     const { engine, result } = load();
     assert.deepEqual(result.rejected.map((r) => r.id), [blk(1)]);
     assert.equal(result.rejected[0]!.files.length, 2);
@@ -214,7 +211,7 @@ describe('a file whose parent and children disagree (the second reproduction)', 
   });
 
   test('works across graphs: the container is in one graph and the node in another', () => {
-    write({ 'Apeiron/FolderNode.jsonld': [folder(1), folder(2, { children: [blk(3)] })], 'Apeiron/.state/BlockNode.jsonld': [block(3, { parent: fld(1) })] });
+    write({ 'Apeiron/FolderNode.jsonld': [folder(1), folder(2, { children: [blk(3)] })], '.threads/Apeiron/BlockNode.jsonld': [block(3, { parent: fld(1) })] });
     const { engine, result } = load();
     assert.deepEqual(engine.items(TREE, fld(1), 'children'), [blk(3)]);
     assert.deepEqual(engine.items(TREE, fld(2), 'children'), []);
@@ -235,7 +232,7 @@ describe('a file or a document the load cannot take', () => {
     write({ 'Apeiron/BlockNode.jsonld': [block(1)] });
     const { engine, result } = load();
     assert.deepEqual(result.errors, []);
-    assert.deepEqual(engine.idsOfKind(THREADS, 'BlockNode'), [], 'a fresh checkout has no .state');
+    assert.deepEqual(engine.idsOfKind(THREADS, 'BlockNode'), [], 'a fresh checkout has no .threads');
   });
 
   test('a file that is not JSON, and one that is not an array, stop the load and name the file', () => {
@@ -301,7 +298,7 @@ describe('the documents a load did not build, as the files hold them', () => {
     const link = (owner: string, n: number): Record<string, unknown> => ({ '@id': `${owner}:links:Link:${n}`, '@type': 'Link', target: blk(9) });
     write({
       'Apeiron/BlockNode.jsonld': [block(1, { title: 'first' }), block(2), block(1, { title: 'second' }), block(3, { links: [link(blk(3), 7)] }), block(4, { links: [link(blk(3), 7)] })],
-      'Apeiron/.state/BlockNode.jsonld': [block(5)],
+      '.threads/Apeiron/BlockNode.jsonld': [block(5)],
     });
     const { engine, result } = load();
     assert.deepEqual(result.rejected.map((r) => r.id).sort(), [blk(1), `${blk(3)}:links:Link:7`].sort(), 'the id of the block and the embedded id carried twice');

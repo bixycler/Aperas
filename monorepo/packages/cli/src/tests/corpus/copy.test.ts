@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
+import { resolveProjectConfig } from '@aperas/core/graphConfig';
 import { makeCorpusCopy } from '../support/corpus.ts';
 import { assertNotRealMirror } from '../support/fixture.ts';
 
@@ -26,6 +27,7 @@ function checksums(dir: string): Record<string, string> {
 
 describe('makeCorpusCopy', () => {
   test('the copy is a copy, the real files are not modified, and the scratch roots are removed afterwards', () => {
+    const before = process.env.APERAS_CWD;
     const copy = makeCorpusCopy();
     let cleaned = false;
     try {
@@ -35,11 +37,14 @@ describe('makeCorpusCopy', () => {
       assert.throws(() => assertNotRealMirror(copy.sourceApeironRoot), /real mirror/, 'the real mirror is what the guard refuses');
       assert.doesNotThrow(() => assertNotRealMirror(copy.apeironRoot), 'the copy is not the real mirror');
       assert.notEqual(copy.apeironRoot, copy.sourceApeironRoot);
-      assert.deepEqual(Object.keys(checksums(copy.apeironRoot)), Object.keys(realBefore), 'the copy has the same files as the real mirror (migrated by the rules, so not the same contents)');
+      // the four files of the threads graph and the views that the real mirror keeps in `.state/` are moved out by the migration of the project graphs, to `.threads/Apeiron` and `.views` of the scratch project
+      const moved = ['ArtifactNode', 'FolderNode', 'BlockNode', 'TreeView'].map((k) => join('.state', `${k}.jsonld`));
+      assert.deepEqual(Object.keys(checksums(copy.apeironRoot)), Object.keys(realBefore).filter((f) => !moved.includes(f)), 'the copy has the files of the real mirror but those that moved (migrated by the rules, so not the same contents)');
+      for (const f of ['.threads/Apeiron/ArtifactNode.jsonld', '.threads/Apeiron/FolderNode.jsonld', '.threads/Apeiron/BlockNode.jsonld', '.views/TreeView.jsonld']) assert.ok(existsSync(join(copy.root, f)), f);
       assert.ok(Object.keys(realBefore).some((f) => f.startsWith('.state')), 'the state mirror is copied too');
-      // The process resolves its roots to the copy, and the store holds the copy's data.
-      assert.equal(process.env.APERAS_APEIRON_ROOT, copy.apeironRoot);
-      assert.equal(process.env.APERAS_ARTIFACTS_ROOT, copy.artifactsRoot);
+      // The process resolves its project to the copy, and the store holds the copy's data.
+      assert.equal(process.env.APERAS_CWD, copy.root);
+      assert.deepEqual(resolveProjectConfig().mirrors.map((m) => [m.apeiron, m.artifacts]), [[copy.apeironRoot, copy.artifactsRoot]]);
       assert.ok(copy.recordCount > 0 && copy.documentCount > 0 && copy.load.rejected.length === 0 && copy.load.errors.length === 0, `the copy was loaded: ${copy.recordCount} records, ${copy.documentCount} documents`);
       // Writing to the copy changes the copy and not the real file.
       const victim = join(copy.apeironRoot, 'ArtifactNode.jsonld');
@@ -52,8 +57,7 @@ describe('makeCorpusCopy', () => {
       cleaned = true;
       assert.equal(existsSync(root), false, 'the scratch roots are removed');
       assert.equal(existsSync(copy.apeironRoot) || existsSync(copy.artifactsRoot), false);
-      assert.equal(process.env.APERAS_APEIRON_ROOT, undefined);
-      assert.equal(process.env.APERAS_ARTIFACTS_ROOT, undefined);
+      assert.equal(process.env.APERAS_CWD, before);
       assert.deepEqual(checksums(copy.sourceApeironRoot), realBefore, 'the real files are unchanged after the cleanup');
       assert.doesNotThrow(() => copy.cleanup(), 'cleanup twice is safe');
     } finally {

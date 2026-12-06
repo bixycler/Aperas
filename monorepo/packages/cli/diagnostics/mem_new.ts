@@ -3,13 +3,16 @@
 //
 //   node --expose-gc --import tsx packages/cli/diagnostics/mem_new.ts <graph-root> <dump-dir> [cycles=10] [reloads=15]
 //
-// `<graph-root>` holds the migrated `Apeiron/` (and `Apeiron/.state/`) and `artifacts/`; the sweeps of artifacts and of folders read `artifacts/` through
-// `APERAS_ARTIFACTS_ROOT`, which this script sets to `<graph-root>/artifacts`. The mapping is the default table with relative directories, so that the dump goes
+// `<graph-root>` holds the migrated `Apeiron/` (and `Apeiron/.state/`) and `artifacts/`; the sweeps of artifacts and of folders read `artifacts/` through the config of the project
+// the code finds, so this script makes a scratch project in a temporary directory (a config that names `<graph-root>/Apeiron` and `<graph-root>/artifacts`) and sets `APERAS_CWD`
+// to it, and removes it at exit. The mapping is the default table with relative directories, so that the dump goes
 // to `<dump-dir>` and never over the mirror. Reads `<graph-root>`, writes `<dump-dir>` and nothing else. The sweeps are those the service runs
 // (`tombstoneVacuousContainers` and `sweepTombstones` at a boundary, `trackAllArtifacts` and `ingestFolderTree` for `track`/`ingest`); the reload is `openDb`,
 // the swap and `closeDb` of the old handle, as `reloadStore` does. It lives outside `src/` and the bundle.
-import { resolve } from 'node:path';
-import { MAIN_GRAPH, THREADS_GRAPH, VIEWS_GRAPH, type GraphSettings } from '@aperas/core/graphConfig';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import type { GraphSettings } from '@aperas/core/graphConfig';
 import { closeDb, openDb, type Db } from '@aperas/core/shell/db';
 import { dumpMirror } from '@aperas/core/shell/mirrorDump';
 import { trackAllArtifacts } from '@aperas/core/shell/artifacts';
@@ -24,12 +27,16 @@ if (rootArg === undefined || dumpArg === undefined) {
   process.exit(2);
 }
 const root = resolve(rootArg);
-process.env.APERAS_ARTIFACTS_ROOT = resolve(root, 'artifacts');
+const project = mkdtempSync(join(tmpdir(), 'mem-new-'));
+writeFileSync(join(project, 'aperas.config.json'), JSON.stringify({ projectId: 'mem-new.test', graphs: [{ apeiron: resolve(root, 'Apeiron'), artifacts: resolve(root, 'artifacts') }] }), 'utf-8');
+process.env.APERAS_CWD = project;
+process.on('exit', () => { rmSync(project, { recursive: true, force: true }); });
 
+// The form a mirror had before the project graphs, which the migrated copy of the real mirror has: the threads graph and the views graph in `Apeiron/.state/`.
 const settings: GraphSettings[] = [
-  { graph: MAIN_GRAPH, directory: 'Apeiron', flushIntervalMs: 10_000 },
-  { graph: THREADS_GRAPH, directory: 'Apeiron/.state', flushIntervalMs: 3_000 },
-  { graph: VIEWS_GRAPH, directory: 'Apeiron/.state', flushIntervalMs: 3_000 },
+  { graph: 'tree', directory: 'Apeiron', flushIntervalMs: 10_000, role: 'default' },
+  { graph: 'threads.tree', directory: 'Apeiron/.state', flushIntervalMs: 3_000, role: 'threads' },
+  { graph: 'treeviews', directory: 'Apeiron/.state', flushIntervalMs: 3_000, role: 'views' },
 ];
 
 const adapter: Adapter<Db> = {

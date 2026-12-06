@@ -11,16 +11,13 @@ import { readdirSync, statSync, existsSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { createHash } from 'node:crypto';
 import type { ParsedBlockNode, LinkOccurrence } from './astParser';
-import { resolveEffectiveArtifactsRoot } from './graphConfig';
+import { resolveArtifactsRoot } from './graphConfig';
 
-/** Defaults to `resolveEffectiveArtifactsRoot()` — which itself checks `APERAS_ARTIFACTS_ROOT`
- *  before `aperas.config.json` discovery/the fixed fallback (`graphConfig.ts`'s own doc comment
- *  has the full reasoning). That env-var check is what makes every call site below correct with no
- *  argument at all when running inside a service process `aperas service start` bound — including
- *  `shell/artifacts.ts`/`folders.ts`/`node.ts`'s own bare `getArtifactsDir()` calls, several
- *  layers removed from here. A standalone tool with no such process (`verify.ts`,
- *  `apeironNgn/smokeTest.ts`) falls through to the same cwd-or-fallback resolution as before. */
-export function getArtifactsDir(dir: string = resolveEffectiveArtifactsRoot()): string {
+/** Defaults to `resolveArtifactsRoot()` — the artifacts directory of the default mirror of the project config the walk-up from the caller's directory finds
+ *  (`graphConfig.ts`). That is what makes every call site below correct with no argument at all, in the service process (which finds the same config: its
+ *  `APERAS_CWD` is the directory of the config that started it) and in a client alike, including `shell/artifacts.ts`/`folders.ts`/`node.ts`'s own bare
+ *  `getArtifactsDir()` calls, several layers removed from here. */
+export function getArtifactsDir(dir: string = resolveArtifactsRoot()): string {
   return dir;
 }
 

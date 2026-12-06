@@ -31,7 +31,9 @@ difference by the entry that accounts for it and reports every other one.
 - **The `differential` suite**, when anything in `scripts/differential/` changes:
   `npm run verify -- --suite differential` from `monorepo/` (a budget of 40 s, about 30 s). It tests the
   tools themselves, with this checkout as both sides (no old engine is needed); it needs the
-  project's graph in the `AperasKG` directory beside the checkout.
+  project's graph in the `AperasKG` directory beside the checkout, the target of the repository's `AperasKG`
+  link (`harness.py` names it as the real graph it refuses to run on or inside, and a test checks that
+  refusal against it, which needs its `Apeiron/` and `artifacts/` directories to exist; no content is read).
 - **A real comparison between two engines**, only to compare 0.3.0 with a later change against the
   frozen 0.2.x behaviour, or with another version. A run is minutes, not seconds (below). It is not a
   regression test of 0.3.0: for that, use the suites of `npm run verify`.
@@ -53,7 +55,13 @@ difference by the entry that accounts for it and reports every other one.
 2. **A snapshot of an unmigrated graph.** The old engine reads the old form of the mirror and cannot
    read a migrated one; the new side's copy is migrated by the harness with
    `scripts/migrate-mirror.py --rules 123456` (all six rules, always: the two that name this project's own
-   documents change nothing in a graph that does not hold them).
+   documents change nothing in a graph that does not hold them), and then moved to the layout of the project graphs by
+   `scripts/migrate-project-graphs.py` (a dry run, the apply and a second run that must say `nothing to do`; the snapshot's
+   threads graph, views and `artifacts/.threads` projections go to `.threads/` and `.views/` of the side). The reference's copy
+   stays in the older layout. The comparer explains the script's three rewrites by their own entries, H11 (the stored path of a
+   thread document loses `.threads/`), H12 (the `.threads` folder is the root folder of the threads graph) and H13 (the root
+   folder of the main graph no longer lists it). A snapshot must be in the older layout (a copy of the real mirror made before
+   its migration, or one `corpus.py` built).
    - For the demo, `harness.py --demo-snapshot <dir>` writes a small one (seven files).
    - For the script of commands, `cmdrun.py` builds its own with the old engine's service.
    - For a real graph, take a copy of the mirror from before its migration (a `cp -a` of the graph
@@ -64,8 +72,9 @@ difference by the entry that accounts for it and reports every other one.
    first. The harness refuses 2736 and any port a working service holds.
 
 4. **Isolation.** The harness gives each side its own `XDG_RUNTIME_DIR` (`<out>/<side>/run`),
-   `XDG_CONFIG_HOME`, port, graph roots (`APERAS_APEIRON_ROOT`, `APERAS_ARTIFACTS_ROOT`), graph name
-   and machine number, and asserts all of it again before each start; it stops only the services it
+   `XDG_CONFIG_HOME`, port, graph and machine number (the new side's graph is a scratch project: the
+   `aperas.config.json` the harness writes in its root, which `APERAS_CWD` names; the reference's is
+   named by the variables of the reference code), and asserts all of it again before each start; it stops only the services it
    started, by the pid of each one's own lock after checking that the process is that service. You
    set none of these yourself. If you run it while the `differential` suite runs, the suite's tests
    take an `flock` on `$TMPDIR/aperas-dh-ports/<port>` for each port they use: take another pair, or

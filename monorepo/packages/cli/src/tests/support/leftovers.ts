@@ -34,7 +34,7 @@ export function recordIds(store: Db): string[] {
 /** Every document of every kind in every graph, as the dump writes it, as one text. */
 export function graphDump(store: Db): string {
   const parts: string[] = [];
-  for (const { graph, kind } of store.mapping) parts.push(`${graph} ${kind}\n${JSON.stringify(dumpDocuments(store.engine, graph, kind, store.graphs))}`);
+  for (const { graph, kind } of store.mapping) parts.push(`${graph} ${kind}\n${JSON.stringify(dumpDocuments(store.engine, graph, kind))}`);
   return parts.join('\n');
 }
 

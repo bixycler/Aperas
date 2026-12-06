@@ -39,21 +39,24 @@ class Builder:
                 for d in json.load(h):
                     self.docs[d["@id"]] = d
         state = os.path.join(snapshot, "Apeiron", ".state")
+        self.thread_ids = set()   # the documents of the threads graph: their stored path has no `.threads/` in front when the code that made the snapshot has the project graphs
         for kind in ("BlockNode", "ArtifactNode", "FolderNode"):
             f = os.path.join(state, kind + ".jsonld")
             if os.path.isfile(f):
                 with open(f, encoding="utf-8") as h:
                     for d in json.load(h):
                         self.docs[d["@id"]] = d
+                        self.thread_ids.add(d["@id"])
 
     def thread_path(self):
         """The path of the artifact under `.threads/` that holds the corpus's own thread (`# Coder thread`, `## topic`): `.threads/coder.md` on the small corpus, and the one the overlay renamed on a copy of the real mirror."""
         found = []
         for d in self.docs.values():
-            if d["@type"] == "ArtifactNode" and d.get("path", "").startswith(".threads/"):
+            path = d.get("path", "")
+            if d["@type"] == "ArtifactNode" and (path.startswith(".threads/") or (d["@id"] in self.thread_ids and path)):
                 for top in d.get("children", []):
                     if self.docs.get(top, {}).get("title") == "# Coder thread" and any(self.docs.get(k, {}).get("title") == "## topic" for k in self.docs[top].get("children", [])):
-                        found.append(d["path"])
+                        found.append(path if path.startswith(".threads/") else ".threads/" + path)
         if len(found) != 1:
             raise ValueError("%d threads hold '# Coder thread' over '## topic': %s" % (len(found), found))
         return found[0]

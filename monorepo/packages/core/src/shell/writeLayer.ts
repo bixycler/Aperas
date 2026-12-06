@@ -4,11 +4,11 @@
 //   - Each function calls the engine first and the map after: the engine throws before the map is touched when it refuses (`Refused`, which passes
 //     through to the caller: the shell obeys the schema and writes to nodes that have a record, so a throw is a finding), and a map is never updated for a
 //     write that did not happen. The maps read the node back from the engine, so a call for a write the engine took in part leaves them as the engine is.
-//   - `createNode` is the one function that does not take a graph: a new node takes the graph of `graphOfNewNode` (a profile in the main graph, a view in
-//     the views graph, an artifact or a folder by its path, a block and what a node owns in the graph of the node they are built under). It gives the graph.
+//   - `createNode` is the one function that does not take a graph: a new node takes the graph of `graphOfNewNode` (a profile in the default graph, a view in
+//     the views graph, an artifact or a folder in the graph the caller gives it, a block and what a node owns in the graph of the node they are built under). It gives the graph.
 //   - `tombstoneSubtree` collects the ids of the subtree before the write, because the write takes each member out of the lists that held it and empties
-//     its own, and tells the maps by id after it. The walk is the engine's: containment inside the graph, a member of another graph (the root folder lists
-//     the threads folder) is not in the subtree and is not told, since the engine did not tombstone it.
+//     its own, and tells the maps by id after it. The walk is the engine's: containment inside the graph, a member of another graph is not in the subtree and is not told,
+//     since the engine did not tombstone it.
 //   - Each function that changes the engine tells `touch` which graphs it changed, after the engine took the write and before the maps are told, so the service
 //     flushes a graph that was written and none other (planning/core.md, Batch 11 step 8). A write of a graph touches that graph; a list splice also touches the graph
 //     of the item, whose document states its container (`parent`); a tombstone, a removal and a sweep that removed something touch every graph, because they leave
@@ -70,8 +70,9 @@ function subtreeIds(engine: Engine, graph: GraphName, id: Id): Id[] {
 /** Which graphs a write changed: one graph, or `undefined` for every graph. */
 export type Touch = (graph: GraphName | undefined) => void;
 
-/** The write layer over an engine and its maps; `touch` is told the graphs each write changed. `graphs` are the graphs of the mapping, which `guard` looks through for the container of a node it takes out. */
-export function createWriteLayer(engine: Engine, maps: Lookups, touch: Touch = () => {}, graphs: readonly GraphName[] = []): WriteLayer {
+/** The write layer over an engine and its maps; `touch` is told the graphs each write changed. `graphs` are the graphs of the mapping, which `guard` looks through for the container of a node it takes out; `defaultGraph` is the graph a profile and an
+ *  artifact or a folder with no graph given take, and `viewsGraph` the graph of the views. */
+export function createWriteLayer(engine: Engine, maps: Lookups, touch: Touch = () => {}, graphs: readonly GraphName[] = [], defaultGraph: GraphName = graphs[0] ?? 'tree', viewsGraph: GraphName = defaultGraph): WriteLayer {
   /** The graph of an item whose document states its container; a ghost, which no graph holds, changes no file. */
   const touchItem = (item: Id): void => {
     const graph = engine.graphOf(item);
@@ -98,7 +99,7 @@ export function createWriteLayer(engine: Engine, maps: Lookups, touch: Touch = (
   };
   return {
     createNode(id, node) {
-      const graph = graphOfNewNode(engine, node);
+      const graph = graphOfNewNode(engine, node, { defaultGraph, viewsGraph });
       engine.createNode(graph, id, node.kind);
       if (guards > 0) created.push({ graph, id });
       touch(graph);

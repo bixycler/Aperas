@@ -26,8 +26,8 @@ One CSV row per tick (default 1 s). Columns:
   rchar_kb_d, wchar_kb_d        bytes passed to read()/write() since the last tick, in KiB (/proc/<pid>/io)
   rbytes_kb_d, wbytes_kb_d      bytes the storage layer actually read/wrote since the last tick, in KiB
   blk_kb, blk_mtime             content mirror BlockNode.jsonld: size and mtime (a changed mtime is a flush)
-  stblk_kb, stblk_mtime         .state/BlockNode.jsonld, same
-  sttv_mtime                    .state/TreeView.jsonld mtime
+  stblk_kb, stblk_mtime         the threads graph's BlockNode.jsonld (`.threads/Apeiron`, else `.state/`), same
+  sttv_mtime                    the views graph's TreeView.jsonld mtime (`.views`, else `.state/`)
   avail_mb, act_anon_mb, inact_anon_mb, act_file_mb, inact_file_mb, swap_used_mb   machine-wide
   psi_some10                    memory pressure, % of time some task stalled on memory (10 s average)
   clients                       short-lived `aperas` client node processes running right now
@@ -64,8 +64,15 @@ COLS = ["ts", "epoch", "pid", "ping_ok", "connect_ms", "ping_ms", "ping_err", "c
 # --- paths ------------------------------------------------------------------------------------
 
 def default_run_dir() -> str:
-    """Mirrors serviceLock.ts#getRunDir: $XDG_RUNTIME_DIR/aperas, else <tmpdir>/aperas-<uid>."""
+    """Follows serviceLock.ts#getRunDir as far as a script without the config can: $APERAS_RUNTIME_DIR; else the one `<project>-aperas-<uid>` directory under $XDG_RUNTIME_DIR (or
+    <tmpdir>) when there is exactly one; else the places of older code, $XDG_RUNTIME_DIR/aperas or <tmpdir>/aperas-<uid>. Give --lock when the guess is wrong."""
+    if os.environ.get("APERAS_RUNTIME_DIR"):
+        return os.environ["APERAS_RUNTIME_DIR"]
     xdg = os.environ.get("XDG_RUNTIME_DIR")
+    base = xdg or tempfile.gettempdir()
+    candidates = sorted(glob.glob(os.path.join(glob.escape(base), f"*-aperas-{os.getuid()}")))
+    if len(candidates) == 1:
+        return candidates[0]
     if xdg:
         return os.path.join(xdg, "aperas")
     return os.path.join(tempfile.gettempdir(), f"aperas-{os.getuid()}")
@@ -107,10 +114,12 @@ def service_pid(lock: str) -> int | None:
 
 # --- the ping ---------------------------------------------------------------------------------
 
-def ping(sock_path: str, timeout_s: float) -> dict:
-    """One `{"op":"ping"}` round trip over the unix socket, as serviceClient.ts#sendRaw does it.
+def ping(sock_path: str, timeout_s: float, client: dict | None = None) -> dict:
+    """One `{"op":"ping"}` round trip over the unix socket, as serviceClient.ts#sendRaw does it, with the client's identity (`client`: the service's own roots from its lock and the
+    protocol, so that a service that checks it answers; older code ignores the field).
     Returns ok, connect_ms, ping_ms and err (the failure text, empty on success)."""
     out = {"ok": 0, "connect_ms": "", "ping_ms": "", "err": ""}
+    request = (json.dumps({"op": "ping", "client": client} if client else {"op": "ping"}) + "\n").encode("utf-8")
     if not os.path.exists(sock_path):
         out["err"] = f"socket missing: {sock_path}"
         return out
@@ -122,7 +131,7 @@ def ping(sock_path: str, timeout_s: float) -> dict:
         s.connect(sock_path)
         connected_ms = (time.monotonic() - t0) * 1000
         out["connect_ms"] = round(connected_ms, 1)
-        s.sendall(b'{"op":"ping"}\n')
+        s.sendall(request)
         buf = b""
         while b"\n" not in buf:
             left = timeout_s - (time.monotonic() - t0)
@@ -201,6 +210,11 @@ def client_count() -> int:
     return n
 
 
+def first_file(*paths: str) -> str:
+    """The first of the paths that is a file, else the last (whose `file_meta` is empty)."""
+    return next((p for p in paths if os.path.isfile(p)), paths[-1])
+
+
 def file_meta(path: str) -> tuple[str, str]:
     try:
         st = os.stat(path)
@@ -229,8 +243,9 @@ def sample(prev: dict, a: argparse.Namespace, do_probe: bool) -> tuple[dict, dic
     if not os.path.exists(a.lock):
         p = {"ok": 0, "connect_ms": "", "ping_ms": "", "err": f"no lock file: {a.lock}"}
     else:
+        client = {"apeironRoot": os.path.realpath(lock["apeironRoot"]), "artifactsRoot": os.path.realpath(lock["artifactsRoot"]), "protocol": 1} if isinstance(lock.get("apeironRoot"), str) and isinstance(lock.get("artifactsRoot"), str) else None
         p = ping(a.socket or lock.get("socketPath") or os.path.join(os.path.dirname(a.lock), "apeironngn.sock"),
-                 a.ping_timeout)
+                 a.ping_timeout, client)
     row.update(ping_ok=p["ok"], connect_ms=p["connect_ms"], ping_ms=p["ping_ms"], ping_err=p["err"])
     row["client_would_fail"] = 1 if (not p["ok"] or (p["ping_ms"] != "" and p["ping_ms"] > a.client_timeout_ms)) else 0
 
@@ -245,8 +260,10 @@ def sample(prev: dict, a: argparse.Namespace, do_probe: bool) -> tuple[dict, dic
     root = a.mirror_dir or lock.get("apeironRoot") or ""
     if root:
         row["blk_kb"], row["blk_mtime"] = file_meta(os.path.join(root, "BlockNode.jsonld"))
-        row["stblk_kb"], row["stblk_mtime"] = file_meta(os.path.join(root, ".state", "BlockNode.jsonld"))
-        row["sttv_mtime"] = file_meta(os.path.join(root, ".state", "TreeView.jsonld"))[1]
+        # The files of the threads graph and of the views graph: `.threads/Apeiron` and `.views` beside the config (the mirror directory's parent) for a service that has the project graphs, else `<mirror>/.state/`.
+        project = os.path.dirname(os.path.normpath(root))
+        row["stblk_kb"], row["stblk_mtime"] = file_meta(first_file(os.path.join(project, ".threads", "Apeiron", "BlockNode.jsonld"), os.path.join(root, ".state", "BlockNode.jsonld")))
+        row["sttv_mtime"] = file_meta(first_file(os.path.join(project, ".views", "TreeView.jsonld"), os.path.join(root, ".state", "TreeView.jsonld")))[1]
 
     state = {"t": now, "pid": pid}
     if pid:

@@ -4,10 +4,11 @@
 // real mirror is only read.
 import { describe, test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
+import { join } from 'node:path';
 import { closeDb, liveIdsOfKind, openDb } from '@aperas/core/shell/db';
 import { dumpMirror } from '@aperas/core/shell/mirrorDump';
 import { sweepTombstones, tombstoneVacuousContainers } from '@aperas/core/shell/node';
-import { VIEWS } from '../support/mirrorFixture.ts';
+import { graphSettingsOf, readProjectConfig } from '@aperas/core/graphConfig';
 import { makeCorpusCopy, type CorpusCopy } from '../support/corpus.ts';
 
 const KINDS = ['BlockNode', 'ArtifactNode', 'FolderNode', 'Profile', 'TreeView'];
@@ -45,7 +46,8 @@ describe('corpus: the sweeps on a copy of the real mirror', () => {
 
   test('the mirror the flush would write loads again with nothing to sweep, nothing refused and the same live nodes', () => {
     dumpMirror(copy.store.engine, copy.apeironRoot, copy.store.mapping); // the mapping of the copy names the files of the copy: they are written over
-    const reloaded = openDb(copy.apeironRoot);
+    const config = join(copy.root, 'aperas.config.json');
+    const reloaded = openDb(copy.apeironRoot, graphSettingsOf(readProjectConfig(config)), config); // the settings of the copy's project: the threads graph and the views are in its `.threads` and `.views`
     assert.deepEqual({ rejected: reloaded.load.rejected, errors: reloaded.load.errors.slice(0, 3) }, { rejected: [], errors: [] });
     assert.deepEqual(tombstoneVacuousContainers(reloaded.db), { tombstoned: 0 });
     assert.equal(sweepTombstones(reloaded.db).pruned, 0);
@@ -54,8 +56,9 @@ describe('corpus: the sweeps on a copy of the real mirror', () => {
   });
 
   test('closeDb drops at least the views graph of the handle it replaces', () => {
+    const views = copy.store.viewsGraph;
     const dropped = closeDb(copy.store);
     console.log(`closeDb: ${JSON.stringify(dropped)}`);
-    assert.equal(dropped[0], VIEWS);
+    assert.equal(dropped[0], views);
   });
 });

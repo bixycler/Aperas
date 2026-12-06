@@ -1,16 +1,15 @@
-// The flush of each graph of the service (planning/core.md, Batch 11, step 8 and piece 10): the service reads the flush interval of every graph from the table of settings
-// and runs one timer for each, and a graph is flushed when it was written and not otherwise. The intervals here are set through the table (`aperas.config.json` above the
-// scratch mirror: the main graph and the views every 60 s, the threads graph every 150 ms), so a timer is reached by the setting and the case waits for the file, never for a default
+// The flush of each graph of the service (planning/core.md, Batch 11, step 8 and piece 10): the service makes the flush interval of every graph from the record of its mirror in the project config
+// (the main graph) and the defaults of the project graphs (the threads graph and the views graph, 3 s) and runs one timer for each, and a graph is flushed when it was written and not otherwise. The intervals here are set through the scratch config (the record of the mirror: the main graph every 60 s)
+// and the test hook for the project graphs (the threads graph and the views every 150 ms; a graph is flushed only when it was written), so a timer is reached by the setting and the case waits for the file, never for a default
 // interval; the file that must not change is checked for its bytes and its modification time at the moment the written one is seen. The cases are the defect of the old
-// service (an `update` of a thread node marked only the content mirror, so `.state/` was not written until something else marked it), and they share the service and run in order.
+// service (an `update` of a thread node marked only the content mirror, so the threads graph was not written until something else marked it), and they share the service and run in order.
 import { describe, test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, statSync, writeFileSync } from 'node:fs';
+import { readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { makeFixtureStore, type FixtureStore } from '../support/fixture.ts';
-import { buildCorpus, writeArtifact, type Corpus } from '../support/commandsCorpus.ts';
+import { buildCorpus, ingestThreadDocument, type Corpus } from '../support/commandsCorpus.ts';
 import { dumpMirror, isolateService, leftoverProcesses, serviceLog, startService, stopService, writeGraphIntervals, type ServiceIsolation } from '../support/serviceHarness.ts';
-import { runIngest } from '../../kgIngest';
 import { request } from '../../service/serviceClient';
 import type { ServiceRequest } from '../../service/serviceProtocol';
 
@@ -34,20 +33,17 @@ describe('the flush of each graph', () => {
   let thread = '';
   const req = <T>(r: ServiceRequest): Promise<T> => request<T>(r);
   const mainFile = (): string => join(fx.apeironRoot, 'BlockNode.jsonld');
-  const threadsFile = (): string => join(fx.apeironRoot, '.state', 'BlockNode.jsonld');
-  const viewsFile = (): string => join(fx.apeironRoot, '.state', 'TreeView.jsonld');
+  const threadsFile = (): string => join(fx.threadsApeiron, 'BlockNode.jsonld');
+  const viewsFile = (): string => join(fx.viewsRoot, 'TreeView.jsonld');
   const text = (file: string): string => readFileSync(file, 'utf-8');
   const stamp = (file: string): string => `${statSync(file).mtimeMs}:${text(file).length}`;
 
   before(async () => {
     fx = makeFixtureStore('cmd_demo');
     c = buildCorpus(fx);
-    writeArtifact(fx, '.threads/t.md', '# T\n\n- a\n- b\n');
-    runIngest(fx.store, ['.threads/t.md'], true, false);
-    thread = fx.store.maps.liveAtPath('.threads/t.md') ?? '';
-    assert.ok(thread, 'the thread artifact was ingested');
+    thread = ingestThreadDocument(fx, 't.md', '# T\n\n- a\n- b\n');
     dumpMirror(fx);
-    writeGraphIntervals(fx, { tree: SLOW_MS, 'threads.tree': THREADS_MS, treeviews: SLOW_MS });
+    writeGraphIntervals(fx, { main: SLOW_MS, projectGraphs: THREADS_MS });
     iso = await isolateService(fx);
     await startService(iso);
   });
@@ -57,11 +53,11 @@ describe('the flush of each graph', () => {
     }
   });
 
-  test('the service reads the interval of each graph from the table of settings and says so in its log', () => {
-    assert.ok(serviceLog(iso).some((l) => l.includes(`Flush intervals: tree ${SLOW_MS} ms, threads.tree ${THREADS_MS} ms, treeviews ${SLOW_MS} ms.`)), serviceLog(iso).join('\n'));
+  test('the service reads the interval of each graph (the record of its mirror, and the hook for the project graphs) and says so in its log', () => {
+    assert.ok(serviceLog(iso).some((l) => l.includes(`Flush intervals: tree ${SLOW_MS} ms, threads.scratch.test ${THREADS_MS} ms, views.scratch.test ${THREADS_MS} ms.`)), serviceLog(iso).join('\n'));
   });
 
-  test('an update of a thread node alone reaches .state/ at the interval of the threads graph, and writes no other file', async () => {
+  test('an update of a thread node alone reaches .threads/Apeiron at the interval of the threads graph, and writes no other file', async () => {
     const before = { main: stamp(mainFile()), views: stamp(viewsFile()), threads: text(threadsFile()) };
     await req({ op: 'insert', path: thread, markdown: '## Timed Heading\n', flush: false, reload: false });
     await req({ op: 'update', path: 'Timed Heading', base: thread, markdown: 'Timed text of the thread.', textOnly: true, flush: false, reload: false });
@@ -110,5 +106,14 @@ describe('the flush of each graph', () => {
     await req({ op: 'unfold', ref: c.alphaArt, showTombstoned: false, flush: true, reload: false });
     assert.ok(text(viewsFile()).includes(c.alphaArt), 'the view unfolds the artifact in the views file');
     assert.equal(stamp(threadsFile()), before.threads, 'the threads graph was not written by a view op');
+  });
+
+  test('the files of the project graphs are in .threads/Apeiron and .views, and the .state/ of the content mirror holds the lock and nothing else', () => {
+    assert.deepEqual(readdirSync(join(fx.apeironRoot, '.state')), ['service.lock']);
+    assert.deepEqual(readdirSync(join(fx.apeironRoot)).filter((n) => n.startsWith('.')), ['.state'], 'and the content mirror\'s directory holds no other hidden entry');
+    assert.ok(text(threadsFile()).includes('Timed text of the thread.') || text(threadsFile()).includes('Third text of the thread.'));
+    assert.ok(text(viewsFile()).includes(c.alphaArt));
+    assert.deepEqual(readdirSync(fx.threadsApeiron).sort(), ['.state', 'ArtifactNode.jsonld', 'BlockNode.jsonld', 'FolderNode.jsonld']);
+    assert.deepEqual(readdirSync(fx.viewsRoot).sort(), ['.state', 'TreeView.jsonld']);
   });
 });

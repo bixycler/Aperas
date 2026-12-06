@@ -35,13 +35,14 @@ import { compareByKey, compareIds } from '@aperas/core/apeironNgn/order';
 import { generateNodeId } from '../snowflake';
 import { nodeKindFromId } from './nodeIds';
 import { APERAS_SCHEMA } from './aperasSchema';
-import { allIdsOfKind, backlinksOf, graphOfId, liveIdsOfKind, nodeExists, type Db } from './db';
+import { aliasedPath, treeAddressOf } from './address';
+import { allIdsOfKind, artifactsRootOf, backlinksOf, graphOfId, liveIdsOfKind, nodeExists, type Db } from './db';
 import type { NewNode } from './graphOfPath';
 import { displayLabel, type TreeOptions } from './tree';
 import { slugify } from '../nodeRef';
 import { parseMarkdownTree, extractAbstract, truncateForPreview, truncateForPreviewWithHint, extractLangFromFrontmatter, parseFrontmatterFields, collectLinkCodesFromText, extractAnchorNames, HEADING_TREE_ANCHOR_PROP, type ParsedBlockNode, type DocLang } from '../astParser';
 import { reconcileTree, type ReconciliationStats } from '../reconcile';
-import { getArtifactsDir, computeFileHash, countBlocks, extractLinkCodes, type PendingLinkCodes } from '../artifacts';
+import { computeFileHash, countBlocks, extractLinkCodes, type PendingLinkCodes } from '../artifacts';
 import { serializeBlock, renderChildren, withFrontmatter } from '../project';
 import { carryForwardProp, getProp, getProps, type PropEntry, type HasProps } from '../props';
 import type { ParsedFolderNode } from '../folders';
@@ -65,16 +66,16 @@ const FIELDS_OF_KIND = new Map(SCHEMA.kinds.map((k) => [k.name, k.fields]));
 /** The containment field of the schema (`children`): ordered, partitioning, with the derived `parent` as its reverse side. */
 const CONTAINMENT = SCHEMA.roles.containment!;
 
-/** Creates the node `id` in the graph the rule gives it (`graphOfPath.ts`: a profile or a view by its kind, an artifact or a folder by its `path`, anything else by the
+/** Creates the node `id` in the graph the rule gives it (`graphOfPath.ts`: a profile or a view by its kind, an artifact or a folder in the `graph` it is given, the default graph when it is given none, anything else by the
  *  node it is built `under`), tells the maps, and wraps it. The kind is the id's own. */
-export function createNode(db: Db, id: string, where: { path?: string; under?: string } = {}): ApeironNode {
+export function createNode(db: Db, id: string, where: { path?: string; graph?: string; under?: string } = {}): ApeironNode {
   const node: NewNode = { kind: nodeKindFromId(id), ...where };
   db.write.createNode(id, node);
   return wrap(db, id);
 }
 
 /** The node `id` if it exists, else a new one made as `createNode` makes it. */
-export function wrapOrCreate(db: Db, id: string, where: { path?: string; under?: string } = {}): ApeironNode {
+export function wrapOrCreate(db: Db, id: string, where: { path?: string; graph?: string; under?: string } = {}): ApeironNode {
   return nodeExists(db, id) ? wrap(db, id) : createNode(db, id, where);
 }
 
@@ -395,6 +396,12 @@ export class TreeNode extends BaseNode {
     }
   }
 
+  /** `toPath()` as a reference to the node reads it where no graph is named: the path of a node of the threads graph with the alias `.threads` in front, the path of any other node as it is. */
+  toDisplayPath(): string | null {
+    const path = this.toPath();
+    return path === null ? null : aliasedPath(this.store, graphOfId(this.store, this.id), path);
+  }
+
   /** `resolve.ts`'s old `descend`/`resolveCreate.ts`'s equivalent single hop, folded — exact-then-
    *  prefix slug match among this node's `treeChildren`, whatever kind they are (a `BlockNode`
    *  heading, or a `FolderNode`/`ArtifactNode` one level down the structural tree — both declare
@@ -564,7 +571,7 @@ export class ArtifactNode extends BlockNode {
    *  not-yet-tracked instance has no `path` of its own yet. `content` is the file's text when the
    *  caller has already read it (`trackArtifact` reads it before it makes a new record, so a file
    *  that cannot be read leaves no record); otherwise it is read here. */
-  trackFromDisk(artifactPath: string, content: string = readFileSync(join(getArtifactsDir(), artifactPath), 'utf-8')): { tracked: boolean } {
+  trackFromDisk(artifactPath: string, content: string = readFileSync(join(artifactsRootOf(this.store, graphOfId(this.store, this.id)), artifactPath), 'utf-8')): { tracked: boolean } {
     const fileHash = computeFileHash(content);
     // Both must hold for a real no-op: a pure rename (matched by trackAllArtifacts/
     // trackArtifactsScoped's own Gestalt/exact-key matching) is the common case where content is
@@ -652,7 +659,7 @@ export class ArtifactNode extends BlockNode {
     }
 
     const artifactPath = this.path!;
-    const content = readFileSync(join(getArtifactsDir(), artifactPath), 'utf-8');
+    const content = readFileSync(join(artifactsRootOf(this.store, graphOfId(this.store, this.id)), artifactPath), 'utf-8');
     const { root: newRoot, frontmatter } = parseMarkdownTree(content);
     const now = new Date().toISOString();
     // Purely a rename-detection content fingerprint now (`matchLeftoverByAbstract`, `reconcile.ts`)
@@ -765,7 +772,7 @@ export class ArtifactNode extends BlockNode {
     // Full-slug-path collision rejection (design/linking.md's Full-Path Collisions; planning/
     // linking.md's Slice 2 Task 2) — must run against this still-unmodified store, before anything
     // below writes a single block, so a rejected document leaves no partial write behind.
-    rejectSlugPathCollisions(this.store, artifactPath, finalRoot.children ?? []);
+    rejectSlugPathCollisions(this.store, artifactPath, finalRoot.children ?? [], graphOfId(this.store, this.id));
 
     const title = basename(artifactPath);
 
@@ -893,9 +900,9 @@ function parsedBlockNames(node: ParsedBlockNode, path: string): string[] {
  *  cheaper index of live ids), acceptable since every caller of this is an occasional CLI-driven write, never a hot
  *  path. First writer wins per name; a real duplicate among *already-live* blocks would itself be
  *  a bug this check exists to prevent from happening in the first place. */
-function buildLiveSlugPathIndex(store: Db): Map<string, string> {
+function buildLiveSlugPathIndex(store: Db, graph?: string): Map<string, string> {
   const liveIndex = new Map<string, string>();
-  for (const id of liveIdsOfKind(store, 'BlockNode')) {
+  for (const id of liveIdsOfKind(store, 'BlockNode', [graph ?? store.defaultGraph])) { // the slug paths of a graph are a namespace of their own
     const node = wrap(store, id) as unknown as BlockNode;
     for (const name of liveBlockNames(node)) {
       if (!liveIndex.has(name)) liveIndex.set(name, id);
@@ -921,8 +928,8 @@ function buildLiveSlugPathIndex(store: Db): Map<string, string> {
  * "other live blocks," including (for a rename) from their own prior self, which is exactly why
  * comparisons below match by id, not by name.
  */
-export function rejectSlugPathCollisions(store: Db, ancestorPath: string, children: ParsedBlockNode[]): void {
-  const liveIndex = buildLiveSlugPathIndex(store);
+export function rejectSlugPathCollisions(store: Db, ancestorPath: string, children: ParsedBlockNode[], graph?: string): void {
+  const liveIndex = buildLiveSlugPathIndex(store, graph);
   const seenThisCall = new Map<string, string>(); // name -> blockId, within this one call only
 
   const walk = (node: ParsedBlockNode, parentPath: string): void => {
@@ -1107,7 +1114,7 @@ export class FolderNode extends TreeNode {
         ids.push(child); // ArtifactNode reference
       } else if ((child as any)['@type'] === 'FolderNode') {
         const c = child as ParsedFolderNode;
-        (wrapOrCreate(this.store, `FolderNode:${c.folderId}`, { path: c.path }) as unknown as FolderNode).hydrateFromParsed(c);
+        (wrapOrCreate(this.store, `FolderNode:${c.folderId}`, { path: c.path, graph: graphOfId(this.store, this.id) }) as unknown as FolderNode).hydrateFromParsed(c);
         ids.push(`FolderNode:${c.folderId}`);
       } else {
         const c = child as ParsedBlockNode;
@@ -1613,6 +1620,8 @@ export interface RenderLinkItem {
   /** `expanded` only, and only when this link is a zoom root (`cone.nestedCones.has(linkId)`) with
    *  a walkable `toPath()` — absent otherwise, exactly like the old `zoomPath !== null` guard. */
   zoomPath?: string;
+  /** `expanded` only, with `zoomPath`: its address, `aperas://<graph id>/<path>`. */
+  zoomAddress?: string;
   /** `pointer` only — a path (canonical position is a structural home) or `"<linkId> (link)"`
    *  (canonical position is itself a `Link`, per §6/§13.2). */
   pointerTarget?: string;
@@ -1827,6 +1836,7 @@ function buildLinkItem(
     const isZoomRoot = cone.nestedCones.has(linkId);
     const targetCone = cone.nestedCones.get(linkId) ?? cone;
     const zoomPath = isZoomRoot ? (targetNode.toPath() ?? undefined) : undefined;
+    const zoomAddress = zoomPath === undefined ? undefined : treeAddressOf(store, zoomPath, targetId);
     const children: RenderItem[] = [];
     for (const child of targetNode.treeChildren) {
       const item = buildNodeItem(store, child.id, targetCone, depth + 1, opts, zs, starred, true);
@@ -1838,7 +1848,7 @@ function buildLinkItem(
     }
     return {
       kind: 'link', id: linkId, depth, targetId, targetTitle, targetDisplayLabel, abstract: targetAbstract, text: targetFullText,
-      mode: 'expanded', starred: starred.has(linkId), zoomPath, tombstonedAt, children,
+      mode: 'expanded', starred: starred.has(linkId), zoomPath, zoomAddress, tombstonedAt, children,
     };
   }
   if (canon?.kind === 'upward') {
@@ -1850,7 +1860,7 @@ function buildLinkItem(
     const hiddenCount = targetNode.treeChildren.length + ((targetNode.links as ApeironNode[] | undefined)?.length ?? 0);
     return { kind: 'link', id: linkId, depth, targetId, targetTitle, targetDisplayLabel, abstract: targetAbstract, text: targetFullText, mode: 'outside-view', hiddenCount, tombstonedAt, children: [] };
   }
-  const pointerTo = canon?.kind === 'home' ? (targetNode.toPath() ?? targetId) : `${canon?.linkId ?? targetId} (link)`;
+  const pointerTo = canon?.kind === 'home' ? (targetNode.toDisplayPath() ?? targetId) : `${canon?.linkId ?? targetId} (link)`;
   return { kind: 'link', id: linkId, depth, targetId, targetTitle, targetDisplayLabel, mode: 'pointer', pointerTarget: pointerTo, tombstonedAt, children: [] };
 }
 
@@ -1900,7 +1910,7 @@ function toText(items: RenderItem[], lines: string[]): void {
       case 'expanded': {
         const star = item.starred ? '  [*]' : '';
         lines.push(`${head}${preview}${star}${tomb}`);
-        if (item.zoomPath !== undefined) lines.push(`${'│ '.repeat(item.depth + 1)}aperas://tree/${item.zoomPath}`);
+        if (item.zoomPath !== undefined) lines.push(`${'│ '.repeat(item.depth + 1)}${item.zoomAddress ?? `aperas://tree/${item.zoomPath}`}`);
         toText(item.children, lines);
         break;
       }

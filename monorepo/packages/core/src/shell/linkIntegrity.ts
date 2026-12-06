@@ -8,10 +8,11 @@
  * `#fragment` anchor) or already tracked separately (`danglingRef`/`retryDanglingRefs`).
  */
 
-import { nodeExists, allIdsOfKind, type Db } from './db';
+import { nodeExists, allIdsOfKind, pathGraphs, type Db } from './db';
+import { graphPathOf } from './address';
 import { wrap, collectOldWikilinksByBlock, linksInOrder, type ApeironNode, type BlockNode, type Link, type TreeNode } from './node';
 import { collectLinkCodesFromText, type LinkOccurrence } from '../astParser';
-import { resolveBlockLinks, retryDanglingRefs, resolveOneCode } from './artifacts';
+import { resolveBlockLinks, retryDanglingRefs, resolveOneCode, artifactPathOfBlock } from './artifacts';
 import { nodeKindFromId } from './nodeIds';
 import { getProps, type HasProps } from '../props';
 import type { PendingLinkCodes } from '../artifacts';
@@ -63,18 +64,6 @@ export interface LinkIntegrityReport {
   unresolvedTargets: UnresolvedLinkTarget[];
 }
 
-/** Walks .parent up to find the enclosing ArtifactNode's path */
-function artifactPathOfBlock(block: BlockNode): string | null {
-  let current: TreeNode = block;
-  for (;;) {
-    const kind = nodeKindFromId(current.id);
-    if (kind === 'ArtifactNode' || kind === 'FolderNode') return (current as unknown as { path?: string }).path ?? null;
-    if (kind !== 'BlockNode') return null;
-    const parent = (current as unknown as BlockNode).parent;
-    if (!parent) return null;
-    current = parent;
-  }
-}
 
 /** Recursively collects all live BlockNode children of a node */
 function collectAllBlockNodes(node: TreeNode, out: BlockNode[] = []): BlockNode[] {
@@ -107,7 +96,7 @@ function collectAllBlockNodes(node: TreeNode, out: BlockNode[] = []): BlockNode[
  */
 export function checkLinkIntegrity(store: Db): LinkIntegrityReport {
   const t0 = Date.now();
-  const ids = allIdsOfKind(store, 'BlockNode');
+  const ids = allIdsOfKind(store, 'BlockNode', pathGraphs(store));
   const t1 = Date.now();
   const blocks = ids.map((id) => wrap(store, id) as unknown as BlockNode);
   const t2 = Date.now();
@@ -214,7 +203,7 @@ function sweepBlocks(store: Db, blocks: BlockNode[]): LinkIntegrityReport {
     const actualLinks = storedLinks;
     const actualTargetIds = new Set(actualLinks.map((l) => l.target?.id).filter((tid): tid is string => !!tid));
     const tb0 = debug ? Date.now() : 0;
-    const basePath = block.toPath();
+    const basePath = block.toDisplayPath();
     const artifactPath = artifactPathOfBlock(block);
     if (debug) pathMs += Date.now() - tb0;
     const missingCodes: string[] = [];
@@ -318,7 +307,8 @@ export function repairLinkIntegrity(store: Db, knownReportBefore?: LinkIntegrity
   const repairedArtifacts = Array.from(discrepanciesByArtifact.keys());
 
   for (const artifactPath of repairedArtifacts) {
-    const artifactId = store.maps.liveAtPath(artifactPath);
+    const place = graphPathOf(store, artifactPath); // the path as a reference reads it: a thread document has the alias `.threads`
+    const artifactId = store.maps.liveAtPath(place.path, { graph: place.graph });
     if (!artifactId) continue;
 
     // Built from exactly the named discrepant blocks below, non-recursively — never from the whole

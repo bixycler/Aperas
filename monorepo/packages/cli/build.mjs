@@ -20,6 +20,11 @@
  * `npm install`ed `aperas` has the binary but none of the graph-first discipline the skill encodes —
  * `aperas skill install` (below) is what actually closes that gap for an end user.
  *
+ * Also copies the two role agents' definitions, each host's pair from this repo's own
+ * `.claude/agents/` and `.agents/agents/` (their frontmatter differs), to `dist/agents/<host>/` —
+ * `kgSkill.ts#resolveAgentsRoot` looks there first; a name the list gives and the repository lacks
+ * fails the build.
+ *
  * Run via `node packages/cli/build.mjs` (or `npm run build:aperas` from the repo root).
  */
 
@@ -28,7 +33,7 @@ import { readFileSync, writeFileSync, mkdirSync, chmodSync, rmSync, cpSync, exis
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { DIST_FILES, distPackageJson, shipsFromSkill } from './buildPlan.mjs';
+import { DIST_FILES, copyAgentFiles, distPackageJson, shipsFromSkill } from './buildPlan.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const cliDir = __dirname;
@@ -71,6 +76,9 @@ for (const skill of BUNDLED_SKILLS) {
   });
 }
 console.log(`[build:aperas] Copied skills/{${BUNDLED_SKILLS.join(',')}} -> ${join(distDir, 'skills')}`);
+
+const copiedAgents = copyAgentFiles(repoRoot, distDir);
+console.log(`[build:aperas] Copied the agent definitions ${copiedAgents.join(', ')} -> ${distDir}`);
 
 const distPkg = distPackageJson(cliPkg.version, cliPkg.license);
 writeFileSync(join(distDir, 'package.json'), JSON.stringify(distPkg, null, 2) + '\n', 'utf-8');

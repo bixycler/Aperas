@@ -29,10 +29,13 @@ EXTRA = {
     "H8": ("Layer 4", "the empty tombstone: a removed node keeps no `parent`, `props`, `links` or `children`"),
     "H9": ("Layer 4", "the migration strips the tombstones from the tree"),
     "H10": ("Layer 4", "the removal of `aperas link` and `aperas unlink` (manual links are dropped)"),
+    "H11": ("Layer 4 (migration)", "the stored path of a thread document, and of a folder below `.threads`, loses the prefix `.threads/` (`migrate-project-graphs.py`)"),
+    "H12": ("Layer 4 (migration)", "the `.threads` folder is the root folder of the threads graph: path `.`, title `Artifacts`, no `holder` and no `parent` (`migrate-project-graphs.py`)"),
+    "H13": ("Layer 4 (migration)", "the root folder of the main graph no longer lists the `.threads` folder (`migrate-project-graphs.py`)"),
     "N1": ("Layer 4 (noted, not a difference)", "the set fields (`links`, `props`, `unfolds`) read in the engine's insertion order"),
     "N2": ("an observation", "a content hash (`fileHash`, `ingestedHash`, `projectedHash`) taken over a text that holds ids minted in the run"),
     "N3": ("an observation", "the reference's client decodes each chunk of a response (64 KiB) on its own, so a character cut between two chunks is printed as 2 to 4 U+FFFD"),
-    "N4": ("a decision of the harness", "the new side's scratch config sets a long flush interval for the content graph, and its service warns that the graphs table has an entry named `tree`"),
+    "N4": ("a decision of the harness", "the new side's scratch config sets a long flush interval for the content graph, in the record of its mirror"),
     "D1": ("a decision", "a start waits for the service to be ready: the reference's client gives up after 5 s with `did not become ready in time` while its service goes on loading"),
 }
 
@@ -1001,7 +1004,6 @@ LOG_RULES = [
     ("ref", r"^Timed flush: Refusing to flush: .*$", [22]),
     ("new", r"^Timed flush of (tree|threads\.tree|treeviews): Refusing to flush: .*$", [22]),
     ("new", r"^Flush intervals: tree <n> ms, threads\.tree <n> ms, treeviews <n> ms\.$", [22]),
-    ("new", r"^WARNING: <root> the graphs table has an entry named tree; .*$", ["N4"]),
     ("new", r"^WARNING: <n> id\(s\) referenced and never defined: .*$", [27]),
     ("ref", r"^WARNING: <n> duplicate @id\(s\) in the mirror — quads from every occurrence merged onto one subject, so at most one document per id survives the next dehydrate: .*$", ["H7"]),
     ("new", r"^WARNING: the id \S+ is carried <n> times \(.*\): every document that carries it is rejected$", ["H7", 10]),
@@ -1094,7 +1096,49 @@ def m_refused_leftover(d, c):
     return d.scope == "doc" and d.op == "only-ref" and d.kind == "BlockNode" and d.id in c.leftovers()
 
 
+def in_state(d):
+    """True for a difference in one of the files of the project graphs of the common vocabulary (`.state/<kind>.jsonld`)."""
+    return (d.file or "").startswith(".state/")
+
+
+def m_thread_path_prefix(d, c):
+    """H11: the stored path of a thread document, or of a folder below `.threads`, is the reference's without the prefix `.threads/` (the `.threads` folder itself is H12's)."""
+    return (d.scope == "field" and d.op == "changed" and d.field == "path" and d.kind in ("ArtifactNode", "FolderNode") and in_state(d)
+            and isinstance(d.ref, str) and isinstance(d.new, str) and d.ref.startswith(".threads/") and d.ref == ".threads/" + d.new)
+
+
+def m_threads_folder_is_root(d, c):
+    """H12: the reference's `.threads` folder (holder, title `.threads`, path `.threads`, a parent) is the root folder of the threads graph on the new side (title `Artifacts`, path `.`, none of `holder` and `parent`)."""
+    if d.scope != "field" or d.kind != "FolderNode" or not in_state(d):
+        return False
+    r, n = c.ref.get(d.id), c.new.get(d.id)
+    if r is None or n is None or r.fields.get("path") != ".threads" or n.fields.get("path") != ".":
+        return False
+    if d.field == "holder":
+        return d.op == "only-ref" and d.ref is True
+    if d.field == "parent":
+        return d.op == "only-ref"
+    if d.field == "title":
+        return d.op == "changed" and d.ref == ".threads" and d.new == "Artifacts"
+    if d.field == "path":
+        return d.op == "changed" and d.ref == ".threads" and d.new == "."
+    return False
+
+
+def m_main_root_drops_threads_folder(d, c):
+    """H13: the reference's root folder of the main graph lists the `.threads` folder in its `children`, and the new side's does not."""
+    if not (d.scope == "element" and d.field == "children" and d.op == "only-ref" and d.kind == "FolderNode") or in_state(d):
+        return False
+    held, root = c.ref.get(d.ref), c.ref.get(d.id)
+    n = c.new.get(d.ref)
+    return (held is not None and n is not None and held.kind == "FolderNode" and held.fields.get("path") == ".threads" and n.fields.get("path") == "."
+            and root is not None and root.fields.get("path") == ".")
+
+
 EXTRA_DUMP = [
+    ("H11", m_thread_path_prefix),
+    ("H12", m_threads_folder_is_root),
+    ("H13", m_main_root_drops_threads_folder),
     (20, m_ghost_document),
     (31, m_refused_leftover),
     (10, m_repeated_id_rejected),

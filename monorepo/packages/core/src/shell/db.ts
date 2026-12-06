@@ -8,19 +8,26 @@
 //   - `liveDocumentIdsOfKind`: the live ids of a kind whose document has a record and a title, sorted by id; the list a sweep of artifacts or of folders
 //     walks (a node named only by the `children` of its parent has no record and is in no list of the engine, so it is not in this one either).
 //   - `backlinksOf`: the subjects whose field holds a node, from every graph, sorted by id (the engine's `subjectsOf` names one graph).
-//   - `isThreadScoped`: whether the node is in the threads graph, which a node is given at creation by its path (`graphOfPath.ts`).
+//   - `isThreadScoped`: whether the node is in the threads graph, the project's own graph of the thread documents (`threads.<projectId>`).
 // The shell runs on it (Batch 11, the flip). Settings, warnings and the problems of the load are returned and not printed: what the service does with
 // `rejected` and `errors` is the service's; `loadRefusal` words the refusal.
-import { join } from 'node:path';
 import { createEngine } from '@aperas/core/apeironNgn/engine';
 import type { Engine, GraphName, Id } from '@aperas/core/apeironNgn/interface';
 import { compareIds } from '@aperas/core/apeironNgn/order';
-import { DEFAULT_MAIN_FLUSH_MS, DEFAULT_STATE_FLUSH_MS, MAIN_GRAPH, STATE_DIRECTORY, THREADS_GRAPH, VIEWS_GRAPH, type GraphSettings } from '../graphConfig';
+import { getArtifactsDir } from '../artifacts';
+import { DEFAULT_GRAPH_ID, DEFAULT_MAIN_FLUSH_MS, HELPER_PROJECT_ID, graphSettingsOfDirectory, implicitProjectGraphSettings, resolveProjectConfig, type GraphSettings } from '../graphConfig';
 import { APERAS_SCHEMA } from './aperasSchema';
 import { createLookups, type Duplicate, type Lookups } from './lookups';
 import { createMirrorGraphs, graphsOf, mirrorMapping, type MirrorMapping } from './mirrorFiles';
 import { loadMirror, type LoadResult } from './mirrorLoad';
 import { createWriteLayer, type WriteLayer } from './writeLayer';
+
+/** A content mirror of the project as the shell holds it: its graph, its directory and its artifacts root (see `GraphSettings.artifacts`). */
+export interface DbMirror {
+  readonly graph: GraphName;
+  readonly apeiron: string;
+  readonly artifacts: string | null | undefined;
+}
 
 /** The handle: everything the shell holds of the graph in memory. */
 export interface Db {
@@ -32,29 +39,40 @@ export interface Db {
   readonly settings: readonly GraphSettings[];
   /** The graphs of the mapping, in the order it names them. */
   readonly graphs: readonly GraphName[];
+  /** The content mirrors, in the order of the config: the default one and the others. */
+  readonly mirrors: readonly DbMirror[];
+  /** The id of the default graph: the one a path without a graph means. */
+  readonly defaultGraph: GraphName;
+  /** The id of the threads graph, `threads.<projectId>`: the graph of the thread documents, which the alias `.threads` selects. */
+  readonly threadsGraph: GraphName;
+  /** The id of the views graph, `views.<projectId>`: the graph of the `TreeView` nodes. It has no paths. */
+  readonly viewsGraph: GraphName;
+  /** The config the settings were made from, for the words of a refusal; absent for a handle that was given none (the tests'). */
+  readonly configPath?: string;
   /** The writes of the engine that the shell makes, each telling the maps. */
   readonly write: WriteLayer;
   /** The graphs written through `write` since the caller last took one out: the service flushes a graph that is here and takes it out when its files are written. A load changes none. */
   readonly changed: Set<GraphName>;
 }
 
-/** The settings of a mirror at `root` with today's layout: the main graph at `root`, the other two under its `.state/`, and today's intervals. */
-export function defaultSettings(root: string): GraphSettings[] {
-  const state = join(root, STATE_DIRECTORY);
-  return [
-    { graph: MAIN_GRAPH, directory: root, flushIntervalMs: DEFAULT_MAIN_FLUSH_MS },
-    { graph: THREADS_GRAPH, directory: state, flushIntervalMs: DEFAULT_STATE_FLUSH_MS },
-    { graph: VIEWS_GRAPH, directory: state, flushIntervalMs: DEFAULT_STATE_FLUSH_MS },
-  ];
+/** The settings of a mirror at `root` with the layout of an implicit project: the main graph at `root`, the threads graph in `.threads/Apeiron` and the views graph in `.views`, in the directory that holds `root`. */
+export function defaultSettings(root: string, projectId: string = HELPER_PROJECT_ID): GraphSettings[] {
+  return graphSettingsOfDirectory(root, undefined, DEFAULT_GRAPH_ID, projectId);
 }
 
-function handle(engine: Engine, settings: readonly GraphSettings[]): Db {
+function handle(engine: Engine, settings: readonly GraphSettings[], configPath?: string): Db {
   const mapping = mirrorMapping(settings);
   const graphs = graphsOf(mapping);
-  const maps = createLookups(engine, graphs);
+  const mirrors = settings.filter((s) => s.role === 'default' || s.role === 'content').map((s): DbMirror => ({ graph: s.graph, apeiron: s.directory, artifacts: s.artifacts }));
+  const defaultGraph = settings.find((s) => s.role === 'default')?.graph;
+  if (defaultGraph === undefined) throw new Error('the settings of the graphs name no default graph');
+  const threadsGraph = settings.find((s) => s.role === 'threads')?.graph;
+  const viewsGraph = settings.find((s) => s.role === 'views')?.graph;
+  if (threadsGraph === undefined || viewsGraph === undefined) throw new Error('the settings of the graphs name no threads graph or no views graph');
+  const maps = createLookups(engine, graphs, [defaultGraph]); // the paths of the default graph are the shared namespace; every other graph (a content mirror, the threads graph) has one of its own
   const changed = new Set<GraphName>();
   const touch = (graph: GraphName | undefined): void => { if (graph === undefined) for (const g of graphs) changed.add(g); else changed.add(graph); };
-  return { engine, maps, mapping, settings, graphs, write: createWriteLayer(engine, maps, touch, graphs), changed };
+  return { engine, maps, mapping, settings, graphs, mirrors, defaultGraph, threadsGraph, viewsGraph, ...(configPath === undefined ? {} : { configPath }), write: createWriteLayer(engine, maps, touch, graphs, defaultGraph, viewsGraph), changed };
 }
 
 /** What `openDb` gives besides the handle. */
@@ -91,15 +109,15 @@ export function loadRefusal(load: LoadResult, options: { limit?: number; fullLis
   return `the mirror was not read in full — ${parts.join(' — ')}${left}`;
 }
 
-const warningOfDuplicate = (d: Duplicate): string => `the ${d.map} ${JSON.stringify(d.key)} is held by ${d.ids.length} live nodes (${d.ids.join(', ')}): a lookup answers the first`;
+const warningOfDuplicate = (d: Duplicate): string => `the ${d.map} ${JSON.stringify(d.key)}${d.graph === undefined ? '' : ` of the graph ${d.graph}`} is held by ${d.ids.length} live nodes (${d.ids.join(', ')}): a lookup answers the first`;
 
 /**
  * Opens the mirror at `root`: the engine under the Aperas schema, the files of the mapping loaded (`settings` default to today's layout under `root`;
- * the service passes the table of `resolveGraphSettings`), the maps built. The caller reads `load.rejected` and `load.errors`; `warnings` holds the
+ * the service passes the settings of `graphSettingsOf`), the maps built. The caller reads `load.rejected` and `load.errors`; `warnings` holds the
  * load's and one for each duplicated key.
  */
-export function openDb(root: string, settings: readonly GraphSettings[] = defaultSettings(root)): Opened {
-  const db = handle(createEngine(APERAS_SCHEMA), settings);
+export function openDb(root: string, settings: readonly GraphSettings[] = defaultSettings(root), configPath?: string): Opened {
+  const db = handle(createEngine(APERAS_SCHEMA), settings, configPath);
   const load = loadMirror(db.engine, root, db.mapping);
   const duplicates = db.maps.rebuild();
   return { db, load, warnings: [...load.warnings, ...duplicates.map(warningOfDuplicate)], duplicates };
@@ -108,60 +126,52 @@ export function openDb(root: string, settings: readonly GraphSettings[] = defaul
 /**
  * Frees a handle that is replaced (the service's reload builds a new one and lets go of the old): drops its graphs through the engine, so that the records of the old
  * graphs are released and no read of the old handle can answer from them. The engine drops a graph only if no pair from the graphs that remain points into it, so the graphs
- * go in an order that satisfies that: each round drops the graphs that can go, starting with the views and the later graphs of the mapping, until a round drops none. The
- * one pair against the order of the graphs, a container of an earlier graph that lists a node of a later one (the root folder lists the `.threads` folder), can make two graphs
- * wait for each other; then the item is taken out of the list and the round is made again. A graph the engine still refuses is kept. Gives the graphs dropped, in the order they were
- * dropped. The handle is not to be used after.
+ * go in an order that satisfies that: each round drops the graphs that can go, starting with the views and the later graphs of the mapping, until a round drops none. A graph
+ * the engine still refuses is kept. Gives the graphs dropped, in the order they were dropped. The handle is not to be used after.
  */
 export function closeDb(db: Db): GraphName[] {
   const { engine } = db;
-  const containment = engine.schema.roles.containment;
   const dropped: GraphName[] = [];
   const remaining = (): GraphName[] => [...db.graphs].reverse().filter((g) => !dropped.includes(g));
-  const dropRound = (): boolean => {
-    let progress = false;
+  for (let progress = true; progress && remaining().length > 0; ) {
+    progress = false;
     for (const graph of remaining()) {
       try { engine.dropGraph(graph); } catch { continue; }
       dropped.push(graph);
       progress = true;
     }
-    return progress;
-  };
-  /** Takes out of the lists of every remaining graph the items that are nodes of another remaining graph. */
-  const detachCrossLists = (): void => {
-    if (containment === undefined) return;
-    const left = remaining();
-    for (const host of left) {
-      for (const kind of engine.schema.kinds) {
-        if (!kind.fields.some((f) => f.name === containment && !f.derived)) continue;
-        for (const id of engine.idsOfKind(host, kind.name)) {
-          for (const item of engine.items(host, id, containment)) {
-            const at = engine.graphOf(item);
-            if (at !== undefined && at !== host && left.includes(at)) engine.removeItem(host, id, containment, item);
-          }
-        }
-      }
-    }
-  };
-  while (remaining().length > 0) {
-    if (dropRound()) continue;
-    detachCrossLists();
-    if (!dropRound()) break;
   }
   return dropped;
 }
 
-/** An empty handle for tests: the three graphs made, the mapping with relative directories (`Apeiron/`, `Apeiron/.state/`) for any root a test dumps to. */
-export function newDb(): Db {
+/** An empty handle for tests: one mirror with the id `tree` (or the mirrors given), the two project graphs of an implicit project (`projectId`, default `HELPER_PROJECT_ID`), the mapping with relative directories (`Apeiron/`,
+ *  `.threads/Apeiron/`, `.views/`) for any root a test dumps to. Each mirror after the first is `{ graph, directory }` (the first is the default one). */
+export function newDb(mirrors: readonly { graph: GraphName; directory: string; flushIntervalMs?: number; artifacts?: string | null }[] = [{ graph: DEFAULT_GRAPH_ID, directory: 'Apeiron' }], projectId: string = HELPER_PROJECT_ID): Db {
+  if (mirrors.length === 0) throw new Error('newDb needs at least one mirror');
+  const settings: GraphSettings[] = [
+    ...mirrors.map((m, index): GraphSettings => ({ graph: m.graph, directory: m.directory, flushIntervalMs: m.flushIntervalMs ?? DEFAULT_MAIN_FLUSH_MS, role: index === 0 ? 'default' : 'content', ...(m.artifacts === undefined ? {} : { artifacts: m.artifacts }) })),
+    ...implicitProjectGraphSettings(mirrors[0]!.directory, projectId),
+  ];
   const engine = createEngine(APERAS_SCHEMA);
-  createMirrorGraphs(engine);
-  const db = handle(engine, [
-    { graph: MAIN_GRAPH, directory: 'Apeiron', flushIntervalMs: DEFAULT_MAIN_FLUSH_MS },
-    { graph: THREADS_GRAPH, directory: `Apeiron/${STATE_DIRECTORY}`, flushIntervalMs: DEFAULT_STATE_FLUSH_MS },
-    { graph: VIEWS_GRAPH, directory: `Apeiron/${STATE_DIRECTORY}`, flushIntervalMs: DEFAULT_STATE_FLUSH_MS },
-  ]);
+  createMirrorGraphs(engine, settings.map((s) => s.graph));
+  const db = handle(engine, settings);
   db.maps.rebuild();
   return db;
+}
+
+/** The artifacts root of the graph: the one its settings give, else (a handle of the tests that was given none) the root of the config, `getArtifactsDir()` for a content mirror and the config's threads graph for the threads graph.
+ *  An error that names the graph for a graph with no projection (the views graph, a mirror with `artifacts: ""`). */
+export function artifactsRootOf(db: Db, graph: GraphName = db.defaultGraph): string {
+  const settings = db.settings.find((s) => s.graph === graph) ?? db.settings.find((s) => s.graph === db.defaultGraph)!;
+  if (settings.artifacts === null || (settings.artifacts === undefined && settings.role === 'views')) {
+    throw new Error(`the graph ${JSON.stringify(settings.graph)} (${settings.directory}) has no artifacts directory${settings.role === 'views' ? '' : ' ("artifacts": "")'}, so there is no projection to read or write`);
+  }
+  if (settings.artifacts !== undefined) return settings.artifacts;
+  if (settings.role === 'threads') {
+    const threads = resolveProjectConfig().threads;
+    return threads.artifacts!;
+  }
+  return getArtifactsDir();
 }
 
 /** The graph whose record has the id, or nothing. */
@@ -174,25 +184,36 @@ export function nodeExists(db: Db, id: Id): boolean {
   return graphOfId(db, id) !== undefined;
 }
 
-/** The ids of a kind in every graph of the mapping, sorted by id. */
-export function allIdsOfKind(db: Db, kind: string): Id[] {
-  return db.graphs.flatMap((graph) => db.engine.idsOfKind(graph, kind)).sort(compareIds);
+/** The graphs a path can mean a node of: the default graph and the threads graph, each with the namespace of paths of its own (the threads graph is selected by the alias `.threads`), and not another content mirror
+ *  (design/packaging.md, "Several content mirrors and the operations that take a path"). A sweep that covers both is link-by-id (`check-links`); one that compares nodes with the files of an artifacts root takes one graph and its own root. */
+export function pathGraphs(db: Db): GraphName[] {
+  return [db.defaultGraph, db.threadsGraph];
+}
+
+/** Whether a path of the shell can mean a node of this graph: the default graph or the threads graph, not another content mirror. */
+export function isPathGraph(db: Db, graph: GraphName): boolean {
+  return pathGraphs(db).includes(graph);
+}
+
+/** The ids of a kind in the graphs of the mapping (`graphs`, default: every graph), sorted by id. */
+export function allIdsOfKind(db: Db, kind: string, graphs: readonly GraphName[] = db.graphs): Id[] {
+  return graphs.flatMap((graph) => db.engine.idsOfKind(graph, kind)).sort(compareIds);
 }
 
 /** The ids of a kind that are not tombstones, sorted by id. A kind with no tombstone marker has only live nodes. */
-export function liveIdsOfKind(db: Db, kind: string): Id[] {
+export function liveIdsOfKind(db: Db, kind: string, graphs: readonly GraphName[] = db.graphs): Id[] {
   const marker = db.engine.schema.roles.tombstone;
-  return db.graphs
+  return graphs
     .flatMap((graph) => db.engine.idsOfKind(graph, kind).filter((id) => marker === undefined || db.engine.first(graph, id, marker) === undefined))
     .sort(compareIds);
 }
 
 /** The ids of a kind whose document stands (a record) and has a title, that are not tombstones, sorted by id: the nodes a sweep of artifacts or folders may list.
  *  A real artifact or folder always has a title (the name of its file or directory); a node with a record and no title is one a write is still building. */
-export function liveDocumentIdsOfKind(db: Db, kind: string): Id[] {
+export function liveDocumentIdsOfKind(db: Db, kind: string, graphs: readonly GraphName[] = db.graphs): Id[] {
   const marker = db.engine.schema.roles.tombstone;
   const live: Id[] = [];
-  for (const graph of db.graphs) {
+  for (const graph of graphs) {
     for (const id of db.engine.idsOfKind(graph, kind)) {
       const record = db.engine.record(graph, id);
       if (record === undefined) continue;
@@ -209,7 +230,7 @@ export function backlinksOf(db: Db, id: Id, field: string): Id[] {
   return db.graphs.flatMap((graph) => db.engine.subjectsOf(graph, field, id)).sort(compareIds);
 }
 
-/** Whether a node is thread-scoped: it is in the threads graph, as a node under `.threads/` is given at creation. */
+/** Whether a node is thread-scoped: it is in the threads graph. */
 export function isThreadScoped(db: Db, id: Id): boolean {
-  return graphOfId(db, id) === THREADS_GRAPH;
+  return graphOfId(db, id) === db.threadsGraph;
 }

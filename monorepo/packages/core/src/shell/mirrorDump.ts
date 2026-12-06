@@ -11,7 +11,7 @@ import { dirname, resolve } from 'node:path';
 import { compareIds } from '@aperas/core/apeironNgn/order';
 import type { Engine, GraphName, Id, Value } from '@aperas/core/apeironNgn/interface';
 import type { FieldDef, KindDef } from '@aperas/core/apeironNgn/schema';
-import { checkMapping, checkMappingKinds, documentsText, graphsOf, type MirrorFile, type MirrorMapping } from './mirrorFiles';
+import { checkMapping, checkMappingKinds, documentsText, type MirrorFile, type MirrorMapping } from './mirrorFiles';
 
 /** A document of the mirror, as JSON: `@id` and `@type` first, then the fields in the schema's order. */
 export type MirrorDocument = Record<string, unknown>;
@@ -31,22 +31,14 @@ function compareLiterals(a: Value, b: Value): number {
   return a < b ? -1 : a > b ? 1 : 0;
 }
 
-/**
- * Reads documents out of one engine. Built for an engine and the graphs of a mapping, once, so that the kind definitions and the
- * reverse of each derived entry are looked up once.
- */
+/** Reads documents out of one engine. Built for an engine once, so that the kind definitions are looked up once. */
 class Reader {
   private readonly engine: Engine;
-  private readonly graphs: readonly GraphName[];
   private readonly kinds: ReadonlyMap<string, KindDef>;
-  /** For each derived entry, the field of which it is the reverse side (`parent` of `children`). */
-  private readonly reverseOf = new Map<string, string>();
 
-  constructor(engine: Engine, graphs: readonly GraphName[]) {
+  constructor(engine: Engine) {
     this.engine = engine;
-    this.graphs = graphs;
     this.kinds = new Map(engine.schema.kinds.map((k) => [k.name, k]));
-    for (const k of engine.schema.kinds) for (const f of k.fields) if (f.reverse !== undefined) this.reverseOf.set(f.reverse, f.name);
   }
 
   /** The document of a node, with the embedded nodes it owns written inline; nothing for an id with no record in the graph. */
@@ -57,25 +49,11 @@ class Reader {
     const held = new Map(record.fields.map((f) => [f.name, f.values]));
     const doc: MirrorDocument = { '@id': id, '@type': record.kind };
     for (const field of kind.fields) {
-      const values = held.get(field.name) ?? (field.derived ? this.derivedAcrossGraphs(graph, id, field) : []);
+      const values = held.get(field.name) ?? [];
       const written = this.write(graph, field, values);
       if (written !== undefined) doc[field.name] = written;
     }
     return doc;
-  }
-
-  /**
-   * The derived entry of a node whose container is in another graph. A read that gives a node's relations is filtered to the graph it
-   * names, so the record of the `.threads` folder in the threads graph holds no `parent`, while the root folder in the main graph lists
-   * it in its `children` (design/core.md, "A reference across graphs"). The document states the containment twice, so the dump bridges
-   * the difference: it asks the other graphs of the mapping for the container. Nothing when no graph, or more than one, holds one.
-   */
-  private derivedAcrossGraphs(graph: GraphName, id: Id, field: FieldDef): Value[] {
-    const owner = this.reverseOf.get(field.name);
-    if (owner === undefined) return [];
-    const containers: Id[] = [];
-    for (const other of this.graphs) if (other !== graph) containers.push(...this.engine.subjectsOf(other, owner, id));
-    return containers.length === 1 ? [containers[0]!] : [];
   }
 
   /** The value of one field as the document writes it, or nothing when the document leaves the field out. */
@@ -94,20 +72,20 @@ class Reader {
   }
 }
 
-/** The document of one node, as the dump writes it (`kg:show` prints it): nothing for an id with no record in the graph. `graphs` are the graphs of the mapping. */
-export function documentOf(engine: Engine, graph: GraphName, id: Id, graphs: readonly GraphName[] = [graph]): MirrorDocument | undefined {
-  return new Reader(engine, graphs).document(graph, id);
+/** The document of one node, as the dump writes it (`kg:show` prints it): nothing for an id with no record in the graph. */
+export function documentOf(engine: Engine, graph: GraphName, id: Id): MirrorDocument | undefined {
+  return new Reader(engine).document(graph, id);
 }
 
 /** The documents of one kind in one graph, sorted by `@id` by code point. */
-export function dumpDocuments(engine: Engine, graph: GraphName, kind: string, graphs: readonly GraphName[] = [graph]): MirrorDocument[] {
-  const reader = new Reader(engine, graphs);
+export function dumpDocuments(engine: Engine, graph: GraphName, kind: string): MirrorDocument[] {
+  const reader = new Reader(engine);
   return engine.idsOfKind(graph, kind).sort(compareIds).map((id) => reader.document(graph, id)!);
 }
 
 /** The text of the file of one kind in one graph. */
-export function dumpText(engine: Engine, graph: GraphName, kind: string, graphs: readonly GraphName[] = [graph]): string {
-  return documentsText(dumpDocuments(engine, graph, kind, graphs));
+export function dumpText(engine: Engine, graph: GraphName, kind: string): string {
+  return documentsText(dumpDocuments(engine, graph, kind));
 }
 
 /**
@@ -118,12 +96,11 @@ export function dumpText(engine: Engine, graph: GraphName, kind: string, graphs:
 export function dumpMirror(engine: Engine, root: string, mapping: MirrorMapping, select: (file: MirrorFile) => boolean = () => true): DumpedFile[] {
   checkMapping(mapping);
   checkMappingKinds(engine.schema, mapping);
-  const graphs = graphsOf(mapping);
   const written: DumpedFile[] = [];
   for (const entry of mapping) {
-    if (!select(entry)) continue; // the whole mapping is still the graphs a document is read across: a node may have its container in a graph whose files are not written now
+    if (!select(entry)) continue;
     const { graph, kind, file } = entry;
-    const documents = dumpDocuments(engine, graph, kind, graphs);
+    const documents = dumpDocuments(engine, graph, kind);
     const path = resolve(root, file);
     mkdirSync(dirname(path), { recursive: true });
     writeFileSync(path, documentsText(documents));

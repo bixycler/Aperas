@@ -1,6 +1,6 @@
 // Corpus check: the maps of a literal value on a migrated copy of the real mirror (planning/core.md, Batch 10 Done when: "in `demand` the maps built from
 // the migrated copy of the real mirror agree with a scan"). The real `Apeiron/` is copied once into a scratch root, the six rules of
-// `scripts/migrate-mirror.py` are run on the copy, and the copy is loaded into a new engine. The maps are rebuilt and compared with a scan of the
+// `scripts/migrate-mirror.py` and then `scripts/migrate-project-graphs.py` are run on the copy (a scratch project), and the copy is loaded into a new engine. The maps are rebuilt and compared with a scan of the
 // records of the four kinds, written apart from the maps, and the size of each map is the size of the scan; there are no keys held by two live nodes, and
 // the tombstones that hold a path (the mirror has at least one) are found by no path. The real mirror is only read.
 import { describe, test, before, after } from 'node:test';
@@ -9,14 +9,14 @@ import { spawnSync } from 'node:child_process';
 import { cpSync, existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { MIRROR_GRAPHS } from '@aperas/core/graphConfig';
 import type { Engine } from '@aperas/core/apeironNgn/interface';
 import { createLookups, type Lookups } from '@aperas/core/shell/lookups';
 import { loadMirror } from '@aperas/core/shell/mirrorLoad';
-import { REAL_GRAPH, assertNotRealMirror } from '../support/fixture.ts';
-import { THREADS, TREE, newEngine, testMapping } from '../support/mirrorFixture.ts';
+import { REAL_GRAPH, assertNotRealMirror, writeScratchConfig } from '../support/fixture.ts';
+import { ALL_GRAPHS, THREADS, TREE, newEngine, testMapping } from '../support/mirrorFixture.ts';
 
 const MIGRATE = resolve(import.meta.dirname, '../../../../../scripts/migrate-mirror.py');
+const MIGRATE_PROJECT = resolve(import.meta.dirname, '../../../../../scripts/migrate-project-graphs.py');
 
 describe('corpus: the maps of a literal value on a migrated copy of the real mirror', () => {
   let root: string;
@@ -30,10 +30,13 @@ describe('corpus: the maps of a literal value on a migrated copy of the real mir
     cpSync(source, join(root, 'Apeiron'), { recursive: true, dereference: true });
     const r = spawnSync('python3', [MIGRATE, root, '--rules', '123456'], { encoding: 'utf8' });
     assert.equal(r.status, 0, `migrate-mirror.py exited ${r.status}: ${r.stdout}${r.stderr}`);
+    writeScratchConfig(root); // the copy is a scratch project: the threads graph and the views move out of `Apeiron/.state/` to where the mapping below reads them
+    const p = spawnSync('python3', [MIGRATE_PROJECT, root, '--apply'], { encoding: 'utf8' });
+    assert.equal(p.status, 0, `migrate-project-graphs.py exited ${p.status}: ${p.stdout}${p.stderr}`);
     engine = newEngine();
     const load = loadMirror(engine, root, testMapping());
     assert.deepEqual({ errors: load.errors.slice(0, 3), warnings: load.warnings.slice(0, 3), rejected: load.rejected }, { errors: [], warnings: [], rejected: [] });
-    maps = createLookups(engine, MIRROR_GRAPHS);
+    maps = createLookups(engine, ALL_GRAPHS);
     const t = Date.now();
     assert.deepEqual(maps.rebuild(), [], 'no key is held by two live nodes');
     console.log(`maps: ${Date.now() - t} ms, ${JSON.stringify(maps.size())}`);
@@ -54,7 +57,7 @@ describe('corpus: the maps of a literal value on a migrated copy of the real mir
 
   test('the handles, the view names and the paths agree with a scan of the records', () => {
     const handles = scanOf(['Profile'], 'handle', [TREE]);
-    const names = scanOf(['TreeView'], 'name', MIRROR_GRAPHS);
+    const names = scanOf(['TreeView'], 'name', ALL_GRAPHS);
     const paths = scanOf(['ArtifactNode', 'FolderNode'], 'path', [TREE, THREADS]);
     for (const [key, id] of handles) assert.equal(maps.profileByHandle(key), id, `handle ${key}`);
     for (const [key, id] of names) assert.equal(maps.viewByName(key), id, `view ${key}`);
@@ -67,7 +70,7 @@ describe('corpus: the maps of a literal value on a migrated copy of the real mir
     const view = maps.viewByName('default');
     const profile = maps.profileByHandle('default');
     assert.ok(view !== undefined && profile !== undefined && view !== profile, `${view} ${profile}`);
-    assert.equal(engine.record(MIRROR_GRAPHS[2]!, view)?.kind, 'TreeView');
+    assert.equal(engine.record(ALL_GRAPHS[2]!, view)?.kind, 'TreeView');
     assert.equal(engine.record(TREE, profile)?.kind, 'Profile');
   });
 

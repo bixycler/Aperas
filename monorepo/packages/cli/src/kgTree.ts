@@ -6,6 +6,7 @@
  */
 
 import type { Db } from '@aperas/core/shell/db';
+import { treeAddressOf } from '@aperas/core/shell/address';
 import { resolveDeepPath } from '@aperas/core/shell/resolve';
 import { wrap, resolveTreeView, buildRenderTree, type TreeNode, type TreeView, type RenderNodeItem } from '@aperas/core/shell/node';
 import { ensureServiceRunning, request } from './service/serviceClient';
@@ -50,16 +51,16 @@ function renderTree(store: Db, req: TreeReq): string[] | TreeRenderResult {
     // so this refuses rather than silently degrading to an empty or partial tree.
     if (!view) throw new Error("'--format render-tree' requires '--view <viewRef>' — the structured render only exists for the view-based renderer.");
     const tree = buildRenderTree(store, id, view, { maxDepth: req.maxDepth, noHolders: req.noHolders, showTombstoned: req.showTombstoned });
-    return { path, tree };
+    return { path: node.toDisplayPath(), tree };
   }
   const lines = node.renderTree({ maxDepth: req.maxDepth, noHolders: req.noHolders, showTombstoned: req.showTombstoned, view });
   // One breadcrumb for the node this render actually started from — every line below it is already
   // relative to this point (that's what a tree render *is*), so repeating the full path on each of
   // them would say the same prefix over and over for no reason. `aperas path`'s own format
-  // (`aperas://tree/<path>`), so it's directly reusable as a `<ref>` elsewhere without a second
+  // (`aperas://<graph id>/<path>`), so it's directly reusable as a `<ref>` elsewhere without a second
   // command — the gap this was added to close. Omitted (not printed as broken) for whatever
   // `toPath()` itself can't walk: a `BlockNode` missing `parent`/`title` along the way.
-  return path !== null ? [`aperas://tree/${path}`, ...lines] : lines;
+  return path !== null ? [treeAddressOf(store, path, id), ...lines] : lines;
 }
 
 export async function main(): Promise<void> {

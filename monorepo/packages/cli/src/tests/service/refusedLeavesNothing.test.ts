@@ -14,10 +14,10 @@ describe('a refused request leaves nothing behind in the service', () => {
   let fx: FixtureStore;
   let iso: ServiceIsolation;
   let c: Corpus;
-  /** The text of every file of the mirror (the main graph and `.state/`), by name. */
+  /** The text of every file of the mirror (the main graph, the threads graph and the views graph), by name. */
   const mirror = (): Record<string, string> => {
     const out: Record<string, string> = {};
-    for (const dir of [fx.apeironRoot, join(fx.apeironRoot, '.state')]) {
+    for (const dir of [fx.apeironRoot, fx.threadsApeiron, fx.viewsRoot]) {
       for (const name of readdirSync(dir).filter((n) => n.endsWith('.jsonld'))) out[join(dir, name)] = readFileSync(join(dir, name), 'utf-8');
     }
     return out;

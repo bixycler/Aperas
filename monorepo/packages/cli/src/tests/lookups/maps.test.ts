@@ -4,20 +4,19 @@
 // function, and the update for a write the engine did not take. The random sequences are in `lookups.model.test.ts`.
 import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { MIRROR_GRAPHS } from '@aperas/core/graphConfig';
 import type { Engine, Id } from '@aperas/core/apeironNgn/interface';
 import { createLookups, pathKeyOf, type Lookups } from '@aperas/core/shell/lookups';
 import { createMirrorGraphs } from '@aperas/core/shell/mirrorFiles';
 import { loadMirror } from '@aperas/core/shell/mirrorLoad';
-import { A_DESIGN, A_EMPTY, A_THREAD, F_DOCS, F_ROOT, F_THREADS, P_BARE, P_HUMAN, THREADS, TREE, V_BARE, V_MAIN, V_THREAD, VIEWS, fixtureDocs, idOf, newEngine, scratchRoot, testMapping, textsOf, writeTexts } from '../support/mirrorFixture.ts';
+import { ALL_GRAPHS, A_DESIGN, A_EMPTY, A_THREAD, F_DOCS, F_ROOT, F_THREADS, P_BARE, P_HUMAN, THREADS, TREE, V_BARE, V_MAIN, V_THREAD, VIEWS, fixtureDocs, idOf, newEngine, scratchRoot, testMapping, textsOf, writeTexts } from '../support/mirrorFixture.ts';
 
 const AT = '2026-10-19T00:00:00.000Z';
 
 /** A fresh engine with the three graphs, and the maps over it, empty. */
 function fresh(): { engine: Engine; maps: Lookups } {
   const engine = newEngine();
-  createMirrorGraphs(engine);
-  return { engine, maps: createLookups(engine, MIRROR_GRAPHS) };
+  createMirrorGraphs(engine, ALL_GRAPHS);
+  return { engine, maps: createLookups(engine, ALL_GRAPHS) };
 }
 const artifact = (n: number, path: string, extra: Record<string, string> = {}) => ({ id: idOf('ArtifactNode', n), kind: 'ArtifactNode', fields: { title: `a${n}`, path, ...extra } });
 const folder = (n: number, path: string) => ({ id: idOf('FolderNode', n), kind: 'FolderNode', fields: { title: `f${n}`, path } });
@@ -71,7 +70,7 @@ describe('the maps built from a loaded mirror', () => {
       const engine = newEngine();
       const result = loadMirror(engine, root, mapping);
       assert.deepEqual({ errors: result.errors, rejected: result.rejected }, { errors: [], rejected: [] });
-      const maps = createLookups(engine, MIRROR_GRAPHS);
+      const maps = createLookups(engine, ALL_GRAPHS);
       assert.deepEqual(maps.rebuild(), []);
       return { engine, maps };
     } finally {
@@ -86,7 +85,8 @@ describe('the maps built from a loaded mirror', () => {
     assert.equal(maps.viewByName('main'), V_MAIN);
     assert.equal(maps.viewByName('bare'), V_BARE);
     assert.equal(maps.viewByName('thread view'), V_THREAD);
-    assert.deepEqual(['.', 'docs', 'docs/design.md', 'docs/empty.md', '.threads', '.threads/coder.md'].map((p) => maps.liveAtPath(p)), [F_ROOT, F_DOCS, A_DESIGN, A_EMPTY, F_THREADS, A_THREAD]);
+    assert.deepEqual(['.', 'docs', 'docs/design.md', 'docs/empty.md'].map((p) => maps.liveAtPath(p)), [F_ROOT, F_DOCS, A_DESIGN, A_EMPTY]);
+    assert.deepEqual(['.', 'coder.md'].map((p) => maps.liveAtPath(p, { graph: THREADS })), [F_THREADS, A_THREAD], 'the paths of the threads graph are a namespace of their own, and the root folder is `.` in it');
     assert.deepEqual(maps.size(), { profiles: 2, views: 3, paths: 6 });
   });
 
@@ -101,7 +101,7 @@ describe('the maps built from a loaded mirror', () => {
 
   test('a string shared by a profile and a view is told apart: the view map is over views, the profile map over profiles', () => {
     const { maps } = loaded((docs) => {
-      docs['Apeiron/.state/TreeView.jsonld']!.push({ '@id': idOf('TreeView', 60), '@type': 'TreeView', profile: P_BARE, name: 'default' }, { '@id': idOf('TreeView', 61), '@type': 'TreeView', profile: P_BARE, name: 'Will' });
+      docs['.views/TreeView.jsonld']!.push({ '@id': idOf('TreeView', 60), '@type': 'TreeView', profile: P_BARE, name: 'default' }, { '@id': idOf('TreeView', 61), '@type': 'TreeView', profile: P_BARE, name: 'Will' });
     });
     assert.equal(maps.viewByName('default'), idOf('TreeView', 60), 'the view `default`, with a profile whose handle is `default`');
     assert.equal(maps.profileByHandle('default'), P_BARE);
@@ -117,17 +117,19 @@ describe('the maps built from a loaded mirror', () => {
     assert.equal(maps.profileByHandle('Will'), undefined);
   });
 
-  test('one path map over the graphs, with the graph and the kind as optional filters', () => {
+  test('the paths of the default graph are one namespace, those of the threads graph another: the graph and the kind are optional filters', () => {
     const { maps } = loaded();
-    assert.equal(maps.liveAtPath('.threads/coder.md', { graph: THREADS }), A_THREAD);
-    assert.equal(maps.liveAtPath('.threads/coder.md', { graph: TREE }), undefined, 'the node is in the other graph');
+    assert.equal(maps.liveAtPath('coder.md', { graph: THREADS }), A_THREAD);
+    assert.equal(maps.liveAtPath('coder.md', { graph: TREE }), undefined, 'the node is in the other graph');
+    assert.equal(maps.liveAtPath('coder.md'), undefined, 'and a lookup with no graph asks the namespace of the default graph');
     assert.equal(maps.liveAtPath('docs/design.md', { graph: TREE }), A_DESIGN);
     assert.equal(maps.liveAtPath('docs/design.md', { graph: THREADS }), undefined);
     assert.equal(maps.liveAtPath('docs', { kind: 'FolderNode' }), F_DOCS);
     assert.equal(maps.liveAtPath('docs', { kind: 'ArtifactNode' }), undefined, 'a path is a directory or a file');
     assert.equal(maps.liveAtPath('docs/design.md', { kind: 'ArtifactNode', graph: TREE }), A_DESIGN);
-    assert.equal(maps.liveAtPath('.threads', { kind: 'FolderNode', graph: THREADS }), F_THREADS);
-    assert.equal(maps.liveAtPath('.threads', { kind: 'FolderNode', graph: TREE }), undefined);
+    assert.equal(maps.liveAtPath('.', { kind: 'FolderNode', graph: THREADS }), F_THREADS);
+    assert.equal(maps.liveAtPath('.', { kind: 'FolderNode', graph: TREE }), F_ROOT, 'the root folder of each graph is `.` in its own namespace');
+    assert.deepEqual(maps.duplicates(), [], 'and the same path in the two graphs is no duplicate');
   });
 
   test('a tombstoned artifact keeps its stored path and holds it for nobody', () => {
@@ -180,14 +182,16 @@ describe('a key held by two live nodes', () => {
     assert.deepEqual(maps.duplicates().map((d) => d.key), ['dup', 'v', 'z.md']);
   });
 
-  test('with the graph filter the first holder in that graph is the answer', () => {
+  test('with the graph filter the first holder in that graph is the answer; a path held in two graphs is held by one node in each namespace', () => {
     const { engine, maps } = fresh();
     engine.build(TREE, artifact(2, 'both.md'));
     engine.build(THREADS, artifact(1, 'both.md'));
+    engine.build(TREE, artifact(3, 'both.md'));
     maps.rebuild();
-    assert.equal(maps.liveAtPath('both.md'), idOf('ArtifactNode', 1));
+    assert.equal(maps.liveAtPath('both.md'), idOf('ArtifactNode', 2), 'the shared namespace is the default graph\'s, and its first holder by id');
     assert.equal(maps.liveAtPath('both.md', { graph: TREE }), idOf('ArtifactNode', 2));
     assert.equal(maps.liveAtPath('both.md', { graph: THREADS }), idOf('ArtifactNode', 1));
+    assert.deepEqual(maps.duplicates(), [{ map: 'path', key: 'both.md', ids: [idOf('ArtifactNode', 2), idOf('ArtifactNode', 3)] }], 'the two nodes of the default graph are a duplicate, the node of the threads graph is not one with them');
   });
 });
 

@@ -1,5 +1,5 @@
 // A response that arrives in more than one chunk is decoded whole: a character of 2, 3 or 4 bytes that falls on the boundary between two chunks is printed as itself, not as U+FFFD for each half
-// (`serviceClient.ts#sendRaw`). The service is a scratch server on a socket of its own under a scratch run directory (`XDG_RUNTIME_DIR`), which writes the response in pieces cut inside a character;
+// (`serviceClient.ts#sendRaw`). The service is a scratch server on a socket of its own under a scratch run directory (`APERAS_RUNTIME_DIR`) of a scratch project (its config, `APERAS_CWD`), which writes the response in pieces cut inside a character;
 // the working service is never named.
 import { describe, test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
@@ -7,6 +7,7 @@ import { createServer, type Server, type Socket } from 'node:net';
 import { mkdtempSync, mkdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { writeScratchConfig } from '../support/fixture.ts';
 import { request } from '../../service/serviceClient';
 import { getSocketPath } from '../../service/serviceLock';
 import type { ServiceRequest } from '../../service/serviceProtocol';
@@ -16,7 +17,7 @@ const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms
 describe('a character split between two chunks of a response is decoded whole', () => {
   let dir: string;
   let server: Server;
-  const saved = process.env.XDG_RUNTIME_DIR;
+  const saved = { xdg: process.env.XDG_RUNTIME_DIR, run: process.env.APERAS_RUNTIME_DIR, cwd: process.env.APERAS_CWD };
   /** The cut points the scratch server uses for the next response, as offsets in the bytes of the line. */
   let cuts: (line: Buffer) => number[] = () => [];
   const sockets = new Set<Socket>();
@@ -24,6 +25,9 @@ describe('a character split between two chunks of a response is decoded whole', 
   before(async () => {
     dir = mkdtempSync(join(tmpdir(), 'ap-split-'));
     process.env.XDG_RUNTIME_DIR = dir;
+    writeScratchConfig(dir);
+    process.env.APERAS_CWD = dir;
+    process.env.APERAS_RUNTIME_DIR = join(dir, 'aperas');
     mkdirSync(join(dir, 'aperas'), { recursive: true });
     server = createServer((socket) => {
       sockets.add(socket);
@@ -49,7 +53,9 @@ describe('a character split between two chunks of a response is decoded whole', 
   after(async () => {
     for (const s of sockets) s.destroy();
     await new Promise<void>((res) => server.close(() => res()));
-    if (saved === undefined) delete process.env.XDG_RUNTIME_DIR; else process.env.XDG_RUNTIME_DIR = saved;
+    if (saved.xdg === undefined) delete process.env.XDG_RUNTIME_DIR; else process.env.XDG_RUNTIME_DIR = saved.xdg;
+    if (saved.run === undefined) delete process.env.APERAS_RUNTIME_DIR; else process.env.APERAS_RUNTIME_DIR = saved.run;
+    if (saved.cwd === undefined) delete process.env.APERAS_CWD; else process.env.APERAS_CWD = saved.cwd;
     rmSync(dir, { recursive: true, force: true });
   });
 

@@ -20,6 +20,91 @@ export const CONFLICT_RESOLUTION_HINT =
 /** The environment variable that tells a service being started to accept a load that did not read the mirror in full (`aperas service start --start-anyway`). */
 export const START_ANYWAY_ENV = 'APERAS_START_ANYWAY';
 
+/** The number of this wire protocol (design/packaging.md, "The identity of the service"): raised by hand when the shape of a request or a response changes so that an older
+ *  client and a newer service, or the reverse, refuse each other instead of misreading one another. Protocol 1 identified a service by its two roots; protocol 2 by its project id and the list of its (apeiron, artifacts) pairs. */
+export const PROTOCOL = 2;
+
+/** One mirror of a project as the handshake compares it: the real paths (`realpath`) of its `apeiron` and `artifacts` directories; `artifacts` is "" for a mirror with no projection. */
+export interface GraphPair {
+  apeiron: string;
+  artifacts: string;
+}
+
+/** The identity of a project as the handshake compares it: its `projectId` and the list of its real pairs (compared as a set, whatever the order). */
+export interface ProjectIdentity {
+  projectId: string;
+  pairs: GraphPair[];
+}
+
+/** What a client says of itself on every request: the identity of the project it resolved, and the protocol it speaks. The service refuses a request without
+ *  it, with another protocol, or whose project is not the one it serves. */
+export interface ClientIdentity extends ProjectIdentity {
+  protocol: number;
+}
+
+/** What a service says of itself in its lock and in its answer to `ping`: the identity of the project it serves, its version, its protocol and the fingerprint of the code it
+ *  runs. A client refuses, before any command, a service whose answer lacks these (older code) or whose project is not the one it resolved. */
+export interface ServiceIdentity extends ProjectIdentity {
+  version: string;
+  protocol: number;
+  codeFingerprint: string;
+}
+
+/** The answer to `ping`: the service's identity, with `pong`. */
+export type PingResult = ServiceIdentity & { pong: true };
+
+/** A request as it travels: the op with the client's identity beside it. Only the socket needs the envelope; the in-service HTTP listener calls the ops directly. */
+export type ServiceEnvelope = ServiceRequest & { client: ClientIdentity };
+
+const pairKey = (pair: GraphPair): string => `${pair.apeiron}\u0000${pair.artifacts}`;
+const showPair = (pair: GraphPair): string => `${pair.apeiron} (artifacts ${pair.artifacts === '' ? 'none' : pair.artifacts})`;
+
+/** Whether `value` carries the fields of an identity: a string `projectId` and a list of pairs of strings. */
+export function hasProjectIdentity(value: unknown): value is ProjectIdentity {
+  if (typeof value !== 'object' || value === null) return false;
+  const v = value as Partial<ProjectIdentity>;
+  return typeof v.projectId === 'string' && Array.isArray(v.pairs) && v.pairs.every((p) => typeof p === 'object' && p !== null && typeof p.apeiron === 'string' && typeof p.artifacts === 'string');
+}
+
+/** The pairs of an identity, sorted, for a stable text. */
+export function sortedPairs(pairs: readonly GraphPair[]): GraphPair[] {
+  return [...pairs].sort((a, b) => (pairKey(a) < pairKey(b) ? -1 : pairKey(a) > pairKey(b) ? 1 : 0));
+}
+
+/** How two identities differ, or null when they name one project: the project ids when they differ, else the pairs that one side has and the other has not. The pairs are compared as a set, so the order of the list does not matter. */
+export function identityDifference(served: ProjectIdentity, other: ProjectIdentity, labels: { served: string; other: string } = { served: 'the service', other: 'the caller' }): string | null {
+  if (served.projectId !== other.projectId) return `the project ids differ: ${labels.served} is project ${served.projectId}, ${labels.other} is project ${other.projectId}`;
+  const servedKeys = new Set(served.pairs.map(pairKey));
+  const otherKeys = new Set(other.pairs.map(pairKey));
+  const onlyServed = sortedPairs(served.pairs).filter((p) => !otherKeys.has(pairKey(p)));
+  const onlyOther = sortedPairs(other.pairs).filter((p) => !servedKeys.has(pairKey(p)));
+  if (onlyServed.length === 0 && onlyOther.length === 0) return null;
+  const parts: string[] = [];
+  if (onlyServed.length > 0) parts.push(`only ${labels.served} has ${onlyServed.map(showPair).join('; ')}`);
+  if (onlyOther.length > 0) parts.push(`only ${labels.other} has ${onlyOther.map(showPair).join('; ')}`);
+  return `project ${served.projectId} has other graphs: ${parts.join(', and ')}`;
+}
+
+/** Whether two identities name one project: the same project id and the same set of pairs. */
+export function sameProject(a: ProjectIdentity, b: ProjectIdentity): boolean {
+  return identityDifference(a, b) === null;
+}
+
+/** Whether an envelope's `client` is one this service can serve: null, or the reason it is refused, which the service puts in the response. `served` is the service's own identity. */
+export function clientRefusal(client: unknown, served: ProjectIdentity): string | null {
+  if (typeof client !== 'object' || client === null) {
+    return `the request carries no client identity: the caller runs code older than this service (protocol ${PROTOCOL}); run the command from the code that started the service, or restart the service from the caller's code: aperas service restart`;
+  }
+  const c = client as Partial<ClientIdentity>;
+  if (c.protocol !== PROTOCOL) return `the caller speaks protocol ${String(c.protocol)} and this service protocol ${PROTOCOL}; restart the service from the caller's code: aperas service restart`;
+  if (!hasProjectIdentity(client)) return 'the request names no project id and no list of graph pairs';
+  const difference = identityDifference(served, client);
+  if (difference !== null) {
+    return `this service serves project ${served.projectId} (${sortedPairs(served.pairs).map(showPair).join('; ')}); the caller resolved project ${client.projectId} (${sortedPairs(client.pairs).map(showPair).join('; ')}): ${difference}`;
+  }
+  return null;
+}
+
 export type ServiceRequest =
   | { op: 'ping' }
   // The revived TDB-era `kg:import`'s equivalent: discards the in-memory `Store` and rehydrates a
@@ -144,9 +229,11 @@ export type ServiceRequest =
 // hand-edit, a `git restore`) would otherwise sit unreported until somebody thought to run
 // `aperas check-links`, which is precisely the "being asked is the part that fails" mode this
 // concern keeps hitting (`issues/linking.md`). Cleared the moment a later sweep comes back clean.
+// `refused` marks a protocol error (`clientRefusal`): the request was not run, and `service` is the identity of the service that refused it, so that the client can say which
+// project that run directory serves and which it resolved itself.
 export type ServiceResponse =
   | { ok: true; result: unknown; conflict?: { content?: string; state?: string }; linkWarning?: string }
-  | { ok: false; error: string };
+  | { ok: false; error: string; refused?: 'protocol'; service?: ServiceIdentity };
 
 export function encodeMessage(msg: unknown): string {
   return JSON.stringify(msg) + '\n';

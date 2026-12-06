@@ -13,7 +13,6 @@
 import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { Engine, Id } from '@aperas/core/apeironNgn/interface';
-import { MIRROR_GRAPHS } from '@aperas/core/graphConfig';
 import { createLookups, type Duplicate, type Lookups } from '@aperas/core/shell/lookups';
 import { dumpMirror } from '@aperas/core/shell/mirrorDump';
 import { loadMirror } from '@aperas/core/shell/mirrorLoad';
@@ -21,7 +20,7 @@ import { createMirrorGraphs } from '@aperas/core/shell/mirrorFiles';
 import { Oracle } from '../support/oracle.ts';
 import { noNode } from '../support/refusals.ts';
 import { rng } from '../support/prng.ts';
-import { THREADS, TREE, VIEWS, idOf, newEngine, scratchRoot, testMapping } from '../support/mirrorFixture.ts';
+import { ALL_GRAPHS, THREADS, TREE, VIEWS, idOf, newEngine, scratchRoot, testMapping } from '../support/mirrorFixture.ts';
 
 const SEEDS = Array.from({ length: 20 }, (_, i) => 1001 + i);
 const LENGTH = 200;
@@ -109,6 +108,9 @@ function tell(maps: Lookups, o: Op, outcome: Outcome, members: readonly Id[]): v
 
 /** What a linear scan of a store gives: for each of the three maps, the live holders of each key, by code point, with the graph and kind of each. */
 interface Held { readonly id: Id; readonly graph: string; readonly kind: string }
+const NS = '\u0001';
+/** The key of a path in the scan: a path is a key of the namespace of its graph, the default graph's being the shared one and every other graph's its own. */
+const pathKey = (graph: string, key: string): string => (graph === TREE ? key : `${graph}${NS}${key}`);
 interface Scan { readonly handle: Map<string, Held[]>; readonly name: Map<string, Held[]>; readonly path: Map<string, Held[]> }
 
 function scan(x: Engine): Scan {
@@ -121,14 +123,18 @@ function scan(x: Engine): Scan {
         if (record === undefined || record.fields.some((f) => f.name === MARKER && f.values.length > 0)) continue;
         const key = record.fields.find((f) => f.name === KEY_FIELD[kind])?.values[0];
         if (typeof key !== 'string') continue;
-        put(kind === 'Profile' ? out.handle : kind === 'TreeView' ? out.name : out.path, key, { id, graph, kind });
+        put(kind === 'Profile' ? out.handle : kind === 'TreeView' ? out.name : out.path, kind === 'Profile' || kind === 'TreeView' ? key : pathKey(graph, key), { id, graph, kind });
       }
     }
   }
   return out;
 }
 
-const dupsOf = (s: Scan): Duplicate[] => (['handle', 'name', 'path'] as const).flatMap((map) => [...s[map].entries()].filter(([, h]) => h.length > 1).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([key, h]) => ({ map, key, ids: h.map((x) => x.id) })));
+const dupsOf = (s: Scan): Duplicate[] => (['handle', 'name', 'path'] as const).flatMap((map) => [...s[map].entries()].filter(([, h]) => h.length > 1).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([key, h]) => {
+  const at = map === 'path' ? key.indexOf(NS) : -1;
+  return at < 0 ? { map, key, ids: h.map((x) => x.id) } : { map, key: key.slice(at + 1), ids: h.map((x) => x.id), graph: key.slice(0, at) };
+}));
+const normalized = (ds: readonly Duplicate[]): string[] => ds.map((d) => JSON.stringify(d)).sort();
 const count = (m: Map<string, Held[]>): number => [...m.values()].reduce((n, h) => n + h.length, 0);
 
 /** Fails when the maps differ from the scan. */
@@ -136,15 +142,16 @@ function agree(maps: Lookups, s: Scan, where: string): void {
   for (const key of [...HANDLES, ...NAMES, ...PATHS, 'absent', '']) {
     assert.equal(maps.profileByHandle(key), s.handle.get(key)?.[0]?.id, `${where}: profile ${JSON.stringify(key)}`);
     assert.equal(maps.viewByName(key), s.name.get(key)?.[0]?.id, `${where}: view ${JSON.stringify(key)}`);
-    const held = s.path.get(key) ?? [];
-    assert.equal(maps.liveAtPath(key), held[0]?.id, `${where}: path ${JSON.stringify(key)}`);
+    const shared = s.path.get(pathKey(TREE, key)) ?? [];
+    assert.equal(maps.liveAtPath(key), shared[0]?.id, `${where}: path ${JSON.stringify(key)} (the namespace of the default graph)`);
     for (const graph of GRAPHS) {
-      assert.equal(maps.liveAtPath(key, { graph }), held.find((h) => h.graph === graph)?.id, `${where}: path ${JSON.stringify(key)} in ${graph}`);
-      for (const kind of PATH_KINDS) assert.equal(maps.liveAtPath(key, { graph, kind }), held.find((h) => h.graph === graph && h.kind === kind)?.id, `${where}: path ${JSON.stringify(key)} in ${graph} of ${kind}`);
+      const held = s.path.get(pathKey(graph, key)) ?? [];
+      assert.equal(maps.liveAtPath(key, { graph }), held[0]?.id, `${where}: path ${JSON.stringify(key)} in ${graph}`);
+      for (const kind of PATH_KINDS) assert.equal(maps.liveAtPath(key, { graph, kind }), held.find((h) => h.kind === kind)?.id, `${where}: path ${JSON.stringify(key)} in ${graph} of ${kind}`);
     }
-    for (const kind of PATH_KINDS) assert.equal(maps.liveAtPath(key, { kind }), held.find((h) => h.kind === kind)?.id, `${where}: path ${JSON.stringify(key)} of ${kind}`);
+    for (const kind of PATH_KINDS) assert.equal(maps.liveAtPath(key, { kind }), shared.find((h) => h.kind === kind)?.id, `${where}: path ${JSON.stringify(key)} of ${kind}`);
   }
-  assert.deepEqual(maps.duplicates(), dupsOf(s), `${where}: duplicates`);
+  assert.deepEqual(normalized(maps.duplicates()), normalized(dupsOf(s)), `${where}: duplicates`);
   assert.deepEqual(maps.size(), { profiles: count(s.handle), views: count(s.name), paths: count(s.path) }, `${where}: size`);
 }
 
@@ -157,7 +164,7 @@ function reloaded(x: Engine): { engine: Engine; maps: Lookups } {
     const engine = newEngine();
     const result = loadMirror(engine, root, mapping);
     assert.deepEqual({ errors: result.errors, rejected: result.rejected }, { errors: [], rejected: [] }, 'the dump loads');
-    const maps = createLookups(engine, MIRROR_GRAPHS);
+    const maps = createLookups(engine, ALL_GRAPHS);
     maps.rebuild();
     return { engine, maps };
   } finally {
@@ -231,11 +238,11 @@ describe('the maps against a linear scan of the oracle (20 seeds)', () => {
   for (const seed of SEEDS) {
     test(`seed ${seed}`, () => {
       const engine = newEngine();
-      createMirrorGraphs(engine);
+      createMirrorGraphs(engine, ALL_GRAPHS);
       const oracle = new Oracle(newEngine().schema);
       for (const graph of GRAPHS) oracle.createGraph(graph);
       oracle.dropGraph('default');
-      const maps = createLookups(engine, MIRROR_GRAPHS);
+      const maps = createLookups(engine, ALL_GRAPHS);
       maps.rebuild();
       const made = new Set<string>(GRAPHS);
       const { next } = plan(seed);

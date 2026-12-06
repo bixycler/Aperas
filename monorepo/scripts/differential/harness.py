@@ -6,18 +6,20 @@
          [--command-timeout S] [--start-timeout S] [--stop-timeout S] [--tools <dir>] [--allow-real-root]
   python3 monorepo/scripts/differential/harness.py --demo-snapshot <dir>      # writes a small old-form snapshot and exits
 
-From one snapshot of a graph root (`<graph-root>/Apeiron/` with its `.state/`, `<graph-root>/artifacts/`, and `aperas.config.json` when
-there is one) the harness makes two copies under `<dir>`: `ref/`, the reference, unmigrated, and `new/`, migrated by `migrate-mirror.py`
-(`--tools` names the directory that holds it; default: the directory above this one). It starts two services apart, `ref` from the
+From one snapshot of a graph root (`<graph-root>/Apeiron/` with its `.state/`, which holds the files of the threads graph and of the views graph in every snapshot, whatever the code that made it keeps them in,
+`<graph-root>/artifacts/`, and `aperas.config.json` when there is one) the harness makes two copies under `<dir>`: `ref/`, the reference, unmigrated, and `new/`, migrated by `migrate-mirror.py` and then by `migrate-project-graphs.py`
+(dry run, apply, and a second run that must say `nothing to do`; `--tools` names the directory that holds both; default: the directory above this one). It starts two services apart, `ref` from the
 reference code (`--reference-code`, default: the `Aperas/` checkout beside this one, run without writing in it) and `new` from this
-checkout (`--new-code`), each with its own `XDG_RUNTIME_DIR` (`<dir>/<side>/run`), `XDG_CONFIG_HOME`, port (`--ports`, two ports of the
-range 2800 to 2899, the reference's first), both roots, graph name and the one `APERAS_MACHINE_NUMBER`. Before each start it asserts
+checkout (`--new-code`), each with its own run directory (`APERAS_RUNTIME_DIR`, `<dir>/<side>/run/aperas`, with `XDG_RUNTIME_DIR` at `<dir>/<side>/run` for code that
+reads that one), `XDG_CONFIG_HOME`, port (`--ports`, two ports of the
+range 2800 to 2899, the reference's first), its graph (the reference: its two roots and its graph name, in environment variables of the reference code; the new side: a scratch project, the
+`aperas.config.json` in its root, which `APERAS_CWD` names) and the one `APERAS_MACHINE_NUMBER`. Before each start it asserts
 all of it again (`assert_isolated`) and refuses to start if anything points at the working service's runtime directory, port or roots,
 at the real graph, or outside `<dir>`. It then runs the list of commands on each side in turn (every command with the side's
 environment, in the side's graph root, with stdin closed unless the command gives a `stdin` text, under a timeout, with `--flush`
 and `--no-prompt` added where the verb has them), records for each the exit status, stdout and stderr, ends with `flush` on each,
-copies both dumps (`<dir>/dumps/<side>/Apeiron`), and stops its own services by the pid of each one's own lock, after checking
-that the pid is that service (its command line holds the side's code root, its environment the side's roots and run directory, and
+copies both dumps (`<dir>/dumps/<side>/Apeiron`, the files of the threads graph and of the views graph of a side whose code has the project graphs, kept in `.threads/Apeiron` and `.views`, put in its `.state/`), and stops its own services by the pid of each one's own lock, after checking
+that the pid is that service (its command line holds the side's code root, its environment the side's graph and run directory, and
 it is not a pid a working service's lock names). It never signals any other process. The `untouched` of `results["working"]` means that no pid a working service's lock named was
 signalled by the harness (`World.signal` records every signal sent by pid); it does not say the working service is still alive, which an idle stop of its own can end during a run. Nothing is compared: the normaliser and the comparer are piece 3.
 
@@ -41,12 +43,14 @@ its own subtree; such a side is not given another command, and its service, whic
 `"comment"`. The services' `service.log` files are copied to `<dir>/logs/<side>.service.log` after the stops.
 A command may also carry `"then_fs": [...]` (the same edits as `fs`, applied to a side right after that side's command, before the next side's command starts: a command and the edit that
 must follow it by milliseconds, as a case that edits a file under a pending write needs; the service's timer has no time to flush in between).
-`--content-flush-ms N` writes a flush interval of N ms for the content graph (`graphs.tree.flushIntervalMs`) into the new side's scratch `aperas.config.json` (made from the snapshot's, or
-a minimal one beside the roots), so that no timer of the new service flushes the content during a case; the reference has no such setting and keeps its 10 s timer.
+The scratch `aperas.config.json` of a side whose code reads its project (the new side) is always written (that code requires one): `projectId` `differential.test`, the graph name as `name`, its one mirror, and the `threadSizeCap` of the
+snapshot's config when it sets one. `--content-flush-ms N` adds a flush interval of N ms (`flushIntervalMs` of the mirror's record) to it, so that no timer of the new service flushes the content
+during a case; the reference has no such setting and keeps its 10 s timer.
 A command whose answer on a side is exactly `No ApeironNgn service running` while that side's service process is alive is run again (the client throws before it sends anything, so the
 command did not run), up to 3 times after a wait for the service to answer a ping; every retry is recorded in `results.json` (`retries`) and printed, never hidden.
 """
 import argparse
+import glob
 import hashlib
 import json
 import os
@@ -66,6 +70,15 @@ REAL_GRAPH = os.path.realpath(os.path.join(MONOREPO, "..", "AperasKG"))
 DEFAULT_REFERENCE = os.path.join(MONOREPO, "..", "..", "Aperas", "monorepo")
 ENTRY = os.path.join("packages", "cli", "src", "aperas.ts")
 WORKING_PORT = 2736
+# The reference engine (the `oxigraph` branch) finds its graph through these two environment variables and names it with the third. The code of this branch retired all three: it finds its
+# project through `APERAS_CWD` and the `aperas.config.json` it holds. They are named here, and in no other line of the scripts, for the reference side alone.
+REFERENCE_ROOT_VARS = ("APERAS_APEIRON_ROOT", "APERAS_ARTIFACTS_ROOT")
+REFERENCE_NAME_VAR = "APERAS_GRAPH_NAME"
+# The scratch project of the new side: the id of its config, the variable that names its directory, and the protocols of the two engines' wire (a request names the client's identity and this number).
+PROJECT_ID = "differential.test"
+NEW_CWD_VAR = "APERAS_CWD"
+REFERENCE_PROTOCOL = 1
+PROTOCOL = 2   # the wire protocol of this checkout's service (`serviceProtocol.ts#PROTOCOL`)
 PORT_RANGE = (2800, 2899)
 SOCKET_PATH_LIMIT = 100
 # The verbs that take `--flush` and `--no-prompt` (read from the sources of both code bases; the reference also has `unlink` and `migrate-frontmatter`).
@@ -107,12 +120,20 @@ def overlaps(a, b):
 
 
 def default_working_run_dirs():
-    """The run directories a working service of this user can have: the one this environment names, the user's session directory and the fallback."""
+    """The run directories a working service of this user can have: the one `APERAS_RUNTIME_DIR` names, every `<project>-aperas-<uid>` under the session directory this environment
+    names, under `/run/user/<uid>` and under the temporary directory (the default of `serviceLock.ts#getRunDir`, whatever the project), and the two places of older code
+    (`$XDG_RUNTIME_DIR/aperas`, `<tmpdir>/aperas-<uid>`)."""
     uid = os.getuid()
     found = []
+    if os.environ.get("APERAS_RUNTIME_DIR"):
+        found.append(os.environ["APERAS_RUNTIME_DIR"])
+    bases = []
     if os.environ.get("XDG_RUNTIME_DIR"):
-        found.append(os.path.join(os.environ["XDG_RUNTIME_DIR"], "aperas"))
-    found.append(os.path.join("/run/user", str(uid), "aperas"))
+        bases.append(os.environ["XDG_RUNTIME_DIR"])
+    bases += [os.path.join("/run/user", str(uid)), tempfile.gettempdir()]
+    for base in bases:
+        found += sorted(glob.glob(os.path.join(glob.escape(base), "*-aperas-%d" % uid)))
+        found.append(os.path.join(base, "aperas"))
     found.append(os.path.join(tempfile.gettempdir(), "aperas-%d" % uid))
     out = []
     for d in found:
@@ -167,7 +188,9 @@ class World:
     def live_roots(self):
         roots = [self.real_graph]
         for lk in self.locks():
-            roots += [lk[k] for k in ("apeironRoot", "artifactsRoot") if isinstance(lk.get(k), str)]
+            roots += [lk[k] for k in ("apeironRoot", "artifactsRoot") if isinstance(lk.get(k), str)]   # the lock of the reference's service
+            for pair in lk.get("pairs") if isinstance(lk.get("pairs"), list) else []:                   # the lock of this checkout's: the pairs of a project
+                roots += [pair[k] for k in ("apeiron", "artifacts") if isinstance(pair, dict) and isinstance(pair.get(k), str) and pair[k]]
         return roots
 
 
@@ -210,45 +233,78 @@ def processes_with_env(needles):
 
 # ---------------------------------------------------------------------------------------------------------------- a side
 
+def code_reads_project(code):
+    """True when the code root is one that finds its project through `APERAS_CWD` and an `aperas.config.json` (this branch since the retirement of the root variables), False for the
+    reference (the `oxigraph` branch), which finds its graph through the variables of `REFERENCE_ROOT_VARS`."""
+    try:
+        with open(os.path.join(code, "packages", "core", "src", "graphConfig.ts"), encoding="utf-8") as h:
+            return NEW_CWD_VAR in h.read()
+    except OSError:
+        return False
+
+
 class Side:
-    def __init__(self, name, code, base, port, machine, graph_name, thread_cap=None):
+    def __init__(self, name, code, base, port, machine, graph_name, thread_cap=None, project=None):
         self.name = name
         self.code = os.path.abspath(code)
+        # Whether the side's code finds its project through `APERAS_CWD` and the config in the side's root (the new code, on either side) or names its roots by variables (the reference).
+        self.project = code_reads_project(self.code) if project is None else project
         self.root = os.path.join(base, name)
         self.apeiron = os.path.join(self.root, "Apeiron")
         self.artifacts = os.path.join(self.root, "artifacts")
+        # The two project graphs of a side whose code has them (the threads graph and the views graph, implicit: the folders `.threads` and `.views` beside the config).
+        self.threads_apeiron = os.path.join(self.root, ".threads", "Apeiron")
+        self.threads_artifacts = os.path.join(self.root, ".threads", "artifacts")
+        self.views = os.path.join(self.root, ".views")
         self.xdg_run = os.path.join(self.root, "run")
-        self.run_dir = os.path.join(self.xdg_run, "aperas")
+        self.run_dir = os.path.join(self.xdg_run, "aperas")   # named outright by APERAS_RUNTIME_DIR: the default would be `<xdg_run>/<projectId>-aperas-<uid>`, and the reference code's `<xdg_run>/aperas`
         self.xdg_config = os.path.join(self.root, "config")
         self.port = port
+        self.graph_name = graph_name
         self.tsx = os.path.join(self.code, "node_modules", ".bin", "tsx")
         self.entry = os.path.join(self.code, ENTRY)
         self.env = self._env(machine, graph_name, thread_cap)
 
+    def pairs(self):
+        """The pairs a side's service reports in its lock and a client sends on every request, in the order of the shell: the content mirror, the threads graph, the views graph. -> a list of
+        {"apeiron", "artifacts"} with real paths, `artifacts` being "" for the views graph."""
+        return [{"apeiron": real(self.apeiron), "artifacts": real(self.artifacts)},
+                {"apeiron": real(self.threads_apeiron), "artifacts": real(self.threads_artifacts)},
+                {"apeiron": real(self.views), "artifacts": ""}]
+
+    def graph_env(self):
+        """The variables that name the side's graph: the directory of its project for the new side, the two roots and the name for the reference."""
+        if self.project:
+            return {NEW_CWD_VAR: self.root}
+        return {REFERENCE_ROOT_VARS[0]: self.apeiron, REFERENCE_ROOT_VARS[1]: self.artifacts, REFERENCE_NAME_VAR: self.graph_name}
+
     def _env(self, machine, graph_name, thread_cap):
         env = {k: v for k, v in os.environ.items() if k != "LD_LIBRARY_PATH" and not k.startswith("APERAS_") and k not in ("XDG_RUNTIME_DIR", "XDG_CONFIG_HOME")}
         env.update({
+            "APERAS_RUNTIME_DIR": self.run_dir,
             "XDG_RUNTIME_DIR": self.xdg_run,
             "XDG_CONFIG_HOME": self.xdg_config,
             "APERAS_HTTP_PORT": str(self.port),
-            "APERAS_APEIRON_ROOT": self.apeiron,
-            "APERAS_ARTIFACTS_ROOT": self.artifacts,
-            "APERAS_GRAPH_NAME": graph_name,
             "APERAS_MACHINE_NUMBER": str(machine),
         })
+        env.update(self.graph_env())
         if thread_cap is not None:
             env["APERAS_THREAD_SIZE_CAP"] = str(thread_cap)
         return env
 
     def needles(self):
         """The `NAME=value` pairs that, in a process's environment, make it a process of this side."""
-        return ["APERAS_APEIRON_ROOT=" + self.apeiron, "XDG_RUNTIME_DIR=" + self.xdg_run]
+        first = NEW_CWD_VAR + "=" + self.root if self.project else REFERENCE_ROOT_VARS[0] + "=" + self.apeiron
+        return [first, "APERAS_RUNTIME_DIR=" + self.run_dir, "XDG_RUNTIME_DIR=" + self.xdg_run]
 
     def lock(self):
         return lock_of(self.run_dir)
 
     def socket_path(self):
         return os.path.join(self.run_dir, "apeironngn.sock")
+
+    def config_path(self):
+        return os.path.join(self.root, "aperas.config.json")
 
 
 def port_is_free(port):
@@ -268,16 +324,18 @@ def assert_isolated(side, world, others=()):
         raise Refusal("refusing to touch the service of the side %s: %s" % (side.name, what))
 
     env = side.env
-    expected = {
-        "XDG_RUNTIME_DIR": side.xdg_run, "XDG_CONFIG_HOME": side.xdg_config, "APERAS_HTTP_PORT": str(side.port),
-        "APERAS_APEIRON_ROOT": side.apeiron, "APERAS_ARTIFACTS_ROOT": side.artifacts,
-    }
+    expected = {"APERAS_RUNTIME_DIR": side.run_dir, "XDG_RUNTIME_DIR": side.xdg_run, "XDG_CONFIG_HOME": side.xdg_config, "APERAS_HTTP_PORT": str(side.port)}
+    expected.update({k: v for k, v in side.graph_env().items() if k != REFERENCE_NAME_VAR})
     for key, value in expected.items():
         if env.get(key) != value:
             fail("%s is %r in the environment it would start with, not %r" % (key, env.get(key), value))
-    for key in ("APERAS_GRAPH_NAME", "APERAS_MACHINE_NUMBER"):
+    for key in ("APERAS_MACHINE_NUMBER",) if side.project else (REFERENCE_NAME_VAR, "APERAS_MACHINE_NUMBER"):
         if not env.get(key):
             fail("%s is not set" % key)
+    if side.project:
+        for key in REFERENCE_ROOT_VARS + (REFERENCE_NAME_VAR,):
+            if key in env:
+                fail("%s is set in the environment of code that has retired it" % key)
     if "LD_LIBRARY_PATH" in env:
         fail("LD_LIBRARY_PATH is set in the environment it would start with")
     if not os.path.isabs(side.xdg_run) or not os.path.isabs(side.apeiron) or not os.path.isabs(side.artifacts):
@@ -422,21 +480,26 @@ def run_command(side, argv, timeout, stdin_text, wait_cap, then_fs=None):
 
 
 def place_config(side, snapshot, content_flush_ms=None):
-    """Puts the side's scratch `aperas.config.json` beside its roots: the snapshot's own when it has one (the reference's always is a plain copy). With `content_flush_ms` the file of the new
-    side also holds `graphs.tree.flushIntervalMs`; with no config in the snapshot it is a minimal one that names the side's two roots. -> the config written, or None when there is none."""
+    """Puts the side's scratch `aperas.config.json` beside its roots. The reference's is a plain copy of the snapshot's (the file the reference code reads), or none when the snapshot has none.
+    The config of a side whose code reads its project is always written, because that code requires one: the config of a scratch project, with the id `PROJECT_ID`, the side's graph name as its
+    name, its one mirror (`./Apeiron`, `./artifacts`, with `flushIntervalMs` when `content_flush_ms` is given, for the side `new` only) and the `threadSizeCap` the snapshot's config sets, if it
+    sets one. -> the config written, or None when there is none."""
     src = os.path.join(snapshot, "aperas.config.json")
-    dst = os.path.join(side.root, "aperas.config.json")
-    if content_flush_ms is None or side.name != "new":
+    dst = side.config_path()
+    if not side.project:
         if os.path.isfile(src):
             shutil.copy2(src, dst)
             return read_json(src)
         return None
-    cfg = read_json(src) if os.path.isfile(src) else {"graph": {"apeiron": "./Apeiron", "artifacts": "./artifacts"}}
-    if not isinstance(cfg, dict):
+    old = read_json(src) if os.path.isfile(src) else {}
+    if not isinstance(old, dict):
         raise Refusal("the snapshot's aperas.config.json is not a JSON object")
-    graphs = dict(cfg.get("graphs") or {})
-    graphs["tree"] = dict(graphs.get("tree") or {}, flushIntervalMs=content_flush_ms)
-    cfg["graphs"] = graphs
+    mirror = {"apeiron": "./Apeiron", "artifacts": "./artifacts"}
+    if content_flush_ms is not None and side.name == "new":
+        mirror["flushIntervalMs"] = content_flush_ms
+    cfg = {"projectId": PROJECT_ID, "name": side.graph_name, "graphs": [mirror]}
+    if isinstance(old.get("threadSizeCap"), (int, float)) and not isinstance(old.get("threadSizeCap"), bool):
+        cfg["threadSizeCap"] = old["threadSizeCap"]
     with open(dst, "w", encoding="utf-8") as h:
         json.dump(cfg, h, indent=2)
         h.write("\n")
@@ -457,13 +520,26 @@ def wait_ready(side, timeout):
         time.sleep(0.5)
 
 
+def client_identity(side):
+    """What a client of the side says of itself on every request: for the new side its project id, the list of its real pairs and the protocol, as `serviceClient.ts#clientIdentity` does; the
+    reference code ignores the field, and gets the real paths of its two roots and its own protocol number."""
+    if side.project:
+        return {"projectId": PROJECT_ID, "pairs": side.pairs(), "protocol": PROTOCOL}
+    return {"apeironRoot": real(side.apeiron), "artifactsRoot": real(side.artifacts), "protocol": REFERENCE_PROTOCOL}
+
+
+def ping_request(side):
+    """The `ping` of a client of the side: its op with the client's identity, as `serviceClient.ts#sendRaw` sends it."""
+    return (json.dumps({"op": "ping", "client": client_identity(side)}) + "\n").encode("utf-8")
+
+
 def answers_ping(side, timeout=2.0):
     """True when the side's service answers a `ping` on its socket within `timeout` seconds (a lock that says `ready` names a service that may still be busy with its start)."""
     c = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     c.settimeout(timeout)
     try:
         c.connect(side.socket_path())
-        c.sendall(b'{"op":"ping"}\n')
+        c.sendall(ping_request(side))
         data = b""
         while b"\n" not in data:
             chunk = c.recv(4096)
@@ -517,8 +593,31 @@ def settle_after_service_command(side, argv, res, timeout):
     return round(time.time() - t, 3)
 
 
+def lock_names_side(lock, side):
+    """True when the lock names the side's own graph: the new side's by its project id and its real pair, the reference's by its two roots."""
+    if side.project:
+        return lock.get("projectId") == PROJECT_ID and lock.get("pairs") == side.pairs()
+    return lock.get("apeironRoot") == side.apeiron and lock.get("artifactsRoot") == side.artifacts
+
+
+def assert_config(side):
+    """Raises `Refusal` unless the new side's root holds the scratch config the harness wrote: the project `PROJECT_ID` with the one mirror of the side's own `Apeiron/` and `artifacts/` (its threads graph and
+    its views graph are the implicit ones, the folders `.threads` and `.views` beside the config)."""
+    if not side.project:
+        return
+    cfg = read_json(side.config_path())
+    mirrors = cfg.get("graphs") if isinstance(cfg, dict) else None
+    ok = isinstance(cfg, dict) and cfg.get("projectId") == PROJECT_ID and isinstance(mirrors, list) and len(mirrors) == 1 and isinstance(mirrors[0], dict)
+    if ok:
+        named = [real(os.path.join(side.root, mirrors[0].get(key) or "")) for key in ("apeiron", "artifacts")]
+        ok = named == [real(side.apeiron), real(side.artifacts)]
+    if not ok:
+        raise Refusal("refusing to touch the service of the side %s: %s is not the scratch config of this side" % (side.name, side.config_path()))
+
+
 def start_side(side, world, others, timeout):
     assert_isolated(side, world, others)
+    assert_config(side)
     t = time.time()
     r = run_aperas(side, ["service", "start"], timeout)
     late = False
@@ -532,7 +631,7 @@ def start_side(side, world, others, timeout):
     info = {"seconds": round(time.time() - t, 3), "status": r["status"], "stdout": r["stdout"].strip(), "stderr": r["stderr"].strip(), "lock": lock, "late": late}
     if (r["status"] != 0 and not late) or not isinstance(lock, dict) or lock.get("status") != "ready":
         raise Failure("the service of the side %s did not start (status %s): %s %s" % (side.name, r["status"], r["stdout"].strip(), r["stderr"].strip()))
-    if lock.get("socketPath") != side.socket_path() or lock.get("apeironRoot") != side.apeiron or lock.get("artifactsRoot") != side.artifacts or lock.get("httpPort") != side.port:
+    if lock.get("socketPath") != side.socket_path() or not lock_names_side(lock, side) or lock.get("httpPort") != side.port:
         raise Failure("the service of the side %s bound to something else than its own: %s" % (side.name, json.dumps(lock)))
     verify_ours(side, lock["pid"], world)
     info["pid"] = lock["pid"]
@@ -611,6 +710,97 @@ def git_state(code):
 
 def copy_tree(src, dst):
     shutil.copytree(src, dst, symlinks=True)
+
+
+# The files of the project graphs (the threads graph and the views graph) are named in one vocabulary throughout the tools, the one of the form a mirror had before the project graphs: `Apeiron/.state/<kind>.jsonld`. A snapshot
+# holds them there, the comparer reads them there, and a dump or a capture of a side puts them there. A side whose code has the project graphs keeps them in `.threads/Apeiron` and `.views` beside its config, and
+# the harness puts them in place with `migrate-project-graphs.py` after the copy and the migration of the mirror, and copies them back out into `.state/` in a dump, a capture and a comparison of the copies (the stored path of a thread
+# document, the root folder of the threads graph and the root of the main graph stay as the script wrote them: they are three deliberate differences of the comparer).
+THREAD_KINDS = ("ArtifactNode", "FolderNode", "BlockNode")
+STATE_FILES = tuple(k + ".jsonld" for k in THREAD_KINDS) + ("TreeView.jsonld",)
+
+
+def state_place(side, name):
+    """Where the file `.state/<name>` of the common vocabulary is on a side: in `Apeiron/.state` for the reference code, in the folder of the threads graph (the three kinds of a document tree) or of the views graph
+    (`TreeView.jsonld`) for code that has the project graphs."""
+    if not side.project:
+        return os.path.join(side.apeiron, ".state", name)
+    return os.path.join(side.views if name == "TreeView.jsonld" else side.threads_apeiron, name)
+
+
+MIGRATE_MIRROR = "migrate-mirror.py"
+MIGRATE_PROJECT = "migrate-project-graphs.py"
+
+
+def migrate_project_graphs(side, tools, timeout=300):
+    """Moves a copy of a snapshot to the layout of the project graphs with `migrate-project-graphs.py`, as the real migration will be done: a dry run (exit 0, nothing written), the apply (exit 0), and a second
+    apply that must say `nothing to do` and change no byte. Nothing for the reference code, which keeps the older layout. -> {"dry": ..., "apply": ..., "again": ...} (status and the last lines of the output of each)."""
+    if not side.project:
+        return None
+    script = os.path.join(tools, MIGRATE_PROJECT)
+    env = {k: v for k, v in os.environ.items() if k != "LD_LIBRARY_PATH"}
+    out = {}
+    before = manifest(side.root)
+    nothing = "MIGRATION: nothing to do"   # a snapshot with no file of the older layout (the small demo snapshot) has nothing to move, in the first run and in every other
+    for label, extra, want in (("dry", [], ("MIGRATION: dry run, nothing written", nothing)), ("apply", ["--apply"], ("MIGRATION: done", nothing)), ("again", ["--apply"], (nothing,))):
+        if label == "again":
+            before = manifest(side.root)
+        r = subprocess.run([sys.executable, script, side.root] + extra, capture_output=True, text=True, stdin=subprocess.DEVNULL, env=env, timeout=timeout)
+        out[label] = {"status": r.returncode, "stdout": r.stdout.strip()[-1500:], "stderr": r.stderr.strip()[-500:]}
+        if r.returncode != 0 or not any(w in r.stdout for w in want):
+            raise Failure("%s %s on the copy of the side %s ended with status %d and did not say %s: %s %s" % (MIGRATE_PROJECT, " ".join(extra), side.name, r.returncode, " or ".join(repr(w) for w in want), r.stdout.strip()[-400:], r.stderr.strip()[-400:]))
+        if label in ("dry", "again") and manifest(side.root) != before:
+            raise Failure("%s %s changed a byte of the copy of the side %s" % (MIGRATE_PROJECT, label, side.name))
+    return out
+
+
+def copy_side_apeiron(side, dst):
+    """Copies the side's `Apeiron/` to `dst`, with the files of its project graphs under `dst/.state/` as the common vocabulary has them."""
+    copy_tree(side.apeiron, dst)
+    if not side.project:
+        return
+    for name in STATE_FILES:
+        src = state_place(side, name)
+        if os.path.isfile(src):
+            os.makedirs(os.path.join(dst, ".state"), exist_ok=True)
+            shutil.copy2(src, os.path.join(dst, ".state", name))
+
+
+def copy_side_legacy(side, dst):
+    """Copies the side's `Apeiron/` to `dst` in the older layout, as a snapshot holds it and as the reference code leaves it: the files of the project graphs under `dst/.state/` (`copy_side_apeiron`), the stored path
+    of every thread document and folder with the prefix `.threads/`, the root folder of the threads graph as the `.threads` folder (holder, title `.threads`, path `.threads`, the root folder of the main graph as its
+    parent) and listed in the `children` of that root. The inverse of what `migrate-project-graphs.py` does to the files of a side whose code has the project graphs; a side whose code has not is copied as it is."""
+    copy_side_apeiron(side, dst)
+    if not side.project:
+        return
+    def load(path):
+        with open(path, encoding="utf-8") as h:
+            return json.load(h)
+
+    def save(path, docs):
+        with open(path, "w", encoding="utf-8") as h:
+            h.write(json.dumps(sorted(docs, key=lambda d: d["@id"]), indent=2, ensure_ascii=False) + "\n")
+    state = os.path.join(dst, ".state")
+    folders_file, artifacts_file, main_file = (os.path.join(state, "FolderNode.jsonld"), os.path.join(state, "ArtifactNode.jsonld"), os.path.join(dst, "FolderNode.jsonld"))
+    if not (os.path.isfile(folders_file) and os.path.isfile(main_file)):
+        return
+    folders, main = load(folders_file), load(main_file)
+    root = next((f for f in folders if f.get("path") == "."), None)
+    main_root = next((f for f in main if f.get("path") == "."), None)
+    if root is None or main_root is None:
+        return
+    out = []
+    for f in folders:
+        if f is root:
+            out.append({"@id": f["@id"], "@type": "FolderNode", "holder": True, "title": ".threads", "parent": main_root["@id"], "path": ".threads", "children": f.get("children", [])})
+        else:
+            out.append(dict(f, path=".threads/" + f["path"]) if isinstance(f.get("path"), str) else f)
+    save(folders_file, out)
+    if os.path.isfile(artifacts_file):
+        save(artifacts_file, [dict(a, path=".threads/" + a["path"]) if isinstance(a.get("path"), str) else a for a in load(artifacts_file)])
+    if root["@id"] not in main_root.get("children", []):
+        main_root["children"] = list(main_root.get("children", [])) + [root["@id"]]
+        save(main_file, main)
 
 
 # ---------------------------------------------------------------------------------------------------------------- the demo snapshot
@@ -697,6 +887,8 @@ def _file_of(side, op):
     path = os.path.normpath(os.path.join(base, op["path"]))
     if not same_or_inside(path, base):
         raise Refusal("an `fs` step names a path outside the root: %s" % op["path"])
+    if op.get("root", "apeiron") == "apeiron" and side.project and os.path.dirname(os.path.relpath(path, base)) == ".state" and os.path.basename(path) in STATE_FILES:
+        return state_place(side, os.path.basename(path))   # the common vocabulary's `.state/<kind>.jsonld`, where this side's code keeps it
     return path
 
 
@@ -811,7 +1003,7 @@ def validate(args):
         for rel in (os.path.join("node_modules", ".bin", "tsx"), ENTRY):
             if not os.path.exists(os.path.join(code, rel)):
                 raise Refusal("the %s code %s has no %s" % (name, code, rel))
-    for tool in ("migrate-mirror.py",):
+    for tool in (MIGRATE_MIRROR, MIGRATE_PROJECT):
         if not os.path.exists(os.path.join(args.tools, tool)):
             raise Refusal("%s is not in %s" % (tool, args.tools))
     try:
@@ -875,6 +1067,12 @@ def run(args):
         if r.returncode != 0:
             raise Failure("migrate-mirror.py ended with status %d on the copy of the new side: %s %s" % (r.returncode, r.stdout.strip()[-400:], r.stderr.strip()[-400:]))
         results["copies"]["newMigrated"] = digest_of(manifest(sides[1].apeiron))
+        results["projectMigration"] = {}
+        for side in sides:
+            moved = migrate_project_graphs(side, args.tools)
+            if moved is not None:
+                results["projectMigration"][side.name] = moved
+        results["copies"]["newProjectGraphs"] = digest_of(manifest(sides[1].root))
 
         # The starts.
         results["starts"] = {}
@@ -945,7 +1143,7 @@ def run(args):
             if c.get("capture"):
                 cap = os.path.join(out, "captures", "%03d-%s" % (i, slug(c["name"])))
                 for side in sides:
-                    copy_tree(side.apeiron, os.path.join(cap, side.name, "Apeiron"))
+                    copy_side_apeiron(side, os.path.join(cap, side.name, "Apeiron"))
                 record["capture"] = os.path.relpath(cap, out)
             results["commands"].append(record)
             rows.append(record)
@@ -961,7 +1159,7 @@ def run(args):
         # The dumps: the files `flush` wrote, copied while the services still run.
         os.makedirs(os.path.join(out, "dumps"))
         for side in sides:
-            copy_tree(side.apeiron, os.path.join(out, "dumps", side.name, "Apeiron"))
+            copy_side_apeiron(side, os.path.join(out, "dumps", side.name, "Apeiron"))
         results["dumps"] = {s.name: digest_of(manifest(os.path.join(out, "dumps", s.name, "Apeiron"))) for s in sides}
     except Interrupted as e:
         problems.append("interrupted: %s" % e)

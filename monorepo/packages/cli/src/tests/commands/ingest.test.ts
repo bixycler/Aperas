@@ -1,15 +1,15 @@
 // `runIngest` and the lookups of the path map (planning/core.md, Batch 11, piece 8): the folder ingest and the artifact sweeps find a node by its path through
 // the one map of `store.maps`, which the write layer tells after each accepted write, so a node tracked, renamed, tombstoned or created in the same run is found
 // the way the map has it and by nothing else. Cases: an artifact tracked and the folder over it ingested in one run, a file renamed on disk, a path reused after
-// a removal (a new artifact with a new id), a ghost folder and a node with no title that no sweep lists, a thread artifact that lands in the threads graph, and
+// a removal (a new artifact with a new id), a ghost folder and a node with no title that no sweep lists, a thread artifact that lands in the threads graph with a path of its own, and
 // a `Link` whose `position` props the store reads in another order than the text's (the ids of the props stay), and an ingest of a file that does not exist
 // (it fails the way the reference's does, and leaves no record of any kind in the store). The cases share one store and one scratch
 // folder and run in order. The store is reached through `fx.store`, `wrap`, the maps and the `runX` functions only.
 import { describe, test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { renameSync, rmSync } from 'node:fs';
+import { mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { THREADS_GRAPH, MAIN_GRAPH } from '@aperas/core/graphConfig';
+import { DEFAULT_GRAPH_ID } from '@aperas/core/graphConfig';
 import { getProps } from '@aperas/core/props';
 import { allIdsOfKind, graphOfId, liveDocumentIdsOfKind } from '@aperas/core/shell/db';
 import { getFolderRecord, ingestFolderTree } from '@aperas/core/shell/folders';
@@ -50,8 +50,8 @@ describe('ingest and the map by path', () => {
     test('a path is a file or a directory, never both: each kind finds only its own', () => {
       assert.equal(artifactAt('ing_demo'), undefined);
       assert.equal(folderAt('ing_demo/a.md'), undefined);
-      assert.equal(fx.store.maps.liveAtPath('ing_demo/a.md', { graph: THREADS_GRAPH }), undefined, 'and only in the graph it is in');
-      assert.equal(fx.store.maps.liveAtPath('ing_demo/a.md', { graph: MAIN_GRAPH }), artifactAt('ing_demo/a.md'));
+      assert.equal(fx.store.maps.liveAtPath('ing_demo/a.md', { graph: fx.store.threadsGraph }), undefined, 'and only in the graph it is in');
+      assert.equal(fx.store.maps.liveAtPath('ing_demo/a.md', { graph: DEFAULT_GRAPH_ID }), artifactAt('ing_demo/a.md'));
     });
 
     test('a second ingest keeps the id of the folder and of each artifact, and the folder still lists them', () => {
@@ -156,16 +156,22 @@ describe('ingest and the map by path', () => {
   });
 
   describe('a thread artifact', () => {
-    test('is created in the threads graph and found there by its path, and is not in the main graph', () => {
-      writeArtifact(fx, '.threads/t.md', '# T\n\nA thread.\n');
+    test('is read from the projection of the threads graph, named by the alias .threads, and is created in the threads graph with a path of its own: found there, and not in the main graph', () => {
+      const projection = join(fx.root, '.threads', 'artifacts');
+      mkdirSync(projection, { recursive: true });
+      writeFileSync(join(projection, 't.md'), '# T\n\nA thread.\n');
       const result = runIngest(fx.store, ['.threads/t.md'], true, false);
       assert.deepEqual(result.failed, []);
-      const t = artifactAt('.threads/t.md');
-      assert.ok(t, 'the thread artifact is in the map');
-      assert.equal(graphOfId(fx.store, t), THREADS_GRAPH);
-      assert.equal(fx.store.maps.liveAtPath('.threads/t.md', { graph: THREADS_GRAPH }), t);
-      assert.equal(fx.store.maps.liveAtPath('.threads/t.md', { graph: MAIN_GRAPH }), undefined);
-      assert.equal(graphOfId(fx.store, artifactAt('ing_demo/a.md')!), MAIN_GRAPH, 'an ordinary artifact is in the main graph');
+      assert.deepEqual(result.ingested.map((r) => r.path), ['.threads/t.md'], 'the answer names it as a reference to it reads');
+      const threads = fx.store.threadsGraph;
+      const t = fx.store.maps.liveAtPath('t.md', { graph: threads, kind: 'ArtifactNode' });
+      assert.ok(t, 'the thread artifact is in the map of the threads graph');
+      assert.equal(graphOfId(fx.store, t), threads);
+      assert.equal(stored(t).path, 't.md', 'its stored path is relative to the root of its own graph');
+      assert.equal(fx.store.maps.liveAtPath('t.md', { graph: DEFAULT_GRAPH_ID }), undefined);
+      assert.equal(artifactAt('t.md'), undefined, 'and no path of the main graph');
+      assert.equal(artifactAt('.threads/t.md'), undefined);
+      assert.equal(graphOfId(fx.store, artifactAt('ing_demo/a.md')!), DEFAULT_GRAPH_ID, 'an ordinary artifact is in the main graph');
     });
   });
 

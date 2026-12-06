@@ -20,6 +20,7 @@ function unittest(target: string): Promise<{ status: number; output: string }> {
 describe('the figures script and the sampled run', { concurrency: true }, () => {
   for (const [name, target, count] of [
     ['counts, takes the median and the range, counts the non-zero statuses and tabulates a series', 'Figures', 3],
+    ['prepares the new engine\'s copy with both migration scripts as a scratch project, and gives a fresh side its project graphs', 'Prepare', 1],
     ['refuses a directory that is not empty, and reads a lock that is missing or not JSON as no lock', 'Refusal', 2],
   ] as [string, string, number][]) {
     test(name, async () => {

@@ -1,16 +1,32 @@
 // The fixture mirror in the form the reference engine left, for the six rules of `scripts/migrate-mirror.py` to act on (used by the tests of the cutover rehearsal and of the migration scripts).
-import { A_DESIGN, B_ONE, B_TOMB, V_MAIN, fixtureDocs, idOf, testMapping, textsOf } from './mirrorFixture.ts';
+import type { GraphSettings } from '@aperas/core/graphConfig';
+import { mirrorMapping } from '@aperas/core/shell/mirrorFiles';
+import { A_DESIGN, B_ONE, B_TOMB, F_ROOT, F_THREADS, V_MAIN, fixtureDocs, idOf, textsOf } from './mirrorFixture.ts';
+import { oldFormThreads } from './oldFormProject.ts';
 
 export type Doc = Record<string, any>;
 const flake = (n: number): string => `00T5MX${String(n).padStart(7, '0')}`;
 
+/** The settings of the form a mirror had before the project graphs, which the reference engine left: the threads graph and the views graph in `Apeiron/.state/`. */
+const LEGACY_SETTINGS: GraphSettings[] = [
+  { graph: 'tree', directory: 'Apeiron', flushIntervalMs: 10_000, role: 'default' },
+  { graph: 'threads.tree', directory: 'Apeiron/.state', flushIntervalMs: 3_000, role: 'threads' },
+  { graph: 'treeviews', directory: 'Apeiron/.state', flushIntervalMs: 3_000, role: 'views' },
+];
+/** The file of a document list of the fixture (`.threads/Apeiron/<kind>.jsonld`, `.views/TreeView.jsonld`) in the legacy form: under `Apeiron/.state/`. */
+const legacyFile = (file: string): string => (file.startsWith('.threads/Apeiron/') ? `Apeiron/.state/${file.slice('.threads/Apeiron/'.length)}` : file.startsWith('.views/') ? `Apeiron/.state/${file.slice('.views/'.length)}` : file);
+
 /** The fixture mirror in the form the reference engine left, for the six rules to act on; `change` edits the documents of each file first. `projectDocs: false` leaves out what only this project's graph holds: the profile `dinhlx` (rule 4) and the twelve README documents (rule 3). */
 export function oldFormTexts(change: (docs: Record<string, Doc[]>) => void = () => {}, options: { projectDocs?: boolean } = {}): Record<string, string> {
   const projectDocs = options.projectDocs ?? true;
-  const mapping = testMapping();
-  const docs = structuredClone(fixtureDocs()) as Record<string, Doc[]>;
+  const mapping = mirrorMapping(LEGACY_SETTINGS);
+  const docs = Object.fromEntries(Object.entries(structuredClone(fixtureDocs()) as Record<string, Doc[]>).map(([file, list]) => [legacyFile(file), list]));
+  // The threads graph as the older code stored it: the stored paths with the prefix `.threads/`, the `.threads` folder (holder, a parent) in place of the root folder of the threads graph, listed by the root folder of the mirror.
+  const threads = oldFormThreads();
+  for (const kind of ['ArtifactNode', 'FolderNode', 'BlockNode'] as const) docs[`Apeiron/.state/${kind}.jsonld`] = structuredClone(threads[kind]);
   const all = (): Doc[] => Object.values(docs).flat();
   const find = (id: string): Doc => all().find((d) => d['@id'] === id)!;
+  find(F_ROOT).children.push(F_THREADS);
   // Rule 1: every embedded Link holds a `predicate`.
   for (const d of all()) for (const l of d.links ?? []) l.predicate = '[[wikilink]]';
   // Rule 2: a tombstone that keeps its parent, a link and a prop, and is still listed by its container.

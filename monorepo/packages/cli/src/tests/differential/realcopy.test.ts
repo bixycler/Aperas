@@ -23,7 +23,7 @@ describe('the differential run on a copy of the real mirror', { concurrency: tru
     ['lays the corpus over a copy of a real graph root and reads the real directory only', 'Overlay', 6],
     ['finds the corpus\'s own thread on the small snapshot and on the overlaid one', 'Thread', 2],
     ['labels only the tokens a side defines and maps a token written in lower case in a slug', 'Labels', 3],
-    ['waits for a service to answer a ping after a start or a restart and after nothing else', 'Settle', 4],
+    ['waits for a service to answer a ping after a start or a restart and after nothing else', 'Settle', 5],
   ] as [string, string, number][]) {
     test(name, async () => {
       const r = await unittest(target);

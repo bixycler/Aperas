@@ -9,7 +9,7 @@
  */
 import type { IncomingMessage } from 'node:http';
 import type { ServiceRequest } from './serviceProtocol';
-import { resolveEffectiveGraphName } from '@aperas/core/graphConfig';
+import { resolveProjectName } from '@aperas/core/graphConfig';
 
 export interface ApiRouteResult {
   status: number;
@@ -86,7 +86,7 @@ export async function handleApiRoute(
       return { status: 200, body: { ok: true } };
     }
     if (pathname === '/api/graph') {
-      return { status: 200, body: { name: resolveEffectiveGraphName() ?? null } };
+      return { status: 200, body: { name: resolveProjectName() } };
     }
     if (pathname === '/api/views') {
       const result = await callOp({ op: 'profileListView', reload: false } as ServiceRequest) as {

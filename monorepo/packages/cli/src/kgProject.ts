@@ -33,16 +33,19 @@
 import { writeFileSync, mkdirSync, existsSync, readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { createInterface } from 'node:readline/promises';
-import type { Db } from '@aperas/core/shell/db';
+import { artifactsRootOf, type Db } from '@aperas/core/shell/db';
+import { aliasedPath, graphPathArgument } from '@aperas/core/shell/address';
 import { nodeKindFromId } from '@aperas/core/shell/nodeIds';
 import { wrap, hasHolderDescendant, deriveAbstractFromLiveChildren, type ArtifactNode, type FolderNode, type TreeNode } from '@aperas/core/shell/node';
-import { getArtifactsDir, computeFileHash } from '@aperas/core/artifacts';
+import { computeFileHash } from '@aperas/core/artifacts';
 import { createLineReader } from './lineReader';
 import { ensureServiceRunning, request } from './service/serviceClient';
 import { wantsHelp, printHelp } from './kgHelp';
 
-export function runProject(store: Db, path: string, dryRun: boolean, force: boolean = false) {
-  const id = store.maps.liveAtPath(path);
+export function runProject(store: Db, pathArg: string, dryRun: boolean, force: boolean = false) {
+  const { graph, path: graphPath } = graphPathArgument(store, pathArg, `projecting ${pathArg}`);
+  const path = aliasedPath(store, graph, graphPath); // the path as a reference to the node reads it, for the words of an answer
+  const id = store.maps.liveAtPath(graphPath, { graph });
   const kind = id ? nodeKindFromId(id) : null;
   if (kind !== 'ArtifactNode' && kind !== 'FolderNode') {
     throw new Error(`No ingested ArtifactNode or FolderNode found for '${path}'.`);
@@ -63,12 +66,12 @@ export function runProject(store: Db, path: string, dryRun: boolean, force: bool
   if (kind === 'ArtifactNode') {
     const artifact = wrap(store, id!) as unknown as ArtifactNode;
     markdown = artifact.toMarkdown();
-    targetFile = join(getArtifactsDir(), path);
+    targetFile = join(artifactsRootOf(store, graph), graphPath);
   } else {
     const folder = wrap(store, id!) as unknown as FolderNode;
     markdown = folder.toReadme();
     const folderPath = folder.path as unknown as string;
-    targetFile = join(getArtifactsDir(), folderPath === '.' ? '' : folderPath, 'README.md');
+    targetFile = join(artifactsRootOf(store, graph), folderPath === '.' ? '' : folderPath, 'README.md');
   }
 
   if (markdown === null) {

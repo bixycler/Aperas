@@ -6,12 +6,12 @@
  * write onto `FolderNode.hydrateFromParsed` (`node.ts`).
  */
 
-import { liveDocumentIdsOfKind, type Db } from './db';
+import { artifactsRootOf, liveDocumentIdsOfKind, type Db } from './db';
 import { wrap, wrapOrCreate, applyTombstone, tombstoneNode, collectLinkTargetsByBlock, collectOldWikilinksByBlock } from './node';
 import type { FolderNode, BlockNode } from './node';
 import { nodeKindFromId } from './nodeIds';
 import { buildFolderTree, collectFolderPaths, countFolders, type FolderReaders, type ParsedFolderNode } from '../folders';
-import { getArtifactsDir, type PendingLinkCodes } from '../artifacts';
+import type { PendingLinkCodes } from '../artifacts';
 import { resolveBlockLinks } from './artifacts';
 import { matchLeftoverByAbstract } from '../reconcile';
 import type { PropEntry } from '../props';
@@ -48,9 +48,9 @@ export function ingestFolderTree(store: Db, force: boolean = false): { folderCou
 }
 
 function ingestFolders(store: Db, force: boolean): { folderCount: number; sweep: FolderSweepStats; pendingRemovals: string[] } {
-  const artifactsDir = getArtifactsDir();
+  const artifactsDir = artifactsRootOf(store);
 
-  const liveFolderIds = liveDocumentIdsOfKind(store, 'FolderNode');
+  const liveFolderIds = liveDocumentIdsOfKind(store, 'FolderNode', [store.defaultGraph]);
   const folderAt = (path: string): string | undefined => store.maps.liveAtPath(path, { kind: 'FolderNode' });
   const keyOf = (id: string | undefined): string | undefined => (id === undefined ? undefined : id.slice(id.indexOf(':') + 1));
   const readers: FolderReaders = {

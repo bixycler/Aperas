@@ -23,7 +23,9 @@
  * the maps' `liveAtPath` directly — nothing to port for any of them.
  */
 
-import { nodeExists, type Db } from './db';
+import { graphPathOfAddress, threadsAliasRest } from './address';
+import { graphOfId, nodeExists, type Db } from './db';
+import type { GraphName } from '@aperas/core/apeironNgn/interface';
 import { wrap } from './node';
 import type { TreeNode } from './node';
 import { tokenize, pathToNameTokens, type Token } from '../nodeRef';
@@ -39,7 +41,6 @@ const FULL_NODE_ID_RE = /^(BlockNode|ArtifactNode|FolderNode):/;
 const FULL_NODE_ID_STRICT_RE = /^(BlockNode|ArtifactNode|FolderNode):[0-9A-HJKMNP-TV-Z]{13}(:.*)?$/;
 
 const APERAS_ID_PREFIX = 'aperas://id/';
-const APERAS_TREE_PREFIX = 'aperas://tree/';
 
 /** Tiers 1-2 (`directResolve.ts`'s equivalent): a full node id passes through unchanged; a bare
  *  snowflake code is tried as BlockNode, then ArtifactNode, then FolderNode. */
@@ -56,15 +57,15 @@ function resolveDirectOrSnowflake(store: Db, ref: string): string | null {
 
 /** §2.1's `..` at the artifact/folder tier: not a field on the node, a property of the stored
  *  `path` string — trim the last segment and re-resolve via `liveAtPath`. */
-function resolveFromFolderPath(store: Db, folderPath: string, restTokens: Token[]): string | null {
-  return resolveTokens(store, [...pathToNameTokens(folderPath), ...restTokens]);
+function resolveFromFolderPath(store: Db, graph: GraphName, folderPath: string, restTokens: Token[]): string | null {
+  return resolveTokens(store, graph, [...pathToNameTokens(folderPath), ...restTokens]);
 }
 
 /** §3 entry point: anchor at the true root `FolderNode` and hand off to §4's hop-by-hop descent —
  *  `descend`'s `findChild` call handles folder/file segments exactly like heading segments, so
  *  there's nothing left for this function to special-case ahead of it. */
-function resolveTokens(store: Db, tokens: Token[]): string | null {
-  const rootId = store.maps.liveAtPath('.');
+function resolveTokens(store: Db, graph: GraphName, tokens: Token[]): string | null {
+  const rootId = store.maps.liveAtPath('.', { graph });
   if (!rootId) return null;
   return descend(store, rootId, tokens);
 }
@@ -93,7 +94,7 @@ function descend(store: Db, startId: string, tokens: Token[]): string | null {
         // block in between anymore), so one hop is always enough here.
         if (!currentId.startsWith('BlockNode:')) {
           const landed = wrap(store, currentId) as unknown as { path?: string };
-          return resolveFromFolderPath(store, landed.path as string, tokens.slice(i + 1));
+          return resolveFromFolderPath(store, graphOfId(store, currentId) ?? store.defaultGraph, landed.path as string, tokens.slice(i + 1));
         }
         continue;
       }
@@ -105,7 +106,7 @@ function descend(store: Db, startId: string, tokens: Token[]): string | null {
         throw new Error(`'..' from '${path}' — already at the artifacts root.`);
       }
       const parentPath = segments.slice(0, -1).join('/') || '.';
-      return resolveFromFolderPath(store, parentPath, tokens.slice(i + 1));
+      return resolveFromFolderPath(store, graphOfId(store, currentId) ?? store.defaultGraph, parentPath, tokens.slice(i + 1));
     }
 
     // token.kind === 'name'
@@ -127,7 +128,7 @@ export interface ResolveOpts {
 
 /**
  * The read-only deep-path resolver. Tried in order (Aperas-apeironngn-design.md §4 Step 12): (1)
- * `aperas://id/<id>`/`aperas://tree/<path>` — the caller declares the mode explicitly via the
+ * `aperas://id/<id>`/`aperas://<graph id>/<path>` — the caller declares the mode explicitly via the
  * authority, always unambiguous; (2) direct id / bare snowflake code (tiers 1-2, shorthand — no
  * scheme); (3) the deep path grammar (§2-4, shorthand). Resolves to a full node id, or `null` on an
  * ordinary miss; *throws* for a genuine usage error (an ambiguous segment, an unresolvable `..`),
@@ -135,13 +136,20 @@ export interface ResolveOpts {
  */
 export function resolveDeepPath(store: Db, ref: string, opts: ResolveOpts = {}): string | null {
   if (ref.startsWith(APERAS_ID_PREFIX)) return ref.slice(APERAS_ID_PREFIX.length);
-  if (ref.startsWith(APERAS_TREE_PREFIX)) return resolveTokens(store, tokenize(ref.slice(APERAS_TREE_PREFIX.length)));
+  const place = graphPathOfAddress(store, ref);
+  if (place !== null) return resolveTokens(store, place.graph, tokenize(place.path));
 
   const absolute = ref.startsWith('/');
   const effectiveRef = absolute ? ref.slice(1) : ref;
 
   const direct = resolveDirectOrSnowflake(store, effectiveRef);
   if (direct) return direct;
+
+  if (absolute || opts.base === undefined) {
+    // The alias `.threads` selects the threads graph, with the prefix removed (design/packaging.md, "The address of a thread document"); a path relative to a base is a descent from it.
+    const rest = threadsAliasRest(effectiveRef);
+    if (rest !== null) return resolveTokens(store, store.threadsGraph, tokenize(rest));
+  }
 
   const pathTokens = tokenize(effectiveRef);
 
@@ -151,5 +159,5 @@ export function resolveDeepPath(store: Db, ref: string, opts: ResolveOpts = {}):
     return descend(store, baseId, pathTokens);
   }
 
-  return resolveTokens(store, pathTokens);
+  return resolveTokens(store, store.defaultGraph, pathTokens);
 }

@@ -1,5 +1,5 @@
-// The ghost folder: a root folder whose `children` names a FolderNode id that has no document (the shape a copy
-// of the mirror without `.state/` loads as) must not make `ingestFolderTree` list anything for removal. A real
+// The ghost folder: a root folder whose `children` names a FolderNode id that has no document (the shape of a mirror of the legacy layout, where the root folder
+// lists the `.threads` folder, once the files of its threads graph are not there) must not make `ingestFolderTree` list anything for removal. A real
 // folder that vanished from the disk is still listed, and a holder-flagged folder with a document is still kept.
 // The cases share the store and the scratch folder, so they run in order.
 import { describe, test, before, after } from 'node:test';

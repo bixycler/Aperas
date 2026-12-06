@@ -15,7 +15,7 @@ roots under `<dir>`; nothing here signals a pid but a service it started, checke
               service answers a ping after the reply, and the time of the next `show` of the new id.
   lifecycle   on one service per engine: N times `reload`, then N times `service restart`.
 
-The reference is started on a copy of `--raw` (the real mirror, unmigrated), the new engine on a copy of `--snapshot` migrated once by `migrate-mirror.py`. The load average is read
+The reference is started on a copy of `--raw` (the real mirror, unmigrated), the new engine on a copy of `--snapshot` migrated once by `migrate-mirror.py` and then by `migrate-project-graphs.py`. The load average is read
 before and after every series and with every reading; a series starts only when the one-minute load average is 2 or less, or after at most 5 minutes of waiting (it then runs anyway,
 and says so). Output: `<dir>/figures.json` (every reading), `<dir>/figures.txt` (a table per figure: n, median, range, load) and a copy of each service's log.
 """
@@ -30,6 +30,7 @@ import statistics
 import subprocess
 import sys
 import time
+import types
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -90,11 +91,22 @@ class Engine:
         h.copy_tree(os.path.join(self.source, "artifacts"), os.path.join(self.pristine, "artifacts"))
         shutil.copy2(os.path.join(self.source, "aperas.config.json"), self.pristine)
         if self.name == "new":
-            r = subprocess.run([sys.executable, os.path.join(tools, "migrate-mirror.py"), self.pristine, "--rules", "123456"], capture_output=True, text=True, stdin=subprocess.DEVNULL,
-                               env={k: v for k, v in os.environ.items() if k != "LD_LIBRARY_PATH"})
+            env = {k: v for k, v in os.environ.items() if k != "LD_LIBRARY_PATH"}
+            r = subprocess.run([sys.executable, os.path.join(tools, "migrate-mirror.py"), self.pristine, "--rules", "123456"], capture_output=True, text=True, stdin=subprocess.DEVNULL, env=env)
             if r.returncode != 0:
                 raise h.Failure("migrate-mirror.py ended with %d: %s %s" % (r.returncode, r.stdout[-300:], r.stderr[-300:]))
             log("migrated the copy for new: %s" % r.stdout.strip()[-200:])
+            # the layout of the project graphs: the pristine copy is a scratch project (the config of the harness's scratch project, keeping the source's `threadSizeCap`), and the script moves the threads
+            # graph, the views and the projections out of the older layout; the fresh sides copy `.threads` and `.views` along with `Apeiron/` and `artifacts/`
+            old = h.read_json(os.path.join(self.pristine, "aperas.config.json")) if os.path.isfile(os.path.join(self.pristine, "aperas.config.json")) else {}
+            cfg = {"projectId": h.PROJECT_ID, "name": "differential", "graphs": [{"apeiron": "./Apeiron", "artifacts": "./artifacts"}]}
+            if isinstance(old, dict) and isinstance(old.get("threadSizeCap"), (int, float)) and not isinstance(old.get("threadSizeCap"), bool):
+                cfg["threadSizeCap"] = old["threadSizeCap"]
+            with open(os.path.join(self.pristine, "aperas.config.json"), "w", encoding="utf-8") as fh:
+                json.dump(cfg, fh, indent=2)
+                fh.write("\n")
+            moved = h.migrate_project_graphs(types.SimpleNamespace(name=self.name, project=True, root=self.pristine), tools)
+            log("moved the copy for new to the project graphs: %s" % moved["apply"]["stdout"].strip().splitlines()[-1])
         self.digest = h.digest_of(h.manifest(os.path.join(self.pristine, "Apeiron")))
         log("pristine %s: digest %s" % (self.name, self.digest[:16]))
 
@@ -105,8 +117,11 @@ class Engine:
         os.makedirs(side.root)
         h.copy_tree(os.path.join(self.pristine, "Apeiron"), side.apeiron)
         h.copy_tree(os.path.join(self.pristine, "artifacts"), side.artifacts)
+        for folder in (".threads", ".views"):   # the project graphs of the new code, which the pristine copy holds once the script has run
+            if os.path.isdir(os.path.join(self.pristine, folder)):
+                h.copy_tree(os.path.join(self.pristine, folder), os.path.join(side.root, folder))
         os.makedirs(side.xdg_config)
-        shutil.copy2(os.path.join(self.pristine, "aperas.config.json"), side.root)
+        h.place_config(side, self.pristine)   # the reference: a plain copy of the pristine config; the new code: the config of a scratch project
         self.world.out = os.path.join(self.out, "runs")
         h.assert_isolated(side, self.world, ())
         self.side = side
@@ -146,7 +161,7 @@ def timed_launch(side, argv, timeout, old_pid=None):
                 c = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
                 try:
                     c.connect(side.socket_path())
-                    c.sendall(b'{"op":"ping"}\n')
+                    c.sendall(h.ping_request(side))
                     conn = c
                 except OSError:
                     c.close()

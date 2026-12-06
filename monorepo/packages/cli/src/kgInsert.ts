@@ -122,7 +122,7 @@ export function runInsert(store: Db, req: InsertReq): { lines: string[]; linkRes
   // right prefix uniformly whether `parent` is a Block/Artifact/FolderNode (`toPath()`'s own kind
   // check handles the latter two). Must run before any of `topLevel` is hydrated.
   const parentPath = parent.toPath();
-  if (parentPath) rejectSlugPathCollisions(store, parentPath, topLevel);
+  if (parentPath) rejectSlugPathCollisions(store, parentPath, topLevel, graphOfId(store, parent.id));
 
   // Resolved before any of `topLevel` is hydrated below, alongside the collision check just above —
   // a bad anchor must be rejected before anything is written, not after (issues/cli.md's

@@ -9,13 +9,15 @@
 
 import { readFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { nodeExists, liveDocumentIdsOfKind, type Db } from './db';
+import { artifactsRootOf, graphOfId, nodeExists, liveDocumentIdsOfKind, pathGraphs, type Db } from './db';
+import { aliasedPath, graphPathOf } from './address';
+import type { GraphName } from '@aperas/core/apeironNgn/interface';
 import { wrap, createNode, tombstoneLiveSubtree } from './node';
 import type { ArtifactNode, BlockNode, TreeNode, Link, ApeironNode, IngestResult } from './node';
 import { nodeKindFromId } from './nodeIds';
 import { resolveDeepPathDetail } from './resolveCreate';
 import { generateNodeId } from '../snowflake';
-import { listArtifactFiles, getArtifactsDir, expandArtifactPaths, type PendingLinkCodes } from '../artifacts';
+import { listArtifactFiles, expandArtifactPaths, type PendingLinkCodes } from '../artifacts';
 import { parseMarkdownTree, extractAbstract, stripInlineAnchors, HEADING_TREE_ANCHOR_PROP } from '../astParser';
 import { getProp, getProps, type PropEntry } from '../props';
 import { matchLeftoverByAbstract } from '../reconcile';
@@ -62,7 +64,9 @@ function resolveBarePathCode(store: Db, code: string, currentArtifactPath: strin
   if (currentArtifactPath === null) return null;
   const targetPath = relativeToCanonicalArtifactPath(currentArtifactPath, code);
   if (targetPath === null) return null;
-  return store.maps.liveAtPath(targetPath, { kind: 'ArtifactNode' }) ?? store.maps.liveAtPath(targetPath, { kind: 'FolderNode' }) ?? null;
+  // The path is the one a reference reads where no graph is named, so a thread document (`.threads/x.md`) is reached from the threads graph's namespace and `../design/x.md` from it lands in the default graph's.
+  const { graph, path } = graphPathOf(store, targetPath);
+  return store.maps.liveAtPath(path, { graph, kind: 'ArtifactNode' }) ?? store.maps.liveAtPath(path, { graph, kind: 'FolderNode' }) ?? null;
 }
 
 /** The per-code resolution dispatch shared by `resolveBlockLinks`'s own pass and
@@ -104,15 +108,18 @@ function titlesFromCode(code: string): string[] {
 }
 
 /** Walks `.parent` up from `block` to its owning `ArtifactNode`/`FolderNode`, returning that node's
- *  own `path` — deliberately *not* `block.toPath()`, which appends every intervening heading's own
+ *  own `path` (a node of the threads graph with the alias `.threads` in front, as a reference to it reads) — deliberately *not* `block.toPath()`, which appends every intervening heading's own
  *  slug segment too (needed for slug-path addressing, wrong here): resolving a compatible-context
  *  fragment link's relative file-path part (`leadingPart.ts`) is anchored to the *artifact's* own
  *  location on disk, regardless of which heading within it the link happens to sit in. */
-function artifactPathOfBlock(block: BlockNode): string | null {
+export function artifactPathOfBlock(block: BlockNode): string | null {
   let current: TreeNode = block;
   for (;;) {
     const kind = nodeKindFromId(current.id);
-    if (kind === 'ArtifactNode' || kind === 'FolderNode') return (current as unknown as { path?: string }).path ?? null;
+    if (kind === 'ArtifactNode' || kind === 'FolderNode') {
+      const path = (current as unknown as { path?: string }).path;
+      return path === undefined ? null : aliasedPath(block.store, graphOfId(block.store, current.id), path);
+    }
     if (kind !== 'BlockNode') return null;
     const parent = (current as unknown as BlockNode).parent;
     if (!parent) return null;
@@ -183,16 +190,16 @@ export interface TrackResult {
   tracked: boolean;
 }
 
-/** Registers or refreshes the lightweight ArtifactNode for a single file, minting a fresh one if
+/** Registers or refreshes the lightweight ArtifactNode for a single file of the artifacts root of `graph` (default: the default graph), minting a fresh one if
  *  none is tracked yet — `ArtifactNode.trackFromDisk` (`node.ts`) handles both cases uniformly now
  *  that there's no separate `artifactId` to mint (a brand-new node's `fileHash` just reads
  *  `undefined`, so it's unconditionally "changed"). */
-export function trackArtifact(store: Db, artifactPath: string): TrackResult {
-  const existingId = store.maps.liveAtPath(artifactPath, { kind: 'ArtifactNode' });
+export function trackArtifact(store: Db, artifactPath: string, graph: GraphName = store.defaultGraph): TrackResult {
+  const existingId = store.maps.liveAtPath(artifactPath, { graph, kind: 'ArtifactNode' });
   // The file is read before a new record is made: a file that cannot be read (missing, a directory) throws here and leaves no record behind.
-  const content = readFileSync(join(getArtifactsDir(), artifactPath), 'utf-8');
+  const content = readFileSync(join(artifactsRootOf(store, graph), artifactPath), 'utf-8');
   return store.write.guard(() => {
-    const node = (existingId ? wrap(store, existingId) : createNode(store, `ArtifactNode:${generateNodeId()}`, { path: artifactPath })) as unknown as ArtifactNode;
+    const node = (existingId ? wrap(store, existingId) : createNode(store, `ArtifactNode:${generateNodeId()}`, { path: artifactPath, graph })) as unknown as ArtifactNode;
     return node.trackFromDisk(artifactPath, content);
   });
 }
@@ -212,10 +219,13 @@ export interface ArtifactSweepStats {
  *  tombstoned) and its path reported via `pendingRemovals` instead, unless `force` is true. Renames
  *  are unaffected — only the removal step itself is gated. */
 export function trackAllArtifacts(store: Db, force: boolean = false): { results: TrackResult[]; sweep: ArtifactSweepStats; pendingRemovals: string[] } {
-  const files = listArtifactFiles();
+  const artifactsDir = artifactsRootOf(store);
+  const files = listArtifactFiles(artifactsDir);
   const diskSet = new Set(files);
 
-  const liveIds = liveDocumentIdsOfKind(store, 'ArtifactNode');
+  // Only the nodes of the default graph are compared with the files of its artifacts root: the paths of every other graph (the threads graph, another content mirror) are relative to a root of its own, and a sweep that took
+  // one for a removed file would tombstone it or move it to a path of this tree.
+  const liveIds = liveDocumentIdsOfKind(store, 'ArtifactNode', [store.defaultGraph]);
 
   const diskOnlyPaths = files.filter((f) => store.maps.liveAtPath(f, { kind: 'ArtifactNode' }) === undefined);
   // Aperas-crud-design.md §6: same fix as ingestFolderTree's own dbOnlyPaths — a holder-flagged
@@ -226,7 +236,6 @@ export function trackAllArtifacts(store: Db, force: boolean = false): { results:
     return !diskSet.has(node.path as string) && !node.holder;
   });
 
-  const artifactsDir = getArtifactsDir();
   const addedCandidates = diskOnlyPaths.map((path) => {
     const content = readFileSync(join(artifactsDir, path), 'utf-8');
     return { key: extractAbstract(parseMarkdownTree(content).root), item: path };
@@ -290,15 +299,15 @@ export function trackAllArtifacts(store: Db, force: boolean = false): { results:
  *  path) rather than being tombstoned — a scoped call only ever knows about the path(s) it was
  *  given, never enough context to be sure nothing else refers to what's now missing. Removal stays
  *  the full sweep's own decision to make, once that path is safe to run again. */
-export function trackArtifactsScoped(store: Db, paths: string[]): { results: TrackResult[]; sweep: ArtifactSweepStats } {
-  const artifactsDir = getArtifactsDir();
-  const newPaths = paths.filter((p) => store.maps.liveAtPath(p, { kind: 'ArtifactNode' }) === undefined);
+export function trackArtifactsScoped(store: Db, paths: string[], graph: GraphName = store.defaultGraph): { results: TrackResult[]; sweep: ArtifactSweepStats } {
+  const artifactsDir = artifactsRootOf(store, graph);
+  const newPaths = paths.filter((p) => store.maps.liveAtPath(p, { graph, kind: 'ArtifactNode' }) === undefined);
 
   const addedCandidates = newPaths.map((path) => {
     const content = readFileSync(join(artifactsDir, path), 'utf-8');
     return { key: extractAbstract(parseMarkdownTree(content).root), item: path };
   });
-  const removedCandidates = liveDocumentIdsOfKind(store, 'ArtifactNode')
+  const removedCandidates = liveDocumentIdsOfKind(store, 'ArtifactNode', [graph])
     .filter((id) => {
       const node = wrap(store, id) as unknown as ArtifactNode;
       return !node.holder && !existsSync(join(artifactsDir, node.path as string));
@@ -317,7 +326,7 @@ export function trackArtifactsScoped(store: Db, paths: string[]): { results: Tra
     renamedIntoPaths.add(newPath);
   }
 
-  const results = paths.map((p) => (renamedIntoPaths.has(p) ? { tracked: true } : trackArtifact(store, p)));
+  const results = paths.map((p) => (renamedIntoPaths.has(p) ? { tracked: true } : trackArtifact(store, p, graph)));
   return { results, sweep };
 }
 
@@ -495,7 +504,7 @@ export function findRefusedLinks(
       if (!context) {
         const fullId = fullIdForKey(store, blockId);
         const block = wrap(store, fullId) as unknown as BlockNode;
-        context = { fullId, basePath: nodeExists(store, fullId) ? block.toPath() : null, artifactPath: nodeExists(store, fullId) ? artifactPathOfBlock(block) : null };
+        context = { fullId, basePath: nodeExists(store, fullId) ? block.toDisplayPath() : null, artifactPath: nodeExists(store, fullId) ? artifactPathOfBlock(block) : null };
       }
       let wouldTarget: string | null = null;
       try {
@@ -555,7 +564,7 @@ export function resolveBlockLinks(
     const codes = codesByBlock.get(blockId) ?? [];
     const fullId = fullIdForKey(store, blockId);
     const block = wrap(store, fullId) as unknown as BlockNode;
-    const basePath = block.toPath();
+    const basePath = block.toDisplayPath();
     const artifactPath = artifactPathOfBlock(block);
     const newTargets = new Set<string>();
     const positionsByTarget = new Map<string, number[]>();
@@ -646,14 +655,17 @@ export function resolveBlockLinks(
 export function retryDanglingRefs(store: Db, force: boolean = false): { reingested: string[]; failed: IngestFailure[] } {
   const reingested: string[] = [];
   const failed: IngestFailure[] = [];
-  for (const id of liveDocumentIdsOfKind(store, 'ArtifactNode')) {
+  for (const id of liveDocumentIdsOfKind(store, 'ArtifactNode', pathGraphs(store))) {
     const artifact = wrap(store, id) as unknown as ArtifactNode;
     const danglingCodes = getProps(artifact as unknown as any, DANGLING_REF_PROP);
     if (danglingCodes.length === 0) continue;
+    const graph = graphOfId(store, id)!;
     const artifactPath = artifact.path as string;
+    // The path as a reference to the node reads it (a thread document with the alias `.threads`): the base of the codes it holds.
+    const referencePath = aliasedPath(store, graph, artifactPath);
     const hasNewlyResolvable = danglingCodes.some((code) => {
       try {
-        return resolveOneCode(store, code, artifactPath, artifactPath) !== null;
+        return resolveOneCode(store, code, referencePath, referencePath) !== null;
       } catch {
         return false;
       }
@@ -662,10 +674,10 @@ export function retryDanglingRefs(store: Db, force: boolean = false): { reingest
     // Same isolate-per-file fix as `ingestOne` above, and the same reason: one artifact's retry
     // failing here must not abort every other artifact still queued in this same pass.
     try {
-      const result = ingestArtifact(store, artifactPath, force, true);
-      if (result && !result.pendingConfirmation) reingested.push(artifactPath);
+      const result = ingestArtifact(store, artifactPath, force, true, graph);
+      if (result && !result.pendingConfirmation) reingested.push(referencePath);
     } catch (err: any) {
-      failed.push({ path: artifactPath, error: err?.message ?? String(err) });
+      failed.push({ path: referencePath, error: err?.message ?? String(err) });
     }
   }
   return { reingested, failed };
@@ -683,8 +695,8 @@ export function retryDanglingRefs(store: Db, force: boolean = false): { reingest
  *
  *  `bypassUnchangedCheck`: passed straight through to `ingestFromDisk` — see its own doc comment
  *  (`node.ts`); `retryDanglingRefs` below is the one caller that ever passes `true`. */
-export function ingestArtifact(store: Db, artifactPath: string, force: boolean = false, bypassUnchangedCheck: boolean = false): (IngestResult & { linkResolution: LinkResolutionStats; pendingConfirmation?: Array<{ blockId: string; type?: string; title?: string }> }) | null {
-  const existingId = store.maps.liveAtPath(artifactPath, { kind: 'ArtifactNode' });
+export function ingestArtifact(store: Db, artifactPath: string, force: boolean = false, bypassUnchangedCheck: boolean = false, graph: GraphName = store.defaultGraph): (IngestResult & { linkResolution: LinkResolutionStats; pendingConfirmation?: Array<{ blockId: string; type?: string; title?: string }> }) | null {
+  const existingId = store.maps.liveAtPath(artifactPath, { graph, kind: 'ArtifactNode' });
   if (!existingId) {
     throw new Error(`Artifact '${artifactPath}' is not tracked yet — run track first.`);
   }
@@ -719,10 +731,10 @@ export interface IngestFailure {
  *  instead — matching the pattern this module already uses for `untracked` below — means a bad
  *  file no longer silently aborts the rest of the batch, and the caller gets an accurate report of
  *  exactly what succeeded and what didn't instead of a mid-loop throw. */
-function ingestOne(store: Db, file: string, force: boolean, ingested: Array<{ path: string } & SingleIngestResult>, failed: IngestFailure[]): void {
+function ingestOne(store: Db, file: string, force: boolean, ingested: Array<{ path: string } & SingleIngestResult>, failed: IngestFailure[], graph: GraphName = store.defaultGraph): void {
   try {
-    const result = ingestArtifact(store, file, force);
-    if (result) ingested.push({ path: file, ...result });
+    const result = ingestArtifact(store, file, force, false, graph);
+    if (result) ingested.push({ path: aliasedPath(store, graph, file), ...result });
   } catch (err: any) {
     failed.push({ path: file, error: err?.message ?? String(err) });
   }
@@ -735,7 +747,7 @@ function ingestOne(store: Db, file: string, force: boolean, ingested: Array<{ pa
  *  runs inside the shared service process, spawned with `stdio: 'ignore'` (`serviceClient.ts`) —
  *  anything printed here is discarded; only the CLI client that issued the request can surface it. */
 export function ingestAllArtifacts(store: Db, force: boolean = false): { ingested: Array<{ path: string } & SingleIngestResult>; untracked: string[]; failed: IngestFailure[] } {
-  const files = listArtifactFiles();
+  const files = listArtifactFiles(artifactsRootOf(store));
   const ingested: Array<{ path: string } & SingleIngestResult> = [];
   const untracked: string[] = [];
   const failed: IngestFailure[] = [];
@@ -749,16 +761,16 @@ export function ingestAllArtifacts(store: Db, force: boolean = false): { ingeste
   return { ingested, untracked, failed };
 }
 
-/** Ingests exactly the given artifact paths (`expandArtifactPaths` turns any directory among them
+/** Ingests exactly the given artifact paths of the artifacts root of `graph` (default: the default graph; `expandArtifactPaths` turns any directory among them
  *  into every artifact file under it, recursively — `kg:ingest archive` ingests the whole folder).
  *  Assumes every path is already tracked — `kgIngest.ts`'s `runIngest` tracks each one first (and
  *  rebuilds the folder tree) *before* calling this, specifically so a brand-new file's own folder
  *  is already attached by the time this ingests it and resolves its wikilinks against it. */
-export function ingestArtifacts(store: Db, paths: string[], force: boolean = false): { ingested: Array<{ path: string } & SingleIngestResult>; failed: IngestFailure[] } {
+export function ingestArtifacts(store: Db, paths: string[], force: boolean = false, graph: GraphName = store.defaultGraph): { ingested: Array<{ path: string } & SingleIngestResult>; failed: IngestFailure[] } {
   const ingested: Array<{ path: string } & SingleIngestResult> = [];
   const failed: IngestFailure[] = [];
-  for (const path of expandArtifactPaths(paths)) {
-    ingestOne(store, path, force, ingested, failed);
+  for (const path of expandArtifactPaths(paths, artifactsRootOf(store, graph))) {
+    ingestOne(store, path, force, ingested, failed, graph);
   }
   return { ingested, failed };
 }

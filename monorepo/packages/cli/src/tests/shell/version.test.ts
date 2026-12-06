@@ -21,7 +21,7 @@ describe('aperas --version', () => {
   let env: NodeJS.ProcessEnv;
   before(() => {
     scratch = mkdtempSync(join(tmpdir(), 'aperas-version-'));
-    env = { ...process.env, XDG_RUNTIME_DIR: join(scratch, 'run'), APERAS_HTTP_PORT: '45987', APERAS_APEIRON_ROOT: join(scratch, 'Apeiron'), APERAS_ARTIFACTS_ROOT: join(scratch, 'artifacts') };
+    env = { ...process.env, XDG_RUNTIME_DIR: join(scratch, 'run'), APERAS_HTTP_PORT: '45987', APERAS_CWD: scratch }; // the scratch directory has no config: the version needs none
     delete env.NODE_TEST_CONTEXT;
   });
   after(() => { rmSync(scratch, { recursive: true, force: true }); });

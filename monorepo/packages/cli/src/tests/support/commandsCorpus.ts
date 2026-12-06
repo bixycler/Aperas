@@ -12,6 +12,7 @@ import { runIngest } from '../../kgIngest';
 import { runProject } from '../../kgProject';
 import { runResolve } from '../../kgResolve';
 import { runShow } from '../../kgShow';
+import { resolveDeepPathDetail } from '@aperas/core/shell/resolveCreate';
 import type { FixtureStore } from './fixture.ts';
 
 /** Writes `text` to the artifact file `path` (relative to the artifacts root). */
@@ -19,6 +20,24 @@ export function writeArtifact(fx: FixtureStore, path: string, text: string): voi
   const file = join(fx.artifactsRoot, path);
   mkdirSync(dirname(file), { recursive: true });
   writeFileSync(file, text, 'utf-8');
+}
+
+/** Writes `text` to the thread document `name` in the projection of the threads graph (`.threads/artifacts/<name>`). */
+export function writeThreadDocument(fx: FixtureStore, name: string, text: string): void {
+  const file = join(fx.threadsArtifacts, name);
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, text, 'utf-8');
+}
+
+/** Makes the thread document `name` the way `aperas init` and the recipes of the skills do: the holder chain under the root folder of the threads graph (`resolve --create-holder .threads/<name>`), the file written, tracked and
+ *  ingested by the alias (`.threads/<name>`): the node is in the threads graph with the stored path `name`, and is reached by its path. Gives its id. */
+export function ingestThreadDocument(fx: FixtureStore, name: string, text: string): string {
+  if (resolveDeepPathDetail(fx.store, `.threads/${name}`, { createHolder: true }) === null) throw new Error(`the holder chain of .threads/${name} could not be made`);
+  writeThreadDocument(fx, name, text);
+  runIngest(fx.store, [`.threads/${name}`], true, false);
+  const id = fx.store.maps.liveAtPath(name, { graph: fx.store.threadsGraph, kind: 'ArtifactNode' });
+  if (id === undefined) throw new Error(`the thread document ${name} is not in the threads graph after it was ingested`);
+  return id;
 }
 
 /** What `aperas project` does: `runProject` renders and marks the node, the client writes the file. Returns the result of `runProject`; a conflict writes nothing. */

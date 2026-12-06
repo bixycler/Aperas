@@ -96,7 +96,7 @@ describe('a service that is busy is a running service', () => {
     } finally { console.log = log; }
     assert.equal(lines.length, 2, lines.join('\n'));
     assert.match(lines[0]!, new RegExp(`^\\[aperas service\\] Running \\(pid ${pid}\\) but busy`));
-    assert.match(lines[1]!, new RegExp(`^\\[aperas service\\] Already running \\(pid ${pid}\\), bound to graph: ${fx.apeironRoot.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`));
+    assert.match(lines[1]!, new RegExp(`^\\[aperas service\\] Already running \\(pid ${pid}\\), bound to project: scratch\\.test, graphs: .*${fx.apeironRoot.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`));
     assert.deepEqual(files(), filesBefore, 'the lock, the socket and the token are as they were');
     assert.equal(boots(), 1, 'no second service booted');
     assert.ok(await ping());

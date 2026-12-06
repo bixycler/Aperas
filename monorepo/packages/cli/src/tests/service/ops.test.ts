@@ -80,8 +80,8 @@ describe('service: every op of handle()', () => {
       assert.deepEqual(await call({ op: 'tree', pathArg: 'cmd_demo/dup.md', noHolders: false, showTombstoned: false, reload: true }), lines);
     });
 
-    test('path gives the deep path of an id', async () => {
-      assert.equal(await call({ op: 'path', idArg: c.betaSec, reload: false }), 'cmd_demo/beta.md/--beta/---beta-section');
+    test('path gives the address of an id: aperas://<graph id>/<deep path>', async () => {
+      assert.equal(await call({ op: 'path', idArg: c.betaSec, reload: false }), 'aperas://tree/cmd_demo/beta.md/--beta/---beta-section');
     });
 
     test('backlinks lists the blocks that cite a node, with their text when asked', async () => {
@@ -188,7 +188,7 @@ describe('service: every op of handle()', () => {
       const r = await call<{ id: string }>({ op: 'unfold', ref: 'cmd_demo/alpha.md', viewRef: 'mine', showTombstoned: false, flush: true, reload: false });
       assert.equal(r.id, c.alphaArt);
       assert.equal(await unfoldCount(), 1);
-      assert.ok(readFileSync(join(fx.apeironRoot, '.state', 'TreeView.jsonld'), 'utf-8').includes(c.alphaArt), 'the unfold reached the state mirror');
+      assert.ok(readFileSync(join(fx.viewsRoot, 'TreeView.jsonld'), 'utf-8').includes(c.alphaArt), 'the unfold reached the state mirror');
     });
 
     test('fold takes it out again', async () => {
@@ -313,7 +313,7 @@ describe('service: every op of handle()', () => {
       assert.equal((await reloaded<{ id: string }>({ op: 'zoom', ref: 'cmd_demo/beta.md', viewRef: 'rlv', flush: false, reload: false })).id, c.betaArt);
       assert.equal((await reloaded<{ id: string }>({ op: 'fold', ref: 'cmd_demo/alpha.md', viewRef: 'rlv', flush: false, reload: false })).id, c.alphaArt);
       assert.equal((await reloaded<string[]>({ op: 'tree', pathArg: 'cmd_demo/dup.md', noHolders: false, showTombstoned: false, reload: false }))[0], 'aperas://tree/cmd_demo/dup.md');
-      assert.equal(await reloaded({ op: 'path', idArg: c.betaSec, reload: false }), 'cmd_demo/beta.md/--beta/---beta-section');
+      assert.equal(await reloaded({ op: 'path', idArg: c.betaSec, reload: false }), 'aperas://tree/cmd_demo/beta.md/--beta/---beta-section');
       assert.equal((await reloaded<unknown[]>({ op: 'backlinks', pathArg: c.betaSec, includeText: false, reload: false })).length, 2);
       assert.equal((await reloaded<{ '@id': string }>({ op: 'show', pathArg: c.betaSec, reload: false }))['@id'], c.betaSec);
       assert.equal((await reloaded<{ lines: string[] }>({ op: 'resolve', paths: ['cmd_demo/beta.md'], createHolder: false, flush: false, reload: false })).lines.length, 1);
@@ -335,7 +335,7 @@ describe('service: every op of handle()', () => {
 
   describe('flush: true on every arm that takes it', () => {
     const blockDoc = (id: string): { title?: string; type?: string; tombstonedAt?: string } | undefined => (JSON.parse(readMirrorFile(iso, 'BlockNode')) as Array<{ '@id': string; title?: string; type?: string; tombstonedAt?: string }>).find((d) => d['@id'] === id);
-    const stateText = (): string => readFileSync(join(fx.apeironRoot, '.state', 'TreeView.jsonld'), 'utf-8');
+    const stateText = (): string => readFileSync(join(fx.viewsRoot, 'TreeView.jsonld'), 'utf-8');
 
     test('insert, retype and remove each write the mirror before they answer', async () => {
       const made = await call<{ lines: string[] }>({ op: 'insert', path: 'cmd_demo/dup.md/Dup', markdown: '## Flushed\n', flush: true, reload: false });

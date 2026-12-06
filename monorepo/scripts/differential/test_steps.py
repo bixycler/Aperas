@@ -26,7 +26,7 @@ class Steps(unittest.TestCase):
 
     def setUp(self):
         self.dir = scratch(self)
-        self.side = harness.Side("ref", harness.MONOREPO, self.dir, 2810, 509, "t")
+        self.side = harness.Side("ref", harness.MONOREPO, self.dir, 2810, 509, "t", project=False)
         os.makedirs(self.side.apeiron)
         os.makedirs(self.side.artifacts)
         self.docs = [{"@id": "BlockNode:00AAAAAAAAAAA", "@type": "BlockNode", "text": "one", "links": [{"@id": "BlockNode:00AAAAAAAAAAA:links:Link:00BBBBBBBBBBB", "@type": "Link", "target": "BlockNode:00CCCCCCCCCCC",
@@ -125,10 +125,13 @@ class StepsLive(th.LiveBase):
             self.assertTrue(os.path.isfile(os.path.join(self.out, "logs", side + ".service.log")))
         self.assertEqual(res["commands"][3]["thenFs"][0]["path"], "cmd_demo/after.md")
         self.assertEqual({k: v["count"] for k, v in res["retries"].items()}, {"ref": 0, "new": 0})
-        # the long interval is the new side's alone: its service reads it from the scratch config; the reference's has no such setting and no config
-        self.assertEqual(res["newConfig"]["graphs"], {"tree": {"flushIntervalMs": 3600000}})
+        # the long interval is the new side's alone: its service reads it from the record of its mirror in the scratch config; the "reference" of this live case runs the same code and has
+        # a scratch config of its own (the code requires one), without the interval; the real reference has no such setting
+        self.assertEqual(res["newConfig"]["graphs"], [{"apeiron": "./Apeiron", "artifacts": "./artifacts", "flushIntervalMs": 3600000}])
         self.assertIn("Flush intervals: tree 3600000 ms,", read(os.path.join(self.out, "logs", "new.service.log")))
-        self.assertFalse(os.path.exists(os.path.join(self.out, "ref", "aperas.config.json")))
+        with open(os.path.join(self.out, "ref", "aperas.config.json")) as h:
+            self.assertEqual(json.load(h)["graphs"], [{"apeiron": "./Apeiron", "artifacts": "./artifacts"}])
+        self.assertNotIn("Flush intervals: tree 3600000 ms,", read(os.path.join(self.out, "logs", "ref.service.log")))
         self.assertEqual(self.own_processes(), [])
 
     def test_a_hang_that_was_not_expected_and_a_command_that_follows_a_hang_are_problems(self):

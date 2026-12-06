@@ -7,6 +7,8 @@
               or lies inside the snapshot, a bad pair of ports, a bad list of commands and a code root without `tsx`
   Start       a start call that gave up early (the code's own client waits a few seconds of the wall clock) is waited out until the lock says ready,
               and a service that ends or never gets ready is still a failed start
+  ProjectGraphs  a copy of a snapshot in the older layout is put in the layout of the project graphs by `migrate-project-graphs.py` (dry run, apply, a second run that changes nothing), the
+              dump of that side is copied back into `.state/` as it is, `copy_side_legacy` gives the older layout again, and a tools directory without the script is refused
   Live        a run of the demo list on the demo snapshot, with the new code on both sides, ends with no process left, the working service
               untouched, the reference copy unmigrated and the new copy migrated; a command with a status other than the one expected fails the run
 
@@ -104,11 +106,16 @@ def run_cli(*args, **kw):
     return subprocess.run([sys.executable, HARNESS] + list(args), capture_output=True, text=True, stdin=subprocess.DEVNULL, env=env, timeout=kw.get("timeout", 120))
 
 
+# The port a fake working lock names unless a test says otherwise: the working service's real default, outside the pool of 2800 to 2899 that the sides of the tests claim from, so that no side
+# of any test can be given the port a fake lock names (the harness refuses a side on the port of a working lock).
+FAKE_WORKING_PORT = 2736
+
+
 def fake_lock(directory, **fields):
     """A working service's run directory (`<directory>/aperas`) with a lock that names `fields`; -> the run directory."""
     run = os.path.join(directory, "aperas")
     os.makedirs(run)
-    lock = {"pid": 2 ** 22 + 5, "socketPath": os.path.join(run, "apeironngn.sock"), "status": "ready", "apeironRoot": "/nowhere/Apeiron", "artifactsRoot": "/nowhere/artifacts", "httpPort": 2877}
+    lock = {"pid": 2 ** 22 + 5, "socketPath": os.path.join(run, "apeironngn.sock"), "status": "ready", "apeironRoot": "/nowhere/Apeiron", "artifactsRoot": "/nowhere/artifacts", "httpPort": FAKE_WORKING_PORT}
     lock.update(fields)
     with open(os.path.join(run, "apeironngn.lock"), "w") as h:
         json.dump(lock, h)
@@ -120,7 +127,7 @@ class Assertions(unittest.TestCase):
         self.out = scratch(self)
         self.world = harness.World(self.out, working_run_dirs=[], real_graph=os.path.join(self.out, "..", "no-such-real-graph"))
         self.ports = free_ports(2, 0, self)
-        self.ref = harness.Side("ref", harness.MONOREPO, self.out, self.ports[0], 509, "g")
+        self.ref = harness.Side("ref", harness.MONOREPO, self.out, self.ports[0], 509, "g", project=False)
         self.new = harness.Side("new", harness.MONOREPO, self.out, self.ports[1], 509, "g")
 
     def refused(self, side, pattern, world=None, others=()):
@@ -144,23 +151,91 @@ class Assertions(unittest.TestCase):
         self.refused(self.ref, "XDG_RUNTIME_DIR")
         self.ref.xdg_run = user
         self.ref.run_dir = os.path.join(user, "aperas")
+        self.ref.env["APERAS_RUNTIME_DIR"] = self.ref.run_dir
         self.refused(self.ref, "outside the output directory|working service's", harness.World(self.out, working_run_dirs=[self.ref.run_dir], real_graph="/nowhere"))
 
     def test_refuses_a_variable_that_is_not_the_sides_own(self):
-        for key in ("XDG_CONFIG_HOME", "APERAS_HTTP_PORT", "APERAS_APEIRON_ROOT", "APERAS_ARTIFACTS_ROOT"):
-            side = harness.Side("ref", harness.MONOREPO, self.out, self.ports[0], 509, "g")
+        for key in ("APERAS_RUNTIME_DIR", "XDG_CONFIG_HOME", "APERAS_HTTP_PORT") + harness.REFERENCE_ROOT_VARS:
+            side = harness.Side("ref", harness.MONOREPO, self.out, self.ports[0], 509, "g", project=False)
             side.env[key] = "/elsewhere"
             self.refused(side, key)
-        for key in ("APERAS_GRAPH_NAME", "APERAS_MACHINE_NUMBER"):
-            side = harness.Side("ref", harness.MONOREPO, self.out, self.ports[0], 509, "g")
+        for key in (harness.REFERENCE_NAME_VAR, "APERAS_MACHINE_NUMBER"):
+            side = harness.Side("ref", harness.MONOREPO, self.out, self.ports[0], 509, "g", project=False)
             del side.env[key]
             self.refused(side, key)
         self.ref.env["LD_LIBRARY_PATH"] = "/opt/lib"
         self.refused(self.ref, "LD_LIBRARY_PATH")
 
+    def test_the_side_of_the_new_code_names_its_graph_by_its_project_and_the_reference_by_its_roots(self):
+        """The kind of a side is the kind of its code: this checkout reads its project (`APERAS_CWD` and the config in the side's root), a code without that reads the reference's variables."""
+        self.assertTrue(harness.code_reads_project(harness.MONOREPO))
+        self.assertFalse(harness.code_reads_project(scratch(self)))
+        self.assertTrue(self.new.project)
+        self.assertFalse(self.ref.project)
+        self.assertEqual(self.new.graph_env(), {harness.NEW_CWD_VAR: self.new.root})
+        for key in harness.REFERENCE_ROOT_VARS + (harness.REFERENCE_NAME_VAR,):
+            self.assertNotIn(key, self.new.env)
+        self.assertEqual(self.new.env[harness.NEW_CWD_VAR], self.new.root)
+        self.assertEqual(self.new.needles()[0], harness.NEW_CWD_VAR + "=" + self.new.root)
+        self.assertEqual(self.ref.graph_env(), {harness.REFERENCE_ROOT_VARS[0]: self.ref.apeiron, harness.REFERENCE_ROOT_VARS[1]: self.ref.artifacts, harness.REFERENCE_NAME_VAR: "g"})
+        self.assertNotIn(harness.NEW_CWD_VAR, self.ref.env)
+        self.assertEqual(self.ref.needles()[0], harness.REFERENCE_ROOT_VARS[0] + "=" + self.ref.apeiron)
+        # a caller's own APERAS_CWD or reference variables never reach a side
+        with mock.patch.dict(os.environ, {harness.NEW_CWD_VAR: "/elsewhere", harness.REFERENCE_ROOT_VARS[0]: "/elsewhere/Apeiron"}):
+            side = harness.Side("new", harness.MONOREPO, self.out, self.ports[1], 509, "g")
+        self.assertEqual(side.env[harness.NEW_CWD_VAR], side.root)
+        self.assertNotIn(harness.REFERENCE_ROOT_VARS[0], side.env)
+
+    def test_refuses_a_new_side_whose_project_directory_is_not_its_own_or_that_still_holds_a_variable_of_the_reference(self):
+        side = harness.Side("new", harness.MONOREPO, self.out, self.ports[1], 509, "g")
+        side.env[harness.NEW_CWD_VAR] = "/elsewhere"
+        self.refused(side, harness.NEW_CWD_VAR)
+        del side.env[harness.NEW_CWD_VAR]
+        self.refused(side, harness.NEW_CWD_VAR)
+        for key in harness.REFERENCE_ROOT_VARS + (harness.REFERENCE_NAME_VAR,):
+            side = harness.Side("new", harness.MONOREPO, self.out, self.ports[1], 509, "g")
+            side.env[key] = "/x"
+            self.refused(side, "%s is set in the environment of code that has retired it" % key)
+
+    def test_the_new_side_must_hold_the_scratch_config_the_harness_wrote(self):
+        side = harness.Side("new", harness.MONOREPO, self.out, self.ports[1], 509, "g")
+        os.makedirs(side.root)
+        with self.assertRaisesRegex(harness.Refusal, "not the scratch config"):
+            harness.assert_config(side)   # none yet
+        snap = scratch(self)
+        harness.place_config(side, snap)
+        harness.assert_config(side)
+        for bad in ({"projectId": "other.test", "graphs": [{"apeiron": "./Apeiron", "artifacts": "./artifacts"}]},
+                    {"projectId": harness.PROJECT_ID, "graphs": [{"apeiron": "../elsewhere/Apeiron", "artifacts": "./artifacts"}]},
+                    {"projectId": harness.PROJECT_ID, "graphs": [{"apeiron": "./Apeiron", "artifacts": "./artifacts"}, {"apeiron": "./B", "artifacts": ""}]}):
+            with open(side.config_path(), "w") as h:
+                json.dump(bad, h)
+            with self.assertRaisesRegex(harness.Refusal, "not the scratch config"):
+                harness.assert_config(side)
+        harness.assert_config(self.ref)   # the reference has no such config to check
+
+    def test_the_lock_of_a_side_is_its_own_by_its_project_and_pair_or_by_its_roots(self):
+        pairs = self.new.pairs()
+        self.assertEqual([p["artifacts"] for p in pairs], [os.path.realpath(self.new.artifacts), os.path.realpath(self.new.threads_artifacts), ""], "the content mirror, the threads graph, the views graph")
+        self.assertTrue(harness.lock_names_side({"projectId": harness.PROJECT_ID, "pairs": pairs}, self.new))
+        self.assertFalse(harness.lock_names_side({"projectId": "other.test", "pairs": pairs}, self.new))
+        self.assertFalse(harness.lock_names_side({"projectId": harness.PROJECT_ID, "pairs": [dict(pairs[0], apeiron="/x")] + pairs[1:]}, self.new))
+        self.assertFalse(harness.lock_names_side({"projectId": harness.PROJECT_ID, "pairs": pairs[:1]}, self.new), "a lock without the project graphs is another project's")
+        self.assertFalse(harness.lock_names_side({"apeironRoot": self.new.apeiron, "artifactsRoot": self.new.artifacts}, self.new), "the roots of the reference's lock do not name a project")
+        self.assertTrue(harness.lock_names_side({"apeironRoot": self.ref.apeiron, "artifactsRoot": self.ref.artifacts}, self.ref))
+        self.assertFalse(harness.lock_names_side({"projectId": harness.PROJECT_ID, "pairs": pairs}, self.ref))
+
+    def test_the_live_roots_of_a_working_lock_include_the_pairs_of_a_project(self):
+        run = fake_lock(os.path.join(self.out, "w"), pairs=[{"apeiron": "/live/A", "artifacts": "/live/a"}, {"apeiron": "/live/V", "artifacts": ""}], projectId="live.prj")
+        roots = harness.World(self.out, working_run_dirs=[run], real_graph="/nowhere").live_roots()
+        self.assertTrue({"/live/A", "/live/a", "/live/V"} <= set(roots))
+        self.assertNotIn("", roots)
+        self.refused(self.new, "live root", harness.World(self.out, working_run_dirs=[fake_lock(os.path.join(self.out, "w2"), pairs=[{"apeiron": self.new.apeiron, "artifacts": ""}])], real_graph="/nowhere"))
+
     def test_refuses_a_port_that_is_not_free_or_not_ours(self):
+        self.assertNotIn(FAKE_WORKING_PORT, range(harness.PORT_RANGE[0], harness.PORT_RANGE[1] + 1), "the port a fake working lock names is outside the pool the sides of the tests claim from")
         for port, pattern in ((harness.WORKING_PORT, "outside|working service's"), (2900, "outside"), (80, "outside"), (harness.PORT_RANGE[0] - 1, "outside")):
-            side = harness.Side("ref", harness.MONOREPO, self.out, port, 509, "g")
+            side = harness.Side("ref", harness.MONOREPO, self.out, port, 509, "g", project=False)
             self.refused(side, pattern)
         # The port a working service's lock names, whatever it is.
         port = self.ports[0]
@@ -178,9 +253,9 @@ class Assertions(unittest.TestCase):
     def test_refuses_the_live_roots_and_the_real_graph(self):
         real = os.path.join(self.out, "live-graph")
         for root_field in ("apeiron", "artifacts"):
-            side = harness.Side("ref", harness.MONOREPO, self.out, self.ports[0], 509, "g")
+            side = harness.Side("ref", harness.MONOREPO, self.out, self.ports[0], 509, "g", project=False)
             setattr(side, root_field, os.path.join(real, "Apeiron" if root_field == "apeiron" else "artifacts"))
-            side.env["APERAS_APEIRON_ROOT"], side.env["APERAS_ARTIFACTS_ROOT"] = side.apeiron, side.artifacts
+            side.env[harness.REFERENCE_ROOT_VARS[0]], side.env[harness.REFERENCE_ROOT_VARS[1]] = side.apeiron, side.artifacts
             self.refused(side, "live root|outside", harness.World(self.out, working_run_dirs=[], real_graph=real))
         # A real graph that holds the side's roots, and the roots a working service's lock names.
         self.refused(self.ref, "live root", harness.World(self.out, working_run_dirs=[], real_graph=self.out))
@@ -190,20 +265,20 @@ class Assertions(unittest.TestCase):
             shutil.rmtree(os.path.join(self.out, "w"))
 
     def test_refuses_the_real_graph_beside_this_checkout_by_default(self):
-        side = harness.Side("ref", harness.MONOREPO, self.out, self.ports[0], 509, "g")
+        side = harness.Side("ref", harness.MONOREPO, self.out, self.ports[0], 509, "g", project=False)
         side.apeiron = os.path.join(harness.REAL_GRAPH, "Apeiron")
-        side.env["APERAS_APEIRON_ROOT"] = side.apeiron
+        side.env[harness.REFERENCE_ROOT_VARS[0]] = side.apeiron
         self.refused(side, "live root|outside", harness.World(self.out, working_run_dirs=[]))
 
     def test_refuses_roots_and_run_directories_outside_the_output_directory(self):
         elsewhere = scratch(self)
-        side = harness.Side("ref", harness.MONOREPO, elsewhere, self.ports[0], 509, "g")
+        side = harness.Side("ref", harness.MONOREPO, elsewhere, self.ports[0], 509, "g", project=False)
         self.refused(side, "outside the output directory")
 
     def test_refuses_a_root_outside_the_output_directory_that_is_not_a_live_one(self):
         elsewhere = scratch(self)
-        for field, var in (("apeiron", "APERAS_APEIRON_ROOT"), ("artifacts", "APERAS_ARTIFACTS_ROOT")):
-            side = harness.Side("ref", harness.MONOREPO, self.out, self.ports[0], 509, "g")
+        for field, var in zip(("apeiron", "artifacts"), harness.REFERENCE_ROOT_VARS):
+            side = harness.Side("ref", harness.MONOREPO, self.out, self.ports[0], 509, "g", project=False)
             setattr(side, field, os.path.join(elsewhere, field))
             side.env[var] = os.path.join(elsewhere, field)
             self.refused(side, "root .* outside the output directory")
@@ -218,7 +293,7 @@ class Assertions(unittest.TestCase):
             h.write("{}")
         self.refused(self.ref, "lock exists")
         os.remove(os.path.join(self.ref.run_dir, "apeironngn.lock"))
-        env = dict(os.environ, APERAS_APEIRON_ROOT=self.ref.apeiron)
+        env = dict(os.environ, **{harness.REFERENCE_ROOT_VARS[0]: self.ref.apeiron})
         p = subprocess.Popen(["sleep", "30"], env=env)
         self.addCleanup(p.wait)
         self.addCleanup(p.kill)
@@ -226,7 +301,7 @@ class Assertions(unittest.TestCase):
 
     def test_refuses_a_socket_path_that_is_too_long(self):
         long_out = os.path.join(self.out, "x" * 90)
-        side = harness.Side("ref", harness.MONOREPO, long_out, self.ports[0], 509, "g")
+        side = harness.Side("ref", harness.MONOREPO, long_out, self.ports[0], 509, "g", project=False)
         self.refused(side, "socket path", harness.World(long_out, working_run_dirs=[], real_graph="/nowhere"))
 
     def test_never_signals_a_process_that_is_not_the_services_of_the_side(self):
@@ -366,12 +441,95 @@ class Cli(unittest.TestCase):
         self.assertEqual(run_cli("--demo-snapshot", os.path.join(self.dir, "fresh")).returncode, 0)
 
 
+def older_root(directory):
+    """A project directory in the older layout: the main graph, a threads graph in `Apeiron/.state/` (one thread document under the `.threads` folder, which the root folder of the main graph lists), a view and a projection."""
+    def w(rel, docs):
+        os.makedirs(os.path.dirname(os.path.join(directory, rel)), exist_ok=True)
+        with open(os.path.join(directory, rel), "w", encoding="utf-8") as h:
+            h.write(json.dumps(docs, indent=2, ensure_ascii=False) + "\n")
+    root, hold, art, blk = "FolderNode:00R0000000001", "FolderNode:00R0000000002", "ArtifactNode:00R0000000003", "BlockNode:00R0000000004"
+    w("Apeiron/FolderNode.jsonld", [{"@id": root, "@type": "FolderNode", "title": "Artifacts", "path": ".", "children": [hold]}])
+    for kind in ("ArtifactNode", "BlockNode", "Profile"):
+        w("Apeiron/%s.jsonld" % kind, [])
+    w("Apeiron/.state/FolderNode.jsonld", [{"@id": hold, "@type": "FolderNode", "holder": True, "title": ".threads", "parent": root, "path": ".threads", "children": [art]}])
+    w("Apeiron/.state/ArtifactNode.jsonld", [{"@id": art, "@type": "ArtifactNode", "title": "coder.md", "parent": hold, "children": [blk], "path": ".threads/coder.md"}])
+    w("Apeiron/.state/BlockNode.jsonld", [{"@id": blk, "@type": "BlockNode", "title": "# Coder thread", "parent": art, "type": "heading", "children": []}])
+    w("Apeiron/.state/TreeView.jsonld", [{"@id": "TreeView:00R0000000005", "@type": "TreeView", "profile": "Profile:00CA03JXD8000", "name": "default", "unfolds": [art], "root": art}])
+    os.makedirs(os.path.join(directory, "artifacts", ".threads"), exist_ok=True)
+    with open(os.path.join(directory, "artifacts", ".threads", "coder.md"), "w", encoding="utf-8") as h:
+        h.write("# Coder thread\n")
+    with open(os.path.join(directory, "aperas.config.json"), "w", encoding="utf-8") as h:
+        json.dump({"projectId": "older.test", "graphs": [{"apeiron": "./Apeiron", "artifacts": "./artifacts"}]}, h)
+
+
+class ProjectGraphs(unittest.TestCase):
+    def side(self):
+        from types import SimpleNamespace
+        root = os.path.join(scratch(self), "new")
+        older_root(root)
+        return SimpleNamespace(name="new", project=True, root=root, apeiron=os.path.join(root, "Apeiron"), artifacts=os.path.join(root, "artifacts"),
+                               threads_apeiron=os.path.join(root, ".threads", "Apeiron"), views=os.path.join(root, ".views"))
+
+    def test_the_copy_is_moved_by_the_script_and_the_second_run_changes_nothing(self):
+        side = self.side()
+        got = harness.migrate_project_graphs(side, HERE + "/..")
+        self.assertEqual({k: v["status"] for k, v in got.items()}, {"dry": 0, "apply": 0, "again": 0})
+        self.assertIn("MIGRATION: dry run, nothing written", got["dry"]["stdout"])
+        self.assertIn("MIGRATION: done", got["apply"]["stdout"])
+        self.assertIn("MIGRATION: nothing to do", got["again"]["stdout"])
+        self.assertEqual(sorted(os.listdir(side.threads_apeiron)), ["ArtifactNode.jsonld", "BlockNode.jsonld", "FolderNode.jsonld"])
+        self.assertTrue(os.path.isfile(os.path.join(side.views, "TreeView.jsonld")))
+        self.assertTrue(os.path.isfile(os.path.join(side.root, ".threads", "artifacts", "coder.md")))
+        self.assertEqual(json.loads(read(os.path.join(side.threads_apeiron, "ArtifactNode.jsonld")))[0]["path"], "coder.md")
+        self.assertFalse(os.path.exists(os.path.join(side.apeiron, ".state", "BlockNode.jsonld")))
+
+    def test_the_reference_code_keeps_the_older_layout(self):
+        side = self.side()
+        side.project = False
+        self.assertIsNone(harness.migrate_project_graphs(side, HERE + "/.."))
+        self.assertTrue(os.path.isfile(os.path.join(side.apeiron, ".state", "BlockNode.jsonld")))
+
+    def test_a_failure_of_the_script_is_a_failure_of_the_run(self):
+        side = self.side()
+        with open(os.path.join(side.apeiron, ".state", "stray.jsonld"), "w") as h:
+            h.write("[]")
+        with self.assertRaises(harness.Failure) as e:
+            harness.migrate_project_graphs(side, HERE + "/..")
+        self.assertIn("ended with status 2", str(e.exception))
+        self.assertTrue(os.path.isfile(os.path.join(side.apeiron, ".state", "BlockNode.jsonld")), "nothing was moved")
+
+    def test_a_dump_is_copied_back_into_state_as_it_is_and_the_older_layout_is_made_again_for_a_snapshot(self):
+        side = self.side()
+        before = {f: read(os.path.join(side.apeiron, f)) for f in ("FolderNode.jsonld", ".state/FolderNode.jsonld", ".state/ArtifactNode.jsonld", ".state/BlockNode.jsonld", ".state/TreeView.jsonld")}
+        harness.migrate_project_graphs(side, HERE + "/..")
+        dump = os.path.join(scratch(self), "dump")
+        harness.copy_side_apeiron(side, dump)
+        self.assertEqual(json.loads(read(os.path.join(dump, ".state", "ArtifactNode.jsonld")))[0]["path"], "coder.md", "the dump keeps what the script wrote")
+        self.assertEqual(json.loads(read(os.path.join(dump, ".state", "FolderNode.jsonld")))[0]["path"], ".")
+        legacy = os.path.join(scratch(self), "legacy")
+        harness.copy_side_legacy(side, legacy)
+        for f, text in before.items():
+            self.assertEqual(read(os.path.join(legacy, f)), text, f)
+
+    def test_a_tools_directory_without_the_script_is_refused(self):
+        tools = os.path.join(scratch(self), "tools")
+        os.makedirs(tools)
+        shutil.copy(os.path.join(HERE, "..", "migrate-mirror.py"), tools)
+        snap = os.path.join(scratch(self), "snap")
+        harness.write_demo_snapshot(snap)
+        out = os.path.join(scratch(self), "out")
+        r = run_cli("--snapshot", snap, "--out", out, "--commands", DEMO_LIST, "--ports", "2890,2891", "--tools", tools)
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("migrate-project-graphs.py is not in", r.stderr)
+        self.assertFalse(os.path.exists(out))
+
+
 class Start(unittest.TestCase):
     """The wait for a service the code's own start call gave up on: no process is started, the run of `aperas` and the checks of the pid are replaced."""
 
     def setUp(self):
         self.dir = scratch(self)
-        self.side = harness.Side("ref", harness.MONOREPO, os.path.join(self.dir, "out"), 2800, 509, "g")
+        self.side = harness.Side("ref", harness.MONOREPO, os.path.join(self.dir, "out"), 2800, 509, "g", project=False)
         os.makedirs(self.side.run_dir)
         self.lock_path = os.path.join(self.side.run_dir, "apeironngn.lock")
         for name, value in (("assert_isolated", lambda *a: None), ("verify_ours", lambda *a: None)):
@@ -524,7 +682,7 @@ class Live(LiveBase):
         stand_in = subprocess.Popen(["sleep", "3"])
         self.addCleanup(stand_in.wait)
         self.addCleanup(stand_in.kill)
-        fake_lock(working, pid=stand_in.pid, httpPort=2876)
+        fake_lock(working, pid=stand_in.pid)
         path = os.path.join(self.dir, "list.json")
         with open(path, "w") as h:
             json.dump({"final_flush": False, "commands": [{"name": "wait", "wait": 5}, {"name": "tree", "args": ["tree", "cmd_demo/none.md"], "status": 1}]}, h)

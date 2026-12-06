@@ -15,12 +15,76 @@ import { connect } from 'node:net';
 import { existsSync, readFileSync } from 'node:fs';
 import { resolve, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { getSocketPath, getRunDir, readLock, isProcessAlive, type LockInfo } from './serviceLock';
-import { encodeMessage, decodeMessage, CONFLICT_RESOLUTION_HINT, START_ANYWAY_ENV, type ServiceRequest, type ServiceResponse } from './serviceProtocol';
+import { graphsOfProject, resolveProjectConfig, resolveServiceSettings, type ProjectConfig } from '@aperas/core/graphConfig';
+import { getSocketPath, getRunDir, readLock, isProcessAlive, realPairs, type LockInfo } from './serviceLock';
+import { encodeMessage, decodeMessage, identityDifference, hasProjectIdentity, sortedPairs, CONFLICT_RESOLUTION_HINT, START_ANYWAY_ENV, PROTOCOL, type ClientIdentity, type GraphPair, type ProjectIdentity, type ServiceEnvelope, type ServiceIdentity, type ServiceRequest, type ServiceResponse } from './serviceProtocol';
 import { computeCodeFingerprint } from './codeVersion';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const PING_TIMEOUT_MS = 300;
+
+// -- The handshake (design/packaging.md, "The service's identity and the handshake") ----------------------------------------------------------------------
+
+/** The pairs of a project config: for each content mirror, then the threads graph, then the views graph, its `apeiron` and `artifacts` directories (`artifacts` "" for a graph with no projection), as the config names them. */
+export function pairsOf(project: ProjectConfig): GraphPair[] {
+  return graphsOfProject(project).map((m) => ({ apeiron: m.apeiron, artifacts: m.artifacts ?? '' }));
+}
+
+/** The identity of the project a config describes: its `projectId` and the real paths of its pairs, resolved through symlinks. */
+export function projectIdentityOf(project: ProjectConfig): ProjectIdentity {
+  return { projectId: project.projectId, pairs: realPairs(pairsOf(project)) };
+}
+
+/** What this process says of itself on every request: the identity of the project it resolved from the caller's directory, and the protocol it speaks. */
+export function clientIdentity(): ClientIdentity {
+  return { ...projectIdentityOf(resolveProjectConfig()), protocol: PROTOCOL };
+}
+
+/** Whether two identities name one project: the same project id and the same set of real pairs, whatever the order. */
+export function sameProject(a: ProjectIdentity, b: ProjectIdentity): boolean {
+  return identityDifference(a, b) === null;
+}
+
+/** A service refused by the handshake: it serves another project, or runs code that does not take part in it. The command does not run; the message says what to do. */
+export class HandshakeRefusal extends Error {}
+
+/** The words for a service that serves another project than this command resolved: the run directory, the config this command found, both identities with the difference named, and the setting that gives this project a service of its own. */
+export function otherProjectMessage(served: ProjectIdentity, mine: ProjectIdentity = clientIdentity()): string {
+  const settings = resolveServiceSettings();
+  const show = (id: ProjectIdentity): string => `project ${id.projectId} (${sortedPairs(id.pairs).map((p) => `${p.apeiron}, artifacts ${p.artifacts === '' ? 'none' : p.artifacts}`).join('; ')})`;
+  return `the service in ${getRunDir()} serves ${show(served)}; this command resolved ${show(mine)} from ${settings.configPath}: ${identityDifference(served, mine, { served: 'the service', other: 'this command' })}; set runtimeDir or httpPort in ${settings.configPath} to give this project a service of its own`;
+}
+
+/** The words for a service whose lock or answer lacks the identity: it was started by older code. */
+export const OLDER_SERVICE_MESSAGE = `the service in the run directory runs older code, which does not say which project it serves; restart it: aperas service restart`;
+
+/** The identity a lock names (pairs as real paths), or null for a lock written by older code, which lacks the fields. */
+export function lockIdentity(lock: LockInfo): ProjectIdentity | null {
+  if (!hasProjectIdentity(lock)) return null;
+  return { projectId: lock.projectId, pairs: realPairs(lock.pairs) };
+}
+
+/** Throws `HandshakeRefusal` unless the lock names a service of this command's project: what `start` checks before joining a start or a wait, and `stop` and `restart` before the
+ *  SIGTERM. A lock without the fields is a service of older code, whose project cannot be told: it may be stopped, and the ping refuses it before any command. The code the
+ *  service runs is not checked here either: a service of older code on the same project may be stopped. */
+export function assertLockIsMine(lock: LockInfo, mine: ProjectIdentity = clientIdentity()): void {
+  const served = lockIdentity(lock);
+  if (served !== null && !sameProject(served, mine)) throw new HandshakeRefusal(otherProjectMessage(served, mine));
+}
+
+/** The identity a `ping` answer carries, checked against this client: throws `HandshakeRefusal` for an answer without the fields (older code), another protocol or another project. */
+function checkedIdentity(res: ServiceResponse, mine: ClientIdentity): ServiceIdentity {
+  if (!res.ok) {
+    if (res.refused === 'protocol' && res.service) throw new HandshakeRefusal(hasProjectIdentity(res.service) ? (sameProject(res.service, mine) ? `the service refused this command: ${res.error}` : otherProjectMessage(res.service, mine)) : OLDER_SERVICE_MESSAGE);
+    throw new HandshakeRefusal(`the service refused the ping: ${res.error}`);
+  }
+  const id = res.result as Partial<ServiceIdentity> | undefined;
+  if (!id || typeof id.protocol !== 'number' || !hasProjectIdentity(id)) throw new HandshakeRefusal(OLDER_SERVICE_MESSAGE);
+  const served = id as ServiceIdentity;
+  if (served.protocol !== PROTOCOL) throw new HandshakeRefusal(`the service in ${getRunDir()} speaks protocol ${served.protocol} and this command protocol ${PROTOCOL}; restart it from this code: aperas service restart`);
+  if (!sameProject(served, mine)) throw new HandshakeRefusal(otherProjectMessage(served, mine));
+  return served;
+}
 /** How long a start waits for the lock to say `ready` when `APERAS_READY_TIMEOUT_MS` does not say: a service on a large mirror, or on a loaded machine, takes far longer than a few seconds, and a wait that gives up first reports a failure of a start that is going well. */
 export const DEFAULT_READY_TIMEOUT_MS = 180_000;
 /** How often the wait says that the service is still starting. */
@@ -37,7 +101,9 @@ function sleep(ms: number): Promise<void> {
   return new Promise((r) => setTimeout(r, ms));
 }
 
-function sendRaw(req: ServiceRequest, timeoutMs: number): Promise<ServiceResponse> {
+/** One request on the socket, in its envelope (`client`: this process's identity, which the service checks before the op). */
+function sendRaw(req: ServiceRequest, timeoutMs: number, client: ClientIdentity = clientIdentity()): Promise<ServiceResponse> {
+  const envelope: ServiceEnvelope = { ...req, client };
   return new Promise((resolvePromise, reject) => {
     const socket = connect(getSocketPath());
     // Decoded by the socket itself, which keeps the bytes of a character cut between two chunks until the rest arrives; `chunk.toString()` on each chunk would print U+FFFD for each half.
@@ -50,7 +116,7 @@ function sendRaw(req: ServiceRequest, timeoutMs: number): Promise<ServiceRespons
       socket.destroy();
       reject(new Error('ApeironNgn service request timed out'));
     }, timeoutMs) : null;
-    socket.on('connect', () => socket.write(encodeMessage(req)));
+    socket.on('connect', () => socket.write(encodeMessage(envelope)));
     socket.on('data', (chunk) => {
       if (settled) return;
       buffer += chunk;
@@ -90,21 +156,35 @@ function warnIfCodeStale(res: ServiceResponse): void {
   }
 }
 
-export async function ping(): Promise<boolean> {
+/** The handshake: one ping, answered within `PING_TIMEOUT_MS`. Null when nothing answers (no service, or one too busy to answer in time); the service's identity when one answers and
+ *  it is this command's project at this protocol (with the staleness note when its code is older than the source); `HandshakeRefusal` thrown when one answers and it is another project,
+ *  another protocol, or older code without the fields. Every path to a command goes through it (`ensureServiceRunning`, `waitForReady`, `runStart`), so no command runs against the
+ *  wrong service. */
+export async function pingIdentity(): Promise<ServiceIdentity | null> {
+  const mine = clientIdentity();
+  let res: ServiceResponse;
   try {
-    const res = await sendRaw({ op: 'ping' }, PING_TIMEOUT_MS);
-    warnIfCodeStale(res);
-    return res.ok === true;
+    res = await sendRaw({ op: 'ping' }, PING_TIMEOUT_MS, mine);
   } catch {
-    return false;
+    return null;
   }
+  const id = checkedIdentity(res, mine);
+  warnIfCodeStale(res);
+  return id;
 }
 
-/** One ping, for a reader that only looks (`aperas service status`): the answer of a service that replies within `PING_TIMEOUT_MS`, else null. It prints nothing, unlike `ping`, which warns of stale code. */
-export async function pingAnswer(): Promise<{ codeFingerprint?: string } | null> {
+/** Whether a service of this command's project answers (`pingIdentity`); throws `HandshakeRefusal` when one of another project or of older code does. */
+export async function ping(): Promise<boolean> {
+  return (await pingIdentity()) !== null;
+}
+
+/** One ping, for a reader that only looks (`aperas service status`): what a service that replies within `PING_TIMEOUT_MS` says of itself, checked against nothing, else null. A service
+ *  that refuses this caller (another project) still answered: its identity comes from the refusal. Older code answers with the fingerprint alone. It prints nothing, unlike `ping`. */
+export async function pingAnswer(): Promise<Partial<ServiceIdentity> | null> {
   try {
     const res = await sendRaw({ op: 'ping' }, PING_TIMEOUT_MS);
-    return res.ok === true ? { codeFingerprint: (res.result as { codeFingerprint?: string } | undefined)?.codeFingerprint } : null;
+    if (res.ok) return (res.result as Partial<ServiceIdentity> | undefined) ?? {};
+    return res.refused === 'protocol' ? (res.service ?? {}) : null;
   } catch {
     return null;
   }
@@ -172,14 +252,12 @@ export async function waitForReady(options: { timeoutMs?: number; noteEveryMs?: 
   throw new Error(`ApeironNgn service did not become ready in time: it is still ${last.status === 'starting' ? 'starting' : 'not answering'} after ${secs} s (process ${last.pid} lives, the lock says "${last.status}"). It is left running; try again once it is up, see service.log in the run directory, or set APERAS_READY_TIMEOUT_MS (milliseconds) for a longer wait.`);
 }
 
-/** Spawns the actual long-lived service process, bound to `apeironRoot`/`artifactsRoot` for its
- *  whole lifetime — passed as `APERAS_APEIRON_ROOT`/`APERAS_ARTIFACTS_ROOT` in its environment
- *  rather than relying on the child's own `process.cwd()`. Every function that calls
- *  `getApeironExportDir()`/`getArtifactsDir()` with no argument, anywhere in this process (however
- *  deep — `service/service.ts`'s own `main()`, but also `runTrack`/`runIngest`/`runProject` and
- *  the shared `shell/artifacts.ts`/`folders.ts`/`node.ts` helpers underneath them), sees these
- *  env vars via `resolveEffectiveApeironRoot`/`resolveEffectiveArtifactsRoot`'s own default
- *  resolution (`graphConfig.ts`) — no signature threading needed anywhere else. Two shapes,
+/** Spawns the actual long-lived service process, for the project whose config is in `projectDir`, for its whole lifetime. The service is not started in the project's
+ *  directory, so the client hands the project on to it: `APERAS_CWD` is set to the directory of the config the claimer found, and the service finds the same config through the same
+ *  function (`resolveProjectConfig`) — no roots and no name are passed. Every function that calls `getArtifactsDir()` with no argument, anywhere in the service process (however
+ *  deep — `service/service.ts`'s own `main()`, but also `runTrack`/`runIngest`/`runProject` and the shared `shell/artifacts.ts`/`folders.ts`/`node.ts` helpers underneath them),
+ *  resolves the same config by its default. The settings the claimer resolved ride in the environment, so that the service writes its lock where the claimer and every later
+ *  client look: `APERAS_HTTP_PORT` and `APERAS_RUNTIME_DIR`. Two shapes,
  *  distinguished by whether `service.ts` still exists as its own file next to this one:
  *  - **Dev** (running from real source, `service.ts` present): spawn `tsx service.ts` directly.
  *  - **Built** (a single bundled `aperas.js`, `esbuild`-inlined — `service.ts` has no file of its
@@ -187,13 +265,13 @@ export async function waitForReady(options: { timeoutMs?: number; noteEveryMs?: 
  *    bundle itself — it's the only entrypoint that exists once built) with plain `node` and the
  *    hidden `--__service` flag `aperas.ts`'s own `main()` checks for first, before normal verb
  *    dispatch. */
-export function spawnService(apeironRoot: string, artifactsRoot: string, httpPort: number, graphName?: string, startAnyway = false): number | undefined {
+export function spawnService(projectDir: string, httpPort: number, startAnyway = false): number | undefined {
   const env = {
     ...process.env,
-    APERAS_APEIRON_ROOT: apeironRoot,
-    APERAS_ARTIFACTS_ROOT: artifactsRoot,
+    APERAS_CWD: projectDir,
     APERAS_HTTP_PORT: String(httpPort),
-    ...(graphName ? { APERAS_GRAPH_NAME: graphName } : {}),
+    // The run directory the claimer resolved (its config, or the default of its project): the service must write its lock where the claimer and every later client look.
+    APERAS_RUNTIME_DIR: getRunDir(),
     ...(startAnyway ? { [START_ANYWAY_ENV]: '1' } : {}),
   };
   if (!startAnyway) delete env[START_ANYWAY_ENV]; // a service started without the option does not inherit it from the caller's environment
@@ -227,6 +305,7 @@ export async function ensureServiceRunning(): Promise<void> {
   if (await ping()) return;
   const lock = readLock();
   if (lock && isProcessAlive(lock.pid)) { // a service on its way up, or one too busy to answer the ping: wait for it, as a start does; a lock whose process lives is never "no service"
+    assertLockIsMine(lock); // but never another project's: its start is not joined and its answer is not waited for
     await waitForReady();
     return;
   }
@@ -243,7 +322,7 @@ export async function ensureServiceRunning(): Promise<void> {
 function reportStanding(res: Extract<ServiceResponse, { ok: true }>): void {
   if (res.conflict) {
     if (res.conflict.content) console.error(`[ApeironNgn service] UNRESOLVED CONFLICT (content mirror): ${res.conflict.content}`);
-    if (res.conflict.state) console.error(`[ApeironNgn service] UNRESOLVED CONFLICT (.state mirror): ${res.conflict.state}`);
+    if (res.conflict.state) console.error(`[ApeironNgn service] UNRESOLVED CONFLICT (project graphs): ${res.conflict.state}`);
     console.error(`[ApeironNgn service] ${CONFLICT_RESOLUTION_HINT}`);
   }
   // Same channel, same reason (see this function's own doc comment): a link that lost its

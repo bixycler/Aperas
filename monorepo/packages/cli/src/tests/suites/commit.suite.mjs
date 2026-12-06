@@ -1,5 +1,5 @@
 // Run before a commit: `essential` and every other fast test file that runs on a tiny store. The seeded model files
-// are in `models`; the runner's own test is in `tools`; the rehearsal and the smoke list of the cutover are in `cutover`; the tests of the differential run (`differential/`), which run Python, are in `differential`; every test file outside the corpus is in exactly one of the five.
+// are in `models`; the files of `service/` that start and stop services and look at the service, its lock, its settings, its handshake and its status are in `service`; the runner's own test is in `tools`; the rehearsal and the smoke list of the cutover are in `cutover`; the tests of the differential run (`differential/`), which run Python, are in `differential`; every test file outside the corpus is in exactly one of the six.
 import { defineSuite } from '../support/suite.mjs';
 
 export default defineSuite(import.meta.url, [
@@ -36,7 +36,11 @@ export default defineSuite(import.meta.url, [
   '../mirror/load.test.ts',
   '../mirror/files.test.ts',
   '../mirror/settings.test.ts',
+  '../mirror/callerDirectory.test.ts',
   '../mirror/graphOfPath.test.ts',
+  '../mirror/alias.test.ts',
+  '../mirror/severalMirrors.test.ts',
+  '../mirror/legacyState.test.ts',
   '../lookups/maps.test.ts',
   '../commands/render.test.ts',
   '../commands/resolve.test.ts',
@@ -50,22 +54,19 @@ export default defineSuite(import.meta.url, [
   '../commands/track.test.ts',
   '../commands/project.test.ts',
   '../commands/ingest.test.ts',
+  '../commands/init.test.ts',
+  '../commands/skillInstall.test.ts',
   '../shell/db.test.ts',
   '../shell/version.test.ts',
   '../shell/buildPlan.test.ts',
-  '../service/lifecycle.test.ts',
   '../service/flush.test.ts',
   '../service/ops.test.ts',
   '../service/refusal.test.ts',
   '../service/refusalLength.test.ts',
   '../service/refusedLeavesNothing.test.ts',
-  '../service/startWait.test.ts',
-  '../service/startupSweep.test.ts',
-  '../service/port.test.ts',
-  '../service/busy.test.ts',
-  '../service/status.test.ts',
   '../service/noGraph.test.ts',
   '../service/splitCharacter.test.ts',
   '../service/splitRequest.test.ts',
+  '../service/mirrorLockRules.test.ts',
   '../runner/suites.test.ts',
 ], 60);

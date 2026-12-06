@@ -24,7 +24,7 @@ export function runShow(store: Db, pathArg: string): Record<string, unknown> {
   const id = resolveDeepPath(store, pathArg);
   if (!id) throw new Error(`'${pathArg}' isn't a tracked artifact/folder path, deep path, bare node code, or full node id.`);
   if (!nodeExists(store, id)) throw new Error(`Node '${id}' not found.`);
-  return documentOf(store.engine, graphOfId(store, id)!, id, store.graphs)!;
+  return documentOf(store.engine, graphOfId(store, id)!, id)!;
 }
 
 export async function main(): Promise<void> {

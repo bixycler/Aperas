@@ -3,13 +3,14 @@
 
   Retry   a call that ends with exactly the client's `No ApeironNgn service running` while the side's service is alive did not run, and is made again after a wait for a ping (at most
           `MAX_RETRIES` times) and recorded; any other answer, a side with no process and a call that timed out are not made again; the edits of `then_fs` follow the last call at once
-  Config  the new side's scratch `aperas.config.json` gets `graphs.tree.flushIntervalMs` (from the snapshot's config, or a minimal one), the reference's is a plain copy, and a list whose
+  Config  the new side's scratch `aperas.config.json` is the config of a scratch project (always written) with `flushIntervalMs` in the record of its mirror and the snapshot's `threadSizeCap`, the reference's is a plain copy, and a list whose
           `then_fs` is wrong is refused
 
 No service is started; the live case that runs both is in `test_steps.py` (`StepsLive`). Only scratch directories are used.
 """
 import json
 import os
+import subprocess
 import sys
 import unittest
 from unittest import mock
@@ -32,7 +33,7 @@ REFUSAL = answer(1, stderr=harness.NO_SERVICE_ANSWER + "\n")
 class Retry(unittest.TestCase):
     def setUp(self):
         self.dir = scratch(self)
-        self.side = harness.Side("ref", harness.MONOREPO, self.dir, 2810, 509, "t")
+        self.side = harness.Side("ref", harness.MONOREPO, self.dir, 2810, 509, "t", project=False)
         os.makedirs(self.side.apeiron)
         os.makedirs(self.side.artifacts)
 
@@ -105,7 +106,7 @@ class Config(unittest.TestCase):
         self.snap = os.path.join(self.dir, "snap")
         os.makedirs(self.snap)
         self.out = os.path.join(self.dir, "out")
-        self.sides = {n: harness.Side(n, harness.MONOREPO, self.out, 2812, 509, "t") for n in ("ref", "new")}
+        self.sides = {n: harness.Side(n, harness.MONOREPO, self.out, 2812, 509, "t", project=(n == "new")) for n in ("ref", "new")}
         for s in self.sides.values():
             os.makedirs(s.root)
 
@@ -113,34 +114,44 @@ class Config(unittest.TestCase):
         with open(os.path.join(self.sides[name].root, "aperas.config.json")) as h:
             return json.load(h)
 
-    def test_the_new_sides_config_gets_the_interval_and_keeps_the_rest_of_the_snapshots(self):
+    def test_the_new_sides_config_is_a_scratch_project_with_the_interval_and_the_thread_cap_of_the_snapshots(self):
         snap_cfg = {"graph": {"apeiron": "./Apeiron", "artifacts": "./artifacts"}, "name": "G", "threadSizeCap": 7, "graphs": {"tree": {"mirror": "./Apeiron"}, "treeviews": {"flushIntervalMs": 5000}}}
         with open(os.path.join(self.snap, "aperas.config.json"), "w") as h:
             json.dump(snap_cfg, h)
         got = harness.place_config(self.sides["new"], self.snap, 3600000)
-        expected = json.loads(json.dumps(snap_cfg))
-        expected["graphs"]["tree"]["flushIntervalMs"] = 3600000
+        expected = {"projectId": harness.PROJECT_ID, "name": "t", "graphs": [{"apeiron": "./Apeiron", "artifacts": "./artifacts", "flushIntervalMs": 3600000}], "threadSizeCap": 7}
         self.assertEqual(self.written("new"), expected)
         self.assertEqual(got, expected)
         with open(os.path.join(self.snap, "aperas.config.json")) as h:
             self.assertEqual(json.load(h), snap_cfg)   # the snapshot's own is not touched
 
-    def test_the_reference_gets_a_plain_copy_and_so_does_the_new_side_with_no_interval(self):
+    def test_the_reference_gets_a_plain_copy_and_the_new_side_without_an_interval_gets_the_scratch_project_alone(self):
         snap_cfg = {"graph": "./g", "name": "G"}
         with open(os.path.join(self.snap, "aperas.config.json"), "w") as h:
             json.dump(snap_cfg, h)
         harness.place_config(self.sides["ref"], self.snap, 3600000)
         harness.place_config(self.sides["new"], self.snap, None)
         self.assertEqual(self.written("ref"), snap_cfg)
-        self.assertEqual(self.written("new"), snap_cfg)
+        self.assertEqual(self.written("new"), {"projectId": harness.PROJECT_ID, "name": "t", "graphs": [{"apeiron": "./Apeiron", "artifacts": "./artifacts"}]})
 
     def test_with_no_config_in_the_snapshot_the_new_side_gets_a_minimal_one_naming_its_roots_and_the_reference_none(self):
         self.assertIsNone(harness.place_config(self.sides["ref"], self.snap, 3600000))
         self.assertFalse(os.path.exists(os.path.join(self.sides["ref"].root, "aperas.config.json")))
-        self.assertIsNone(harness.place_config(self.sides["new"], self.snap, None))
-        self.assertFalse(os.path.exists(os.path.join(self.sides["new"].root, "aperas.config.json")))
+        minimal = {"projectId": harness.PROJECT_ID, "name": "t", "graphs": [{"apeiron": "./Apeiron", "artifacts": "./artifacts"}]}
+        self.assertEqual(harness.place_config(self.sides["new"], self.snap, None), minimal)   # the new code requires a config, so the side always gets one
+        self.assertEqual(self.written("new"), minimal)
         harness.place_config(self.sides["new"], self.snap, 120000)
-        self.assertEqual(self.written("new"), {"graph": {"apeiron": "./Apeiron", "artifacts": "./artifacts"}, "graphs": {"tree": {"flushIntervalMs": 120000}}})
+        self.assertEqual(self.written("new"), {"projectId": harness.PROJECT_ID, "name": "t", "graphs": [{"apeiron": "./Apeiron", "artifacts": "./artifacts", "flushIntervalMs": 120000}]})
+
+    def test_the_config_of_the_new_side_is_read_by_the_new_code(self):
+        # the file the harness writes is one the config reader of this checkout accepts, naming the side's two directories
+        code = ("import {readProjectConfig} from '@aperas/core/graphConfig'; const p = readProjectConfig(process.argv[1]);"
+                " console.log(JSON.stringify([p.projectId, p.name, p.mirrors[0].apeiron, p.mirrors[0].artifacts, p.mirrors[0].flushIntervalMs, p.mirrors[0].graphId]))")
+        harness.place_config(self.sides["new"], self.snap, 120000)
+        env = {k: v for k, v in os.environ.items() if k != "LD_LIBRARY_PATH"}
+        r = subprocess.run(["node", "--import", "tsx", "--input-type=module", "-e", code, self.sides["new"].config_path()], cwd=harness.MONOREPO, env=env, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(json.loads(r.stdout), [harness.PROJECT_ID, "t", self.sides["new"].apeiron, self.sides["new"].artifacts, 120000, "tree"])
 
     def test_a_list_with_a_wrong_then_fs_is_refused_and_a_bad_interval_is_refused(self):
         path = os.path.join(self.dir, "list.json")

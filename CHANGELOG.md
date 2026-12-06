@@ -60,8 +60,8 @@ six and is for this project's own graph; give the migration and the verifier the
 - **Tools for a comparison with the previous engine.** `monorepo/scripts/differential/` holds a
   harness that runs one list of commands on a service of each engine, a comparer that explains every
   difference between their answers and their graphs, and a script of 311 commands on a small corpus;
-  its README gives the recipe for using it against the `oxigraph` branch. The test runner has six
-  suites, `essential`, `commit`, `models`, `tools`, `cutover` and `differential`, and `demand` on
+  its README gives the recipe for using it against the `oxigraph` branch. The test runner has seven
+  suites, `essential`, `commit`, `models`, `service`, `tools`, `cutover` and `differential`, and `demand` on
   request; `npm run verify -- --help` lists them.
 
 ### Changed
@@ -154,7 +154,7 @@ six and is for this project's own graph; give the migration and the verifier the
   it) is an open issue.
 - A long run of the new engine on a real graph over days has not been measured; the figures above are
   from scripted runs and from the start of the service.
-- `npm run verify` runs the `commit` suite (1,121 tests in 73 files, about 45 s of its 60 s budget).
-  The other suites are `essential`, `models`, `tools`, `cutover`, `differential` and `demand`
+- `npm run verify` runs the `commit` suite (1,077 tests in 68 files, about 30 s of its 60 s budget).
+  The other suites are `essential`, `models`, `service`, `tools`, `cutover`, `differential` and `demand`
   (`npm run verify -- --help` lists them with their budgets). The `differential` suite needs a graph in
   the `AperasKG` directory beside the checkout, and `demand` a copy of this project's own mirror.

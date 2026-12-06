@@ -1,15 +1,15 @@
 // The fixture mirror of the `mirror` tests (planning/core.md, Batch 9): documents as literals in the canonical form of the Format, covering
-// every kind, the three graphs, a tombstone, an embedded `Link` with a `StringProp`, a `TreeView` with `unfolds`, an empty container, an empty file,
-// a containment that crosses graphs (the root folder lists the `.threads` folder of the threads graph) and strings that need escaping. It is
+// every kind, the three graphs (the main graph, the threads graph with a root folder of its own, and the views graph), a tombstone, an embedded `Link` with a `StringProp`, a `TreeView` with `unfolds`,
+// an empty container, an empty file, a link from the main graph to a node of the threads graph, and strings that need escaping. It is
 // written into a scratch root by the test; no test here reads the real mirror.
 //
-// The mapping is the shell's own, made from the default table of settings with relative directories (`Apeiron/` and `Apeiron/.state/`), so
+// The mapping is the shell's own, made from the default table of settings with relative directories (`Apeiron/`, `.threads/Apeiron/` and `.views/`), so
 // the files stand under the scratch root the test gives.
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { MAIN_GRAPH, THREADS_GRAPH, VIEWS_GRAPH } from '@aperas/core/graphConfig';
+import { DEFAULT_GRAPH_ID, HELPER_PROJECT_ID, graphSettingsOfDirectory, threadsGraphIdOf, viewsGraphIdOf } from '@aperas/core/graphConfig';
 import { createEngine } from '@aperas/core/apeironNgn/engine';
 import type { Engine } from '@aperas/core/apeironNgn/interface';
 import { APERAS_SCHEMA } from '@aperas/core/shell/aperasSchema';
@@ -17,19 +17,17 @@ import { dumpMirror } from '@aperas/core/shell/mirrorDump';
 import { documentsText, mirrorMapping, type MirrorMapping } from '@aperas/core/shell/mirrorFiles';
 import { loadMirror } from '@aperas/core/shell/mirrorLoad';
 
-export const TREE = MAIN_GRAPH;
-export const THREADS = THREADS_GRAPH;
-export const VIEWS = VIEWS_GRAPH;
+export const TREE = DEFAULT_GRAPH_ID;
+export const THREADS = threadsGraphIdOf(HELPER_PROJECT_ID);
+export const VIEWS = viewsGraphIdOf(HELPER_PROJECT_ID);
+/** The three graphs of a project of one mirror with the id `tree` and the project id `HELPER_PROJECT_ID`, in the order of the shell. */
+export const ALL_GRAPHS: readonly string[] = [TREE, THREADS, VIEWS];
 
 export const newEngine = (): Engine => createEngine(APERAS_SCHEMA);
 
-/** The shell's mapping under the default table, relative to a root: the main graph under `Apeiron/`, the threads graph and the views under `Apeiron/.state/`. */
+/** The shell's mapping under the default table, relative to a root: the main graph under `Apeiron/`, the threads graph under `.threads/Apeiron/` and the views graph under `.views/`. */
 export function testMapping(): MirrorMapping {
-  return mirrorMapping([
-    { graph: TREE, directory: 'Apeiron', flushIntervalMs: 10_000 },
-    { graph: THREADS, directory: 'Apeiron/.state', flushIntervalMs: 3_000 },
-    { graph: VIEWS, directory: 'Apeiron/.state', flushIntervalMs: 3_000 },
-  ]);
+  return mirrorMapping(graphSettingsOfDirectory('Apeiron', 10_000));
 }
 
 /** A scratch directory, removed by `cleanup`. */
@@ -62,6 +60,7 @@ const prop = (owner: string, n: number, key: string, value: string, field = 'pro
 
 export const F_ROOT = idOf('FolderNode', 1);
 export const F_DOCS = idOf('FolderNode', 2);
+/** The root folder of the threads graph. */
 export const F_THREADS = idOf('FolderNode', 3);
 export const A_DESIGN = idOf('ArtifactNode', 10);
 export const A_EMPTY = idOf('ArtifactNode', 11);
@@ -88,7 +87,7 @@ export function fixtureDocs(): Record<string, unknown[]> {
   ];
   return {
     'Apeiron/FolderNode.jsonld': [
-      { '@id': F_ROOT, '@type': 'FolderNode', props: [prop(F_ROOT, 1, 'description', 'the root')], title: 'root', path: '.', children: [F_DOCS, F_THREADS] },
+      { '@id': F_ROOT, '@type': 'FolderNode', props: [prop(F_ROOT, 1, 'description', 'the root')], title: 'root', path: '.', children: [F_DOCS] },
       { '@id': F_DOCS, '@type': 'FolderNode', title: 'docs', parent: F_ROOT, path: 'docs', children: [A_DESIGN, A_EMPTY], projectedHash: 'h1' },
     ],
     'Apeiron/ArtifactNode.jsonld': [
@@ -117,16 +116,16 @@ export function fixtureDocs(): Record<string, unknown[]> {
       { '@id': P_HUMAN, '@type': 'Profile', handle: 'will', name: 'Will', kind: 'human', preferences: [prop(P_HUMAN, 13, 'theme', 'dark', 'preferences')] },
       { '@id': P_BARE, '@type': 'Profile', handle: 'default' },
     ],
-    'Apeiron/.state/FolderNode.jsonld': [
-      { '@id': F_THREADS, '@type': 'FolderNode', holder: true, title: '.threads', parent: F_ROOT, path: '.threads', children: [A_THREAD] },
+    '.threads/Apeiron/FolderNode.jsonld': [
+      { '@id': F_THREADS, '@type': 'FolderNode', title: 'threads', path: '.', children: [A_THREAD] },
     ],
-    'Apeiron/.state/ArtifactNode.jsonld': [
-      { '@id': A_THREAD, '@type': 'ArtifactNode', title: 'coder', parent: F_THREADS, children: [B_THREAD], path: '.threads/coder.md' },
+    '.threads/Apeiron/ArtifactNode.jsonld': [
+      { '@id': A_THREAD, '@type': 'ArtifactNode', title: 'coder', parent: F_THREADS, children: [B_THREAD], path: 'coder.md' },
     ],
-    'Apeiron/.state/BlockNode.jsonld': [
+    '.threads/Apeiron/BlockNode.jsonld': [
       { '@id': B_THREAD, '@type': 'BlockNode', title: 'a turn', parent: A_THREAD, type: 'heading', children: [] },
     ],
-    'Apeiron/.state/TreeView.jsonld': treeViews,
+    '.views/TreeView.jsonld': treeViews,
   };
 }
 

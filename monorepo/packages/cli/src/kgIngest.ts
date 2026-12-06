@@ -23,8 +23,9 @@
  * callers: it answers no to every prompt without reading stdin, so nothing is removed and nothing blocks.
  */
 
-import type { Db } from '@aperas/core/shell/db';
+import { artifactsRootOf, type Db } from '@aperas/core/shell/db';
 import { expandArtifactPaths } from '@aperas/core/artifacts';
+import { graphPathArgument } from '@aperas/core/shell/address';
 import { runTrack, type TrackResult } from './kgTrack';
 import { ingestAllArtifacts, ingestArtifacts, trackArtifact, retryDanglingRefs } from '@aperas/core/shell/artifacts';
 import { ingestFolderTree } from '@aperas/core/shell/folders';
@@ -37,23 +38,39 @@ import { wantsHelp, printHelp } from './kgHelp';
  *  the FolderNode structural sweep (`ingestFolderTree`). Without it, either one can hold back a
  *  removal it would otherwise have applied, reporting it instead so the CLI client can confirm
  *  interactively (or the caller can just retry with `force: true`). */
-export function runIngest(store: Db, paths: string[] = [], track: boolean = false, force: boolean = false) {
-  const trackResult: TrackResult | null = track ? runTrack(store, paths, force) : null;
+export function runIngest(store: Db, pathArgs: string[] = [], track: boolean = false, force: boolean = false) {
+  // An argument that reaches another content mirror is refused before anything is read or written. Each path means a graph (the alias `.threads` selects the threads graph) and is read from the artifacts root of its own.
+  const places = pathArgs.map((p) => graphPathArgument(store, p, `ingesting ${p}`));
+  const graphsOfPaths = [...new Set(places.map((p) => p.graph))];
+  const pathsOf = (graph: string): string[] => places.filter((p) => p.graph === graph).map((p) => p.path);
+  const trackResult: TrackResult | null = track ? runTrack(store, pathArgs, force) : null;
 
   // Every explicit path must be tracked *before* the folder tree gets rebuilt below — otherwise a
   // brand-new file's own containing folder wouldn't be attached into the tree in time for its own
   // wikilinks (resolved during the content-ingestion step further down) to see a consistent tree.
-  if (paths.length > 0) {
-    for (const path of expandArtifactPaths(paths)) {
-      if (store.maps.liveAtPath(path, { kind: 'ArtifactNode' }) === undefined) trackArtifact(store, path);
+  for (const graph of graphsOfPaths) {
+    for (const path of expandArtifactPaths(pathsOf(graph), artifactsRootOf(store, graph))) {
+      if (store.maps.liveAtPath(path, { graph, kind: 'ArtifactNode' }) === undefined) trackArtifact(store, path, graph);
     }
   }
 
   const { folderCount, sweep, pendingRemovals } = ingestFolderTree(store, force);
 
-  const { ingested, untracked, failed } = paths.length > 0
-    ? { ...ingestArtifacts(store, paths, force), untracked: [] as string[] }
-    : ingestAllArtifacts(store, force);
+  const ingestedAll: Array<Awaited<ReturnType<typeof ingestArtifacts>>['ingested'][number]> = [];
+  const failedAll: Array<Awaited<ReturnType<typeof ingestArtifacts>>['failed'][number]> = [];
+  let untracked: string[] = [];
+  if (places.length > 0) {
+    for (const graph of graphsOfPaths) {
+      const { ingested, failed } = ingestArtifacts(store, pathsOf(graph), force, graph);
+      ingestedAll.push(...ingested);
+      failedAll.push(...failed);
+    }
+  } else {
+    const all = ingestAllArtifacts(store, force);
+    ingestedAll.push(...all.ingested);
+    failedAll.push(...all.failed);
+    untracked = all.untracked;
+  }
 
   // Cross-artifact dangling-reference retry (AperasKG/artifacts/history/linking.md's Milestones):
   // an artifact whose own text never changes never gets re-ingested on its own, so a link it
@@ -62,7 +79,7 @@ export function runIngest(store: Db, paths: string[] = [], track: boolean = fals
   // requested artifact are both already settled, so it sees the fullest possible picture.
   const { reingested: retriedDanglingRefs, failed: retryFailed } = retryDanglingRefs(store, force);
 
-  return { trackResult, ingested, untracked, failed: [...failed, ...retryFailed], folderCount, renamed: sweep.renamed, removed: sweep.removed, pendingFolderRemovals: pendingRemovals, retriedDanglingRefs };
+  return { trackResult, ingested: ingestedAll, untracked, failed: [...failedAll, ...retryFailed], folderCount, renamed: sweep.renamed, removed: sweep.removed, pendingFolderRemovals: pendingRemovals, retriedDanglingRefs };
 }
 
 type IngestResponse = Awaited<ReturnType<typeof runIngest>>;

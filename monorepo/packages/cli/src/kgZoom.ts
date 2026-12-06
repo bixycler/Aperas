@@ -10,6 +10,7 @@
  */
 
 import type { Db } from '@aperas/core/shell/db';
+import { treeAddressOf } from '@aperas/core/shell/address';
 import { resolveDeepPath } from '@aperas/core/shell/resolve';
 import { wrap, resolveTreeView, type TreeNode, type TreeView, type ApeironNode } from '@aperas/core/shell/node';
 import { nodeExists } from '@aperas/core/shell/db';
@@ -43,7 +44,8 @@ export function runZoom(store: Db, ref: string, view: TreeView) {
   return {
     id,
     view: view.name as unknown as string,
-    path: node.toPath(),
+    path: node.toDisplayPath(),
+    address: node.toPath() === null ? null : treeAddressOf(store, node.toPath()!, id),
     label: displayLabel(id, node),
     title: abstract !== undefined ? `${node.title as unknown as string}  ║  ${abstract}` : (node.title as unknown as string),
   };
@@ -82,7 +84,7 @@ export async function main(): Promise<void> {
 
   await ensureServiceRunning();
   const result = await request<ReturnType<typeof runZoom>>({ op: 'zoom', ref, viewRef, flush, reload });
-  if (result.path !== null) console.log(`aperas://tree/${result.path}`);
+  if (result.address !== null) console.log(result.address);
   console.log(`${result.id}  [${result.label}]  ${result.title}  (view '${result.view}' rooted here)`);
 }
 

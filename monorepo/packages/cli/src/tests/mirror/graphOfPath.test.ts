@@ -1,25 +1,16 @@
 // The graph a new node takes (planning/core.md, Batch 9 step 2; design/core.md, "Written by graph and kind"): a profile is in the main graph, a
-// view in the graph of the views, an artifact or a folder in the threads graph when its path is `.threads` or lies under `.threads/` and in the
-// main graph otherwise, and a block, a link or a property in the graph of the node it is built under. The rule reads the engine's `graphOf`.
+// view in the graph of the views, an artifact or a folder in the graph the caller gives it (the graph the address it was resolved from selected; the main graph when it gives none, whatever its path is),
+// and a block, a link or a property in the graph of the node it is built under. The rule reads the engine's `graphOf`; the alias `.threads` that selects the threads graph on input is in `alias.test.ts`.
 import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { graphOfNewNode, isThreadsPath } from '@aperas/core/shell/graphOfPath';
-import { THREADS, TREE, VIEWS, idOf, newEngine } from '../support/mirrorFixture.ts';
+import { graphOfNewNode as graphOfNewNodeIn } from '@aperas/core/shell/graphOfPath';
+import { ALL_GRAPHS, THREADS, TREE, VIEWS, idOf, newEngine } from '../support/mirrorFixture.ts';
 import { createMirrorGraphs } from '@aperas/core/shell/mirrorFiles';
-
-describe('the scope of the threads graph is a path', () => {
-  test('is `.threads` or a path under `.threads/`, from the root of the tree', () => {
-    for (const path of ['.threads', '.threads/', '.threads/coder.md', '.threads/deep/er/x.md', './.threads/coder.md', '.threads\\coder.md']) assert.equal(isThreadsPath(path), true, path);
-  });
-
-  test('is not a path with `.threads` inside a name, or deeper in the tree', () => {
-    for (const path of ['a.threads', '.threadsx', '.threadsx/coder.md', 'threads', 'threads/coder.md', 'docs/.threads', 'docs/.threads/x.md', 'a.threads/x.md', '', '.', 'design/core.md', '.thread/x.md']) assert.equal(isThreadsPath(path), false, path);
-  });
-});
 
 describe('the graph of a new node', () => {
   const engine = newEngine();
-  createMirrorGraphs(engine);
+  createMirrorGraphs(engine, ALL_GRAPHS);
+  const graphOfNewNode = (e: Parameters<typeof graphOfNewNodeIn>[0], node: Parameters<typeof graphOfNewNodeIn>[1]) => graphOfNewNodeIn(e, node, { defaultGraph: TREE, viewsGraph: VIEWS });
   const block = idOf('BlockNode', 1);
   const threadBlock = idOf('BlockNode', 2);
   const view = idOf('TreeView', 3);
@@ -34,15 +25,13 @@ describe('the graph of a new node', () => {
     assert.equal(graphOfNewNode(engine, { kind: 'TreeView', path: '.threads/x', under: threadBlock }), VIEWS);
   });
 
-  test('an artifact or a folder is in the threads graph by its path and in the main graph otherwise', () => {
+  test('an artifact or a folder is in the graph it is given, and in the main graph when it is given none, whatever its path', () => {
     for (const kind of ['ArtifactNode', 'FolderNode']) {
-      assert.equal(graphOfNewNode(engine, { kind, path: '.threads' }), THREADS, `${kind} .threads`);
-      assert.equal(graphOfNewNode(engine, { kind, path: '.threads/coder.md' }), THREADS, `${kind} under`);
-      assert.equal(graphOfNewNode(engine, { kind, path: 'design/core.md' }), TREE, `${kind} elsewhere`);
-      assert.equal(graphOfNewNode(engine, { kind, path: 'a.threads' }), TREE, `${kind} a.threads`);
-      assert.equal(graphOfNewNode(engine, { kind, path: '.threadsx' }), TREE, `${kind} .threadsx`);
-      assert.equal(graphOfNewNode(engine, { kind, path: '.threadsx/y.md' }), TREE, `${kind} .threadsx/`);
-      assert.equal(graphOfNewNode(engine, { kind, path: 'x/.threads/y.md' }), TREE, `${kind} deeper`);
+      assert.equal(graphOfNewNode(engine, { kind, path: 'coder.md', graph: THREADS }), THREADS, `${kind} given the threads graph`);
+      assert.equal(graphOfNewNode(engine, { kind, path: '.', graph: THREADS }), THREADS, `${kind} the root of the threads graph`);
+      assert.equal(graphOfNewNode(engine, { kind, path: 'design/core.md' }), TREE, `${kind} given none`);
+      assert.equal(graphOfNewNode(engine, { kind, path: '.threads/coder.md' }), TREE, `${kind}: a stored path that begins .threads decides nothing`);
+      assert.equal(graphOfNewNode(engine, { kind, path: '.threads' }), TREE, `${kind} .threads`);
     }
   });
 
@@ -52,6 +41,15 @@ describe('the graph of a new node', () => {
     assert.equal(graphOfNewNode(engine, { kind: 'BlockNode', path: '.threads/x', under: block }), TREE, 'a path given to a block does not matter');
     assert.equal(graphOfNewNode(engine, { kind: 'Link', under: threadBlock }), THREADS, 'nor does a link\'s: it takes its owner\'s graph');
     assert.equal(graphOfNewNode(engine, { kind: 'StringProp', under: view }), VIEWS);
+  });
+
+  test('a profile and an artifact or a folder given no graph take the default graph the rule is given, whatever its id: tree is only the id of a mirror that defines none', () => {
+    const graphs = { defaultGraph: 'aperas.kg', viewsGraph: VIEWS };
+    assert.equal(graphOfNewNodeIn(engine, { kind: 'Profile' }, graphs), 'aperas.kg');
+    assert.equal(graphOfNewNodeIn(engine, { kind: 'ArtifactNode', path: 'design/core.md' }, graphs), 'aperas.kg');
+    assert.equal(graphOfNewNodeIn(engine, { kind: 'FolderNode', path: '.' }, graphs), 'aperas.kg');
+    assert.equal(graphOfNewNodeIn(engine, { kind: 'ArtifactNode', path: 'coder.md', graph: THREADS }, graphs), THREADS, 'and one given the threads graph the threads graph');
+    assert.equal(graphOfNewNodeIn(engine, { kind: 'TreeView' }, graphs), VIEWS);
   });
 
   test('is an error for what the rule cannot place: an artifact or a folder with no path, a block with no container, a container in no graph', () => {

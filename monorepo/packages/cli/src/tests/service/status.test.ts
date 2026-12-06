@@ -1,6 +1,6 @@
 // `aperas service status` (design/packaging.md, "The service lifecycle"): it only looks. It reads the lock, tests the process and pings once on the local socket, and it never starts, stops or clears anything,
 // so every case also compares the lock, the socket and the token as they were. The states and their exit codes: `ready` 0; `starting` (lock `starting`, live process) and `busy` (process lives, lock `ready`, ping
-// unanswered) 1; `stopped` (no lock, or a lock whose process is gone) 3. The service is the real scratch service of `support/serviceHarness.ts` (scratch run directory, port and both roots, asserted before anything
+// unanswered) 1; `stopped` (no lock, or a lock whose process is gone) 3. The service is the real scratch service of `support/serviceHarness.ts` (scratch run directory, port and project, asserted before anything
 // starts); a hung one is held with SIGSTOP on its own scratch pid, as in `busy.test.ts`. The idle exit after 30 minutes is not reached: the idle timer calls the same `shutdown` that SIGTERM does (the service flushes and
 // clears its lock), so a stop by SIGTERM stands for it. The exit codes and the JSON line are read from the command itself, run as a process under `tsx` with the scratch environment.
 import { describe, test, before, after } from 'node:test';
@@ -8,13 +8,14 @@ import assert from 'node:assert/strict';
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { makeFixtureStore, type FixtureStore } from '../support/fixture.ts';
+import { SCRATCH_PROJECT_ID, makeFixtureStore, type FixtureStore } from '../support/fixture.ts';
 import { buildCorpus } from '../support/commandsCorpus.ts';
 import { dumpMirror, isolateService, leftoverProcesses, startService, stopService, type ServiceIsolation } from '../support/serviceHarness.ts';
 import { formatStatus, runStatus, serviceStatus, STATUS_EXIT, type ServiceStatus } from '../../kgService';
 import { computeCodeFingerprint } from '../../service/codeVersion';
 import { readCliVersion } from '../../cliVersion';
 import { getLockPath, getRunDir, getSocketPath, getTokenPath, isProcessAlive, readLock, type LockInfo } from '../../service/serviceLock';
+import { PROTOCOL, sortedPairs } from '../../service/serviceProtocol';
 
 const APERAS = join(import.meta.dirname, '..', '..', 'aperas.ts');
 
@@ -47,7 +48,7 @@ describe('aperas service status', () => {
     return child.pid!;
   }
   function writeLock(over: Partial<LockInfo> & { pid: number }): LockInfo {
-    const lock: LockInfo = { socketPath: getSocketPath(), startedAt: new Date(Date.now() - 65_000).toISOString(), status: 'ready', apeironRoot: fx.apeironRoot, artifactsRoot: fx.artifactsRoot, httpPort: iso.port, ...over };
+    const lock: LockInfo = { socketPath: getSocketPath(), startedAt: new Date(Date.now() - 65_000).toISOString(), status: 'ready', projectId: SCRATCH_PROJECT_ID, pairs: fx.pairs, httpPort: iso.port, version: readCliVersion(), protocol: PROTOCOL, codeFingerprint: computeCodeFingerprint(), ...over };
     mkdirSync(getRunDir(), { recursive: true });
     writeFileSync(getLockPath(), JSON.stringify(lock));
     return lock;
@@ -103,7 +104,8 @@ describe('aperas service status', () => {
       assert.equal(st.lockStatus, status);
       assert.equal(st.pid, dead);
       assert.equal(st.uptimeSeconds, null);
-      assert.equal(st.apeironRoot, fx.apeironRoot);
+      assert.deepEqual(st.pairs, sortedPairs(fx.pairs));
+      assert.equal(st.projectId, SCRATCH_PROJECT_ID);
       assert.match(formatStatus(st), new RegExp(`^stopped\\n  a stale lock of a process that is gone \\(pid ${dead}\\) is left in place`));
       const r = cli('--json');
       assert.equal(r.status, 3);
@@ -158,8 +160,9 @@ describe('aperas service status', () => {
     assert.equal(st.lockStatus, 'ready');
     assert.equal(st.pid, pid);
     assert.equal(st.httpPort, iso.port);
-    assert.equal(st.apeironRoot, fx.apeironRoot);
-    assert.equal(st.artifactsRoot, fx.artifactsRoot);
+    assert.deepEqual(st.pairs, sortedPairs(fx.pairs));
+    assert.equal(st.projectId, SCRATCH_PROJECT_ID);
+    assert.equal(st.configPath, fx.configPath);
     assert.equal(st.runDir, iso.runDir);
     assert.equal(st.startedAt, lock.startedAt);
     assert.ok(st.uptimeSeconds !== null && st.uptimeSeconds >= 0 && st.uptimeSeconds < 120);
@@ -169,7 +172,7 @@ describe('aperas service status', () => {
     assert.equal(st.codeStale, false);
     const text = formatStatus(st);
     assert.match(text, /^ready\n/);
-    for (const part of [`pid: ${pid}`, `http port: ${iso.port}`, `apeiron root: ${fx.apeironRoot}`, `artifacts root: ${fx.artifactsRoot}`, `run directory: ${iso.runDir}`, `version: ${readCliVersion()}`, `service code: ${st.codeFingerprint} (the code on disk now)`]) {
+    for (const part of [`pid: ${pid}`, `http port: ${iso.port}`, `config: ${fx.configPath}`, `project id: ${SCRATCH_PROJECT_ID}`, `graph: ${fx.apeironRoot} (artifacts ${fx.artifactsRoot})`, `run directory: ${iso.runDir}`, `version: ${readCliVersion()}`, `service code: ${st.codeFingerprint} (the code on disk now)`]) {
       assert.ok(text.includes(part), `${part} in\n${text}`);
     }
     const printed: string[] = [];

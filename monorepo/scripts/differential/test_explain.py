@@ -452,7 +452,6 @@ class Logs(unittest.TestCase):
             ("new", "The documents the load skipped are copied to /n/Apeiron/BlockNode.jsonld.rejected-20261022T172425Z.json.", [25]),
             ("ref", "Startup GC: cleaned 3 unreachable tombstone(s), 1 vacuous container(s), 1 stale unfold(s).", [2, 3, 23]),
             ("new", "Startup GC: cleaned 4 unreachable tombstone(s), 0 vacuous container(s).", [2, 3, 23]),
-            ("new", "WARNING: /n/aperas.config.json: the graphs table has an entry named tree; the name may collide with the main graph, which has no identifier of its own and is called tree today (the entry is used)", ["N4"]),
             ("ref", "Timed flush: Refusing to flush: BlockNode.jsonld changed on disk", [22]),
             ("new", "Timed flush of tree: Refusing to flush: BlockNode.jsonld changed on disk", [22]),
         ]

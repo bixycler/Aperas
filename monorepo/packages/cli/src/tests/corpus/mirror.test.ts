@@ -4,8 +4,9 @@
 // the copy (the reference engine cannot read the migrated mirror, and the new load cannot read an unmigrated one), a second run is shown to change
 // nothing, and the copy is loaded into a new engine and dumped into a second scratch root: every file must come back byte for byte, the two
 // `FolderNode` files too (the Format lists `path` before `children`, as the mirror does). The real mirror is only read. The mapping is the
-// shell's own, made from the default table of settings with relative directories: the tracked kinds in `Apeiron/`, the thread kinds and the
-// views in `Apeiron/.state/`.
+// shell's own, made from the default table of settings with relative directories: the tracked kinds in `Apeiron/`, the thread kinds in `.threads/Apeiron/` and the
+// views in `.views/`. The real mirror keeps the thread kinds and the views in `Apeiron/.state/` until the switch, so the copy, a scratch project (`aperas.config.json` in the root), is moved to that layout by
+// `scripts/migrate-project-graphs.py` after the rules (a second run of it is shown to change nothing).
 import { describe, test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -14,10 +15,11 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { dumpMirror } from '@aperas/core/shell/mirrorDump';
 import { loadMirror, type LoadResult } from '@aperas/core/shell/mirrorLoad';
-import { REAL_GRAPH, assertNotRealMirror } from '../support/fixture.ts';
+import { REAL_GRAPH, assertNotRealMirror, writeScratchConfig } from '../support/fixture.ts';
 import { newEngine, testMapping } from '../support/mirrorFixture.ts';
 
 const MIGRATE = resolve(import.meta.dirname, '../../../../../scripts/migrate-mirror.py');
+const MIGRATE_PROJECT = resolve(import.meta.dirname, '../../../../../scripts/migrate-project-graphs.py');
 
 /** The shell's mapping: the eight files the real mirror has. */
 const mapping = testMapping();
@@ -45,6 +47,17 @@ describe('corpus: the new load and dump on a migrated copy of the real mirror', 
     };
     run();
     assert.match(run(), /files that differ after the rules: 0/);
+  });
+
+  test('the copy is moved to the layout of the project graphs, and a second run changes nothing', () => {
+    writeScratchConfig(root);
+    const run = (): string => {
+      const r = spawnSync('python3', [MIGRATE_PROJECT, root, '--apply'], { encoding: 'utf8' });
+      assert.equal(r.status, 0, `migrate-project-graphs.py exited ${r.status}: ${r.stdout}${r.stderr}`);
+      return r.stdout;
+    };
+    assert.match(run(), /MIGRATION: done/);
+    assert.match(run(), /MIGRATION: nothing to do/);
   });
 
   describe('with the three graphs of the shell', () => {

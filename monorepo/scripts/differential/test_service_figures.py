@@ -36,6 +36,39 @@ class Figures(unittest.TestCase):
         self.assertIn("n=2  median 3.9  range 1.8 to 6.0", text)
 
 
+class Prepare(unittest.TestCase):
+    """The pristine copy for the new engine is a scratch project in the layout of the project graphs: the mirror is migrated by the rules, the script moves the threads graph, the views and the projections."""
+
+    def test_the_new_engines_copy_is_migrated_by_both_scripts_and_a_fresh_side_gets_the_project_graphs(self):
+        import json
+        import test_harness
+        import harness
+        with tempfile.TemporaryDirectory() as d:
+            source = os.path.join(d, "source")
+            test_harness.older_root(source)
+            with open(os.path.join(source, "Apeiron", "Profile.jsonld"), "w") as h:
+                json.dump([{"@id": "Profile:00CJC4S69R000", "@type": "Profile", "handle": "dinhlx", "name": "dinhlx"}], h)
+            with open(os.path.join(source, "aperas.config.json"), "w") as h:
+                json.dump({"graph": {"apeiron": "x"}, "threadSizeCap": 77}, h)   # the older form of the real project's config: the pristine copy gets a config of the scratch project, and keeps the cap
+            world = harness.World(os.path.join(d, "out"))
+            engine = sf.Engine("new", harness.DEFAULT_REFERENCE, source, os.path.join(d, "out"), 2899, world, ())
+            lines = []
+            engine.prepare(os.path.dirname(HERE), lines.append)
+            pristine = engine.pristine
+            self.assertTrue(os.path.isfile(os.path.join(pristine, ".threads", "Apeiron", "ArtifactNode.jsonld")))
+            self.assertTrue(os.path.isfile(os.path.join(pristine, ".views", "TreeView.jsonld")))
+            self.assertTrue(os.path.isfile(os.path.join(pristine, ".threads", "artifacts", "coder.md")))
+            self.assertFalse(os.path.exists(os.path.join(pristine, "Apeiron", ".state", "BlockNode.jsonld")))
+            with open(os.path.join(pristine, "aperas.config.json")) as h:
+                cfg = json.load(h)
+            self.assertEqual((cfg["projectId"], cfg["threadSizeCap"]), (harness.PROJECT_ID, 77))
+            self.assertTrue(any("moved the copy for new to the project graphs: MIGRATION: done" in x for x in lines), lines)
+            side = engine.fresh("t1")
+            self.assertTrue(os.path.isfile(os.path.join(side.threads_apeiron, "BlockNode.jsonld")))
+            self.assertTrue(os.path.isfile(os.path.join(side.views, "TreeView.jsonld")))
+            self.assertTrue(os.path.isfile(os.path.join(side.threads_artifacts, "coder.md")))
+
+
 class Refusal(unittest.TestCase):
     def test_a_directory_that_is_not_empty_is_refused(self):
         with tempfile.TemporaryDirectory() as d:

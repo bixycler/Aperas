@@ -23,9 +23,10 @@ function unittest(target: string): Promise<{ status: number; output: string }> {
 
 describe('the differential harness', { concurrency: true }, () => {
   for (const [name, target, count] of [
-    ['refuses a start whose variables are the working service\'s or the live roots\' (and signals only its own service, whatever the locks say)', 'Assertions', 14],
+    ['refuses a start whose variables are the working service\'s or the live roots\' (and signals only its own service, whatever the locks say)', 'Assertions', 19],
     ['refuses a bad command line and writes nothing', 'Cli', 7],
     ['waits out a start call that gave up early until the service is ready, and still fails a service that ends or never gets ready', 'Start', 3],
+    ['puts a copy of a snapshot in the older layout into the layout of the project graphs with migrate-project-graphs.py, copies a dump back as it is, makes the older layout again for a snapshot, and refuses a tools directory without the script', 'ProjectGraphs', 5],
     ['claims the ports of the live cases, so that no two test processes choose the same one', 'Ports', 2],
     ['runs the demo list on both sides and leaves no process', 'Live.test_the_demo_list_runs_on_both_sides_and_leaves_nothing', 1],
     ['leaves `untouched` true when a working pid named by a lock ends by itself during the run (it means: no working pid was signalled by the harness)', 'Live.test_a_working_pid_that_dies_during_the_run_leaves_untouched_true', 1],

@@ -12,11 +12,13 @@
  * `kg:ingest` stays separate from plain `kg:track` today.
  */
 
+import { existsSync } from 'node:fs';
 import type { Db } from '@aperas/core/shell/db';
 import { trackAllArtifacts, trackArtifactsScoped } from '@aperas/core/shell/artifacts';
 import { isReadmeFilename, expandArtifactPaths, listArtifactFiles, computeFileHash } from '@aperas/core/artifacts';
 import { wrap, type ArtifactNode, type FolderNode } from '@aperas/core/shell/node';
-import { allIdsOfKind } from '@aperas/core/shell/db';
+import { allIdsOfKind, artifactsRootOf, pathGraphs } from '@aperas/core/shell/db';
+import { aliasedPath, graphPathArgument } from '@aperas/core/shell/address';
 import { confirmRemoval } from './removalPrompt';
 import { ensureServiceRunning, request } from './service/serviceClient';
 import { wantsHelp, printHelp } from './kgHelp';
@@ -36,14 +38,28 @@ export interface TrackResult {
  *  (`trackArtifactsScoped`) — deliberately the one piece of `trackAllArtifacts`'s job that's safe
  *  to do without a directory-wide sweep, since it never needs to discover a path it wasn't already
  *  either given or already tracking. */
-export function runTrack(store: Db, paths: string[], force: boolean = false): TrackResult {
-  if (paths.length > 0) {
-    const expandedPaths = expandArtifactPaths(paths);
-    const readmeArgs = expandedPaths.filter((p) => isReadmeFilename(p.split('/').pop() ?? p));
-    const trackablePaths = expandedPaths.filter((p) => !readmeArgs.includes(p));
-    const { results, sweep } = trackArtifactsScoped(store, trackablePaths);
-    const trackedCount = results.filter((r) => r.tracked).length;
-    return { trackedCount, skippedCount: results.length - trackedCount, skippedReadmes: readmeArgs, renamed: sweep.renamed, removed: sweep.removed };
+export function runTrack(store: Db, pathArgs: string[], force: boolean = false): TrackResult {
+  // An argument that reaches another content mirror is refused before anything is read or written. Each path means a graph (the alias `.threads` selects the threads graph), and is tracked in the artifacts root of its own.
+  const places = pathArgs.map((p) => graphPathArgument(store, p, `tracking ${p}`));
+  if (places.length > 0) {
+    let trackedCount = 0;
+    let skippedCount = 0;
+    let renamed = 0;
+    let removed = 0;
+    const skippedReadmes: string[] = [];
+    for (const graph of [...new Set(places.map((p) => p.graph))]) {
+      const expandedPaths = expandArtifactPaths(places.filter((p) => p.graph === graph).map((p) => p.path), artifactsRootOf(store, graph));
+      const readmeArgs = expandedPaths.filter((p) => isReadmeFilename(p.split('/').pop() ?? p));
+      const trackablePaths = expandedPaths.filter((p) => !readmeArgs.includes(p));
+      const { results, sweep } = trackArtifactsScoped(store, trackablePaths, graph);
+      const tracked = results.filter((r) => r.tracked).length;
+      trackedCount += tracked;
+      skippedCount += results.length - tracked;
+      skippedReadmes.push(...readmeArgs.map((p) => aliasedPath(store, graph, p)));
+      renamed += sweep.renamed;
+      removed += sweep.removed;
+    }
+    return { trackedCount, skippedCount, skippedReadmes, renamed, removed };
   }
   const { results, sweep, pendingRemovals } = trackAllArtifacts(store, force);
   const trackedCount = results.filter((r) => r.tracked).length;
@@ -77,33 +93,38 @@ export interface ReverseTrackResult {
 export function runReverseTrack(store: Db): ReverseTrackResult {
   const neverProjected: ReverseTrackEntry[] = [];
   const changed: ReverseTrackEntry[] = [];
-
-  for (const id of allIdsOfKind(store, 'ArtifactNode')) {
-    const node = wrap(store, id) as unknown as ArtifactNode;
-    if (node.tombstonedAt) continue;
-    const markdown = node.toMarkdown();
-    if (markdown === null) continue; // nothing to project yet
-    const hash = computeFileHash(markdown);
-    if (node.projectedHash === undefined) neverProjected.push({ path: node.path as string, kind: 'ArtifactNode' });
-    else if (node.projectedHash !== hash) changed.push({ path: node.path as string, kind: 'ArtifactNode' });
-  }
-
-  for (const id of allIdsOfKind(store, 'FolderNode')) {
-    const node = wrap(store, id) as unknown as FolderNode;
-    if (node.tombstonedAt) continue;
-    const markdown = node.toReadme();
-    if (!markdown) continue; // empty README — nothing meaningful to project
-    const hash = computeFileHash(markdown);
-    if (node.projectedHash === undefined) neverProjected.push({ path: node.path as string, kind: 'FolderNode' });
-    else if (node.projectedHash !== hash) changed.push({ path: node.path as string, kind: 'FolderNode' });
-  }
-
-  const diskFiles = new Set(listArtifactFiles());
   const staleOnDisk: string[] = [];
-  for (const id of allIdsOfKind(store, 'ArtifactNode')) {
-    const node = wrap(store, id) as unknown as ArtifactNode;
-    if (!node.tombstonedAt) continue;
-    if (node.path && diskFiles.has(node.path as string)) staleOnDisk.push(node.path as string);
+
+  // The default graph and the threads graph, each against the artifacts root of its own; a path of the threads graph is reported as a reference to it reads it, with the alias `.threads`.
+  for (const graph of pathGraphs(store)) {
+    const shown = (path: string): string => aliasedPath(store, graph, path);
+    for (const id of allIdsOfKind(store, 'ArtifactNode', [graph])) {
+      const node = wrap(store, id) as unknown as ArtifactNode;
+      if (node.tombstonedAt) continue;
+      const markdown = node.toMarkdown();
+      if (markdown === null) continue; // nothing to project yet
+      const hash = computeFileHash(markdown);
+      if (node.projectedHash === undefined) neverProjected.push({ path: shown(node.path as string), kind: 'ArtifactNode' });
+      else if (node.projectedHash !== hash) changed.push({ path: shown(node.path as string), kind: 'ArtifactNode' });
+    }
+
+    for (const id of allIdsOfKind(store, 'FolderNode', [graph])) {
+      const node = wrap(store, id) as unknown as FolderNode;
+      if (node.tombstonedAt) continue;
+      const markdown = node.toReadme();
+      if (!markdown) continue; // empty README — nothing meaningful to project
+      const hash = computeFileHash(markdown);
+      if (node.projectedHash === undefined) neverProjected.push({ path: shown(node.path as string), kind: 'FolderNode' });
+      else if (node.projectedHash !== hash) changed.push({ path: shown(node.path as string), kind: 'FolderNode' });
+    }
+
+    const root = artifactsRootOf(store, graph);
+    const diskFiles = new Set(existsSync(root) ? listArtifactFiles(root) : []); // the artifacts root of the threads graph is made when the first thread document is projected
+    for (const id of allIdsOfKind(store, 'ArtifactNode', [graph])) {
+      const node = wrap(store, id) as unknown as ArtifactNode;
+      if (!node.tombstonedAt) continue;
+      if (node.path && diskFiles.has(node.path as string)) staleOnDisk.push(shown(node.path as string));
+    }
   }
 
   return { neverProjected, changed, staleOnDisk };

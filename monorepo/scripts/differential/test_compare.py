@@ -26,7 +26,8 @@ from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-import compare  # noqa: E402
+import compare
+import explain  # noqa: E402
 
 COMPARE = os.path.join(HERE, "compare.py")
 
@@ -324,6 +325,74 @@ class Values(Base):
         r = self.run_pair(edit_new=dup)
         self.assertEqual(len(r.problems), 1)
         self.assertEqual(r.unexpected, 1)
+
+
+class ProjectGraphs(Base):
+    """`migrate-project-graphs.py` rewrites three things of a side's dump and nothing else: the stored path of a thread document (H11), the `.threads` folder as the root folder of the threads graph (H12) and the
+    root folder of the main graph without it (H13). The reference's dump holds the older layout, the new side's the result of the script, and each difference is claimed by its own entry."""
+
+    ROOT, HOLDER, THREAD, TBLOCK = S("FolderNode", 50), S("FolderNode", 51), S("ArtifactNode", 51), S("BlockNode", 51)
+
+    def older(self, files):
+        files["FolderNode.jsonld"].append({"@id": self.ROOT, "@type": "FolderNode", "title": "Artifacts", "path": ".", "children": [IDS["F"], self.HOLDER]})
+        files[".state/FolderNode.jsonld"] = [{"@id": self.HOLDER, "@type": "FolderNode", "holder": True, "title": ".threads", "parent": self.ROOT, "path": ".threads", "children": [self.THREAD]}]
+        files[".state/ArtifactNode.jsonld"] = [{"@id": self.THREAD, "@type": "ArtifactNode", "title": "coder.md", "parent": self.HOLDER, "children": [self.TBLOCK], "path": ".threads/coder.md"}]
+        files[".state/BlockNode.jsonld"] = [block(self.TBLOCK, self.THREAD, "# Coder thread", "heading")]
+
+    def migrated(self, files):
+        self.older(files)
+        files["FolderNode.jsonld"][-1]["children"] = [IDS["F"]]
+        files[".state/FolderNode.jsonld"] = [{"@id": self.HOLDER, "@type": "FolderNode", "title": "Artifacts", "path": ".", "children": [self.THREAD]}]
+        files[".state/ArtifactNode.jsonld"][0]["path"] = "coder.md"
+
+    def pair(self, mutate=None):
+        shutil.rmtree(os.path.join(self.snap, "Apeiron"))
+        snap_files = base()
+        self.older(snap_files)
+        write_dump(os.path.join(self.snap, "Apeiron"), snap_files)
+        ref, new = base(), base()
+        self.older(ref)
+        self.migrated(new)
+        if mutate:
+            mutate(new)
+        return compare.compare_dumps(self.dump(ref), self.dump(new), snapshot=self.snap, migrate=False)
+
+    def test_the_three_rewrites_are_each_claimed_by_their_own_entry_and_nothing_else_is_left(self):
+        r = self.pair()
+        self.assertEqual([d.describe() + " :: " + why for d, why in r.findings], [])
+        self.assertEqual(r.problems, [])
+        claimed = sorted((k, d.field) for d, k in r.claims)
+        self.assertEqual(claimed, [("H11", "path"), ("H12", "holder"), ("H12", "parent"), ("H12", "path"), ("H12", "title"), ("H13", "children")])
+        self.assertEqual(r.unexpected, 0)
+
+    def test_the_entries_are_named_in_the_extra_table(self):
+        for key in ("H11", "H12", "H13"):
+            self.assertIn(key, explain.EXTRA)
+            self.assertIn("migrate-project-graphs.py", explain.EXTRA[key][1])
+
+    def test_a_path_that_loses_more_than_the_prefix_is_caught(self):
+        def edit(files):
+            files[".state/ArtifactNode.jsonld"][0]["path"] = "other.md"
+        r = self.pair(edit)
+        self.assertEqual([(d.field, why[:5]) for d, why in r.findings], [("path", "no en")])
+
+    def test_a_root_folder_with_another_title_is_caught(self):
+        def title(files):
+            files[".state/FolderNode.jsonld"][0]["title"] = "Threads"
+        self.assertEqual([d.field for d, _ in self.pair(title).findings], ["title"])
+
+    def test_another_child_gone_from_the_main_root_is_caught(self):
+        def edit(files):
+            files["FolderNode.jsonld"][-1]["children"] = []
+        r = self.pair(edit)
+        self.assertEqual([d.field for d, _ in r.findings], ["children"])
+        self.assertEqual(r.seen.get("H13"), None)
+
+    def test_a_path_of_the_content_graph_that_changes_is_not_claimed(self):
+        def edit(files):
+            find(files, IDS["A"])["path"] = "d/b.md"
+        r = self.pair(edit)
+        self.assertEqual([d.field for d, _ in r.findings], ["path"])
 
 
 class Table(unittest.TestCase):

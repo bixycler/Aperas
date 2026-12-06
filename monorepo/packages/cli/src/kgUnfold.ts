@@ -9,6 +9,7 @@
  */
 
 import type { Db } from '@aperas/core/shell/db';
+import { treeAddressOf } from '@aperas/core/shell/address';
 import { resolveDeepPath } from '@aperas/core/shell/resolve';
 import { wrap, linksInOrder, resolveTreeView, type TreeNode, type BlockNode, type Link, type TreeView, type ApeironNode } from '@aperas/core/shell/node';
 import { nodeKindFromId } from '@aperas/core/shell/nodeIds';
@@ -153,7 +154,8 @@ export function runUnfold(store: Db, pathArg: string, view: TreeView | null, sho
       // `resolveUnfoldRef` above can't route one through `resolveDeepPath`'s path-segment
       // machinery): the target is what's actually being revealed here, same as its own line below
       // getting the full/uncapped treatment while the Link's is just the `→ target` summary.
-      path: target ? target.toPath() : null,
+      path: target ? target.toDisplayPath() : null,
+      address: target && target.toPath() !== null ? treeAddressOf(store, target.toPath()!, target.id) : null,
       // Unfolding a Link reveals its target — that's the thing actually being unfolded here, same
       // as the plain-`TreeNode` branch below: its own line gets the full/uncapped treatment, and
       // its real children/links get listed one level deeper (not folded away into a bare count).
@@ -164,7 +166,7 @@ export function runUnfold(store: Db, pathArg: string, view: TreeView | null, sho
   }
 
   const node = wrap(store, id) as unknown as TreeNode;
-  return { id, label: displayLabel(id, node), path: node.toPath(), title: `${previewText(node, { full: true })}${tombstoneTag(node as unknown as { tombstonedAt?: string })}`, children: previewChildren(store, node, showTombstoned) };
+  return { id, label: displayLabel(id, node), path: node.toDisplayPath(), address: node.toPath() === null ? null : treeAddressOf(store, node.toPath()!, id), title: `${previewText(node, { full: true })}${tombstoneTag(node as unknown as { tombstonedAt?: string })}`, children: previewChildren(store, node, showTombstoned) };
 }
 
 export async function main(): Promise<void> {
@@ -210,7 +212,7 @@ export async function main(): Promise<void> {
   // Same breadcrumb, same `aperas://tree/<path>` format, and the same omit-rather-than-print-broken
   // posture as `kg:tree` (`kgTree.ts`) for whatever `toPath()` can't walk — one line for the node
   // this unfold actually revealed, since everything printed below it is already relative to it.
-  if (result.path !== null) console.log(`aperas://tree/${result.path}`);
+  if (result.address !== null) console.log(result.address);
   console.log(`${result.id}  [${result.label}]  ${result.title}`);
   printUnfoldChildren(result.children, 1);
 }

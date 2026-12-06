@@ -60,7 +60,7 @@ class Lists(unittest.TestCase):
         docs = self.docs()
         by_path, by_title = corpus.ids_of(self.snapshot)
         for p in ("cmd_demo", "cmd_demo/beta.md", "cmd_demo/dup.md", "cmd_demo/alpha.md", "cmd_demo/gamma.md", "cmd_demo/delta.md", "cmd_demo/front.md", "cmd_demo/rich.md", "cmd_demo/sub/deep.md",
-                  "cmd_demo/eps.md", "cmd_demo/zeta.md", ".threads/coder.md"):
+                  "cmd_demo/eps.md", "cmd_demo/zeta.md", ".threads/coder.md"):   # the thread, as the older layout stores its path (`copy_side_legacy`)
             self.assertIn(p, by_path)
         self.assertIn(corpus.GHOST_ID, docs["%s" % by_path["cmd_demo"]]["children"])
         self.assertNotIn(corpus.GHOST_ID, docs)

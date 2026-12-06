@@ -33,7 +33,9 @@
  * machinery, matching the two-tier split the design doc itself draws.
  */
 
-import { nodeExists, type Db } from './db';
+import { graphPathOfAddress, threadsAliasRest } from './address';
+import { graphOfId, nodeExists, type Db } from './db';
+import type { GraphName } from '@aperas/core/apeironNgn/interface';
 import { wrap, createNode } from './node';
 import type { TreeNode, BlockNode, ArtifactNode, FolderNode } from './node';
 import { tokenize, pathToNameTokens, type Token } from '../nodeRef';
@@ -47,7 +49,6 @@ const FULL_NODE_ID_STRICT_RE = /^(BlockNode|ArtifactNode|FolderNode):[0-9A-HJKMN
 const BARE_SNOWFLAKE_RE = /^[0-9A-HJKMNP-TV-Z]{13}$/;
 
 const APERAS_ID_PREFIX = 'aperas://id/';
-const APERAS_TREE_PREFIX = 'aperas://tree/';
 
 function resolveDirectOrSnowflake(store: Db, ref: string): string | null {
   if (FULL_NODE_ID_STRICT_RE.test(ref)) return ref;
@@ -92,14 +93,25 @@ function hasLaterMdSegment(tokens: Token[], fromIndex: number): boolean {
 /** §3 entry point: hands off entirely to `descend`, starting at the true root `FolderNode` —
  *  `descend` itself now probes/creates every tier (folder/file/heading) uniformly (Aperas-crud-
  *  design.md §8), so there's nothing left for this function to do beyond finding the root. */
-function resolveTokens(store: Db, tokens: Token[], opts: CreateOpts, trace: ResolveTraceEntry[]): string | null {
-  const rootId = store.maps.liveAtPath('.');
+function resolveTokens(store: Db, graph: GraphName, tokens: Token[], opts: CreateOpts, trace: ResolveTraceEntry[]): string | null {
+  let rootId = store.maps.liveAtPath('.', { graph });
+  // The root folder of the default graph is the ingest's to make; the root folder of the threads graph is made here, when a holder chain is to be made under it, the way `aperas init` makes it.
+  if (!rootId && opts.createHolder && graph !== store.defaultGraph) rootId = makeRootFolder(store, graph);
   if (!rootId) return null;
   return descend(store, rootId, tokens, opts, trace);
 }
 
-function resolveFromFolderPath(store: Db, folderPath: string, restTokens: Token[], opts: CreateOpts, trace: ResolveTraceEntry[]): string | null {
-  return resolveTokens(store, [...pathToNameTokens(folderPath), ...restTokens], opts, trace);
+/** The root folder of a graph, the folder with the path `.` that has none yet. */
+export function makeRootFolder(store: Db, graph: GraphName): string {
+  const id = `FolderNode:${generateNodeId()}`;
+  const root = createNode(store, id, { path: '.', graph }) as unknown as FolderNode;
+  root.path = '.';
+  root.title = 'Artifacts';
+  return id;
+}
+
+function resolveFromFolderPath(store: Db, graph: GraphName, folderPath: string, restTokens: Token[], opts: CreateOpts, trace: ResolveTraceEntry[]): string | null {
+  return resolveTokens(store, graph, [...pathToNameTokens(folderPath), ...restTokens], opts, trace);
 }
 
 /** §4 + §2.1's nav tokens + §7's holder creation, starting from an already-resolved node.
@@ -137,7 +149,7 @@ function descend(store: Db, startId: string, tokens: Token[], opts: CreateOpts, 
         // hop is always enough here.
         if (kindOf(currentId) !== 'BlockNode') {
           const landed = wrap(store, currentId) as unknown as { path?: string };
-          return resolveFromFolderPath(store, landed.path as string, tokens.slice(i + 1), opts, trace);
+          return resolveFromFolderPath(store, graphOfId(store, currentId) ?? store.defaultGraph, landed.path as string, tokens.slice(i + 1), opts, trace);
         }
         continue;
       }
@@ -148,7 +160,7 @@ function descend(store: Db, startId: string, tokens: Token[], opts: CreateOpts, 
         throw new Error(`'..' from '${path}' — already at the artifacts root.`);
       }
       const parentPath = segments.slice(0, -1).join('/') || '.';
-      return resolveFromFolderPath(store, parentPath, tokens.slice(i + 1), opts, trace);
+      return resolveFromFolderPath(store, graphOfId(store, currentId) ?? store.defaultGraph, parentPath, tokens.slice(i + 1), opts, trace);
     }
 
     // token.kind === 'name'
@@ -184,7 +196,7 @@ function descend(store: Db, startId: string, tokens: Token[], opts: CreateOpts, 
         );
       }
       const newId = isArtifact ? `ArtifactNode:${generateNodeId()}` : `FolderNode:${generateNodeId()}`;
-      const created = createNode(store, newId, { path: newPath }) as unknown as ArtifactNode | FolderNode;
+      const created = createNode(store, newId, { path: newPath, graph: graphOfId(store, currentId) ?? store.defaultGraph }) as unknown as ArtifactNode | FolderNode;
       created.path = newPath;
       created.title = token.text;
       created.holder = true;
@@ -233,9 +245,10 @@ export interface ResolveDetail {
  */
 export function resolveDeepPathDetail(store: Db, ref: string, opts: CreateOpts = {}): ResolveDetail | null {
   if (ref.startsWith(APERAS_ID_PREFIX)) return { id: ref.slice(APERAS_ID_PREFIX.length), trace: [] };
-  if (ref.startsWith(APERAS_TREE_PREFIX)) {
+  const place = graphPathOfAddress(store, ref);
+  if (place !== null) {
     const trace: ResolveTraceEntry[] = [];
-    const id = resolveTokens(store, tokenize(ref.slice(APERAS_TREE_PREFIX.length)), opts, trace);
+    const id = resolveTokens(store, place.graph, tokenize(place.path), opts, trace);
     return id ? { id, trace } : null;
   }
 
@@ -244,6 +257,16 @@ export function resolveDeepPathDetail(store: Db, ref: string, opts: CreateOpts =
 
   const direct = resolveDirectOrSnowflake(store, effectiveRef);
   if (direct) return { id: direct, trace: [] };
+
+  if (absolute || opts.base === undefined) {
+    // The alias `.threads` selects the threads graph, with the prefix removed (design/packaging.md, "The address of a thread document"); a path relative to a base is a descent from it.
+    const rest = threadsAliasRest(effectiveRef);
+    if (rest !== null) {
+      const trace: ResolveTraceEntry[] = [];
+      const id = resolveTokens(store, store.threadsGraph, tokenize(rest), opts, trace);
+      return id ? { id, trace } : null;
+    }
+  }
 
   const pathTokens = tokenize(effectiveRef);
 
@@ -263,6 +286,6 @@ export function resolveDeepPathDetail(store: Db, ref: string, opts: CreateOpts =
   }
 
   const trace: ResolveTraceEntry[] = [];
-  const id = resolveTokens(store, pathTokens, opts, trace);
+  const id = resolveTokens(store, store.defaultGraph, pathTokens, opts, trace);
   return id ? { id, trace } : null;
 }

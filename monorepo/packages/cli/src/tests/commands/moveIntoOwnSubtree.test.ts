@@ -20,8 +20,7 @@ describe('a move into its own subtree', () => {
   test('is refused with a message that names the cause, and the child ends by itself', () => {
     const env: NodeJS.ProcessEnv = { ...process.env, TMPDIR: fx.root };
     delete env.NODE_TEST_CONTEXT;
-    delete env.APERAS_APEIRON_ROOT;
-    delete env.APERAS_ARTIFACTS_ROOT;
+    delete env.APERAS_CWD; // the child makes a scratch project of its own and sets it
     const started = Date.now();
     const r = spawnSync(process.execPath, ['--import', import.meta.resolve('tsx'), CHILD], { encoding: 'utf8', env, timeout: KILL_AFTER_MS, killSignal: 'SIGKILL', maxBuffer: 16 * 1024 * 1024 });
     const seconds = ((Date.now() - started) / 1000).toFixed(1);

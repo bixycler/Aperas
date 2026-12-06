@@ -30,6 +30,7 @@ describe('the differential comparer', { concurrency: true }, () => {
     ['leaves out of the emptied containers the tombstones the snapshot already held', 'EmptiedIds', 2],
     ['maps the ids that only a command\'s stdout names, and masks the times in an output', 'Outputs', 5],
     ['migrates the reference\'s dump with migrate-mirror.py before the comparison', 'Migration', 3],
+    ['explains the three rewrites of migrate-project-graphs.py (the stored path of a thread document, the .threads folder as the root of the threads graph, the root of the main graph without it) by their own entries and catches a plain difference beside them', 'ProjectGraphs', 6],
     ['exits 0, 1 or 2, prints the table and reads a run directory', 'Cli', 4],
   ] as [string, string, number][]) {
     test(name, async () => {

@@ -1,6 +1,7 @@
 # Eval workspaces hold a full throwaway clone of the graph (~20M) plus run
 # outputs — reproducible from graph-sandbox.sh, so not worth versioning.
 skills/*-workspace/kg-clone/
+skills/*-workspace/kg-project/
 skills/*-workspace/iteration-*/
 
 # Temporary files & build cache
@@ -10,3 +11,6 @@ __pycache__
 # default (see discussion/aperas-skill.md's read-side trigger-gap entry).
 .claude/settings.local.json
 .agents/rules/aperas.md
+# Aperas: the threads and views graphs of the project, and the mirror lock the service keeps
+.threads/
+.views/

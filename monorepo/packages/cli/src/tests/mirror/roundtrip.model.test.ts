@@ -23,12 +23,12 @@ function randomMirror(seed: number): Record<string, string> {
   for (let i = 0; i < 1 + g.int(3); i++) add('FolderNode');
   for (let i = 0; i < 2 + g.int(4); i++) add('ArtifactNode');
   for (let i = 0; i < 15 + g.int(20); i++) add('BlockNode', g.chance(0.12));
-  // The container of each node: an earlier live node, or none.
+  // The container of each node: an earlier live node of its own graph (a container lists the nodes of its graph; a node of another graph is linked, not contained), or none.
   const parentOf = new Map<string, string>();
   const listed = new Map<string, string[]>();
   nodes.forEach((n, i) => {
     if (n.tomb || i === 0 || g.chance(0.1)) return;
-    const containers = nodes.slice(0, i).filter((c) => !c.tomb);
+    const containers = nodes.slice(0, i).filter((c) => !c.tomb && c.graph === n.graph);
     if (containers.length === 0) return;
     const parent = g.pick(containers).id;
     parentOf.set(n.id, parent);

@@ -571,7 +571,7 @@ function LinkRow(props: FolderDivProps & { item: Extract<RenderItem, { kind: 'li
           </div>
           <LinkAbstract text={l().text ?? l().abstract} onNavigate={props.onZoom} />
           <Show when={l().zoomPath !== undefined}>
-            <div class="fd-breadcrumb">aperas://tree/{l().zoomPath}</div>
+            <div class="fd-breadcrumb">{l().zoomAddress ?? `aperas://tree/${l().zoomPath}`}</div>
           </Show>
           <Show when={hasChildren()}>
             <div class="fd-children">

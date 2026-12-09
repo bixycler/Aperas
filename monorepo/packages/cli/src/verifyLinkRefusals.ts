@@ -167,15 +167,13 @@ export function checkSingleAnchorRendering(store: Db, DEMO_DIR: string, linkTarg
   const renderingView = ensureDefaultView(store);
   renderingView.unfold(renderedItem.id);
   const renderedLine = (wrap(store, renderedItem.id) as unknown as BlockNode).renderTree({ view: renderingView, maxDepth: 0 })[0];
-  const renderedAnchors = renderedLine.split('#id/').length - 1;
-  const citedAnchors = renderedLine.split(`#id/${linkTargetCitedId}`).length - 1;
-  if (!renderedLine.includes(`[one](./link_target.md#id/${linkTargetCitedId})`) || citedAnchors < 1) {
-    throw new Error(`Expected [one], which carries #id/ already, to render as written, got: ${renderedLine}`);
-  }
-  if (!/\[two\]\(\.\/link_target\.md#id\/ArtifactNode:[^)#]+\)/.test(renderedLine)) throw new Error(`Expected the bare [two] to be baked with the target artifact's id, got: ${renderedLine}`);
-  if (!/\[three\]\(\.\/link_target\.md#link-target\/section-a#id\/[^)#]+\)/.test(renderedLine)) throw new Error(`Expected [three] (path#slug) to be baked as before, got: ${renderedLine}`);
-  if (renderedAnchors !== 3) throw new Error(`Expected 3 anchors in all (one kept, two baked), none doubled, got ${renderedAnchors}: ${renderedLine}`);
-  console.log(`   - ${renderedAnchors} anchors on a line with a path#id/ link (kept), a bare path (baked) and a path#slug (baked); none doubled.`);
+  // Ingest stores every one of the three in the canonical form, so the preview shows the stored reference as it is, with no anchor baked in or doubled.
+  const stored = (wrap(store, renderedItem.id) as unknown as BlockNode).text as unknown as string;
+  const storedLinks = stored.match(/\]\(aperas:\/\/id\/[A-Za-z]+:[0-9A-Za-z]+\)/g) ?? [];
+  if (storedLinks.length !== 3 || stored.includes('link_target.md')) throw new Error(`Expected the three links to be stored as ids, got: ${stored}`);
+  if (!renderedLine.includes(`[one](aperas://id/${linkTargetCitedId})`)) throw new Error(`Expected [one] to render as its stored id reference, got: ${renderedLine}`);
+  if (renderedLine.includes('#id/')) throw new Error(`Expected no anchor baked into a stored id reference, got: ${renderedLine}`);
+  console.log('   - Three compatible links (path#id/, a bare path, path#slug) stored as aperas://id/ references on ingest; the preview shows them as stored, with no anchor added.');
 }
 
 if (typeof process !== 'undefined' && process.argv[1]?.endsWith('verifyLinkRefusals.ts')) {

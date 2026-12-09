@@ -17,7 +17,7 @@ import { resolve, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { graphsOfProject, resolveProjectConfig, resolveServiceSettings, type ProjectConfig } from '@aperas/core/graphConfig';
 import { getSocketPath, getRunDir, readLock, isProcessAlive, realPairs, type LockInfo } from './serviceLock';
-import { encodeMessage, decodeMessage, identityDifference, hasProjectIdentity, sortedPairs, CONFLICT_RESOLUTION_HINT, START_ANYWAY_ENV, PROTOCOL, type ClientIdentity, type GraphPair, type ProjectIdentity, type ServiceEnvelope, type ServiceIdentity, type ServiceRequest, type ServiceResponse } from './serviceProtocol';
+import { encodeMessage, decodeMessage, identityDifference, hasProjectIdentity, sortedPairs, CONFLICT_RESOLUTION_HINT, START_ANYWAY_ENV, PROTOCOL, STORED_SHAPE, SERVICE_OPS, opsDifference, type ClientIdentity, type GraphPair, type ProjectIdentity, type ServiceEnvelope, type ServiceIdentity, type ServiceRequest, type ServiceResponse } from './serviceProtocol';
 import { computeCodeFingerprint } from './codeVersion';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -37,7 +37,7 @@ export function projectIdentityOf(project: ProjectConfig): ProjectIdentity {
 
 /** What this process says of itself on every request: the identity of the project it resolved from the caller's directory, and the protocol it speaks. */
 export function clientIdentity(): ClientIdentity {
-  return { ...projectIdentityOf(resolveProjectConfig()), protocol: PROTOCOL };
+  return { ...projectIdentityOf(resolveProjectConfig()), protocol: PROTOCOL, storedShape: STORED_SHAPE, ops: [...SERVICE_OPS] };
 }
 
 /** Whether two identities name one project: the same project id and the same set of real pairs, whatever the order. */
@@ -82,6 +82,9 @@ function checkedIdentity(res: ServiceResponse, mine: ClientIdentity): ServiceIde
   if (!id || typeof id.protocol !== 'number' || !hasProjectIdentity(id)) throw new HandshakeRefusal(OLDER_SERVICE_MESSAGE);
   const served = id as ServiceIdentity;
   if (served.protocol !== PROTOCOL) throw new HandshakeRefusal(`the service in ${getRunDir()} speaks protocol ${served.protocol} and this command protocol ${PROTOCOL}; restart it from this code: aperas service restart`);
+  if (served.storedShape !== STORED_SHAPE) throw new HandshakeRefusal(`the service in ${getRunDir()} stores shape ${String(served.storedShape)} and this command stored shape ${STORED_SHAPE}; restart it from this code: aperas service restart`);
+  const opsDiffer = Array.isArray(served.ops) ? opsDifference(served.ops, SERVICE_OPS, { served: 'the service', other: 'this command' }) : 'the service lists no operations';
+  if (opsDiffer !== null) throw new HandshakeRefusal(`the service in ${getRunDir()}: ${opsDiffer}; restart it from this code: aperas service restart`);
   if (!sameProject(served, mine)) throw new HandshakeRefusal(otherProjectMessage(served, mine));
   return served;
 }

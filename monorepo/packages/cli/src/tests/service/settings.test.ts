@@ -148,7 +148,7 @@ describe('the settings of the service', () => {
     assert.equal(describeSource({ value: 1, via: 'default', source: 'the built-in 2736' }), 'default: the built-in 2736');
     const st: ServiceStatus = {
       state: 'stopped', staleLock: false, lockStatus: null, pid: null, startedAt: null, uptimeSeconds: null, httpPort: null, projectId: null, pairs: null,
-      runDir: '/r', version: '0', codeFingerprint: null, currentCodeFingerprint: 'x', codeStale: false, configPath: '/p/aperas.config.json', resolvedProjectId: 'p.prj',
+      runDir: '/r', version: '0', codeFingerprint: null, currentCodeFingerprint: 'x', build: null, currentBuild: null, codeStale: false, configPath: '/p/aperas.config.json', resolvedProjectId: 'p.prj',
       resolvedPairs: [{ apeiron: '/g/Apeiron', artifacts: '/g/artifacts' }, { apeiron: '/g/V', artifacts: '' }],
       settings: { httpPort: settings, runtimeDir: { value: '/r', via: 'environment', source: 'APERAS_RUNTIME_DIR' } },
       lockPath: '/r/apeironngn.lock', lock: null,

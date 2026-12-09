@@ -72,7 +72,7 @@ No anchor tag on this one at all.
     assert.equal(h1Block.text, 'Genuine leading prose for H1 that must stay as text, unaffected by the trailing anchor.', "H1's leading prose survives as its own text");
     assert.equal(getProp(h1Block, HEADING_TREE_ANCHOR_PROP), `<a name='h1-heading' class='aperas-anchor aperas-tree'></a>`, "H1's tree-anchor survives in its 'treeAnchor' prop");
     const h1FirstLine = (h1Block as BlockNode).toMarkdown()!.split('\n')[0];
-    assert.equal(h1FirstLine, `# H1 Heading <a name='h1-heading' class='aperas-anchor aperas-tree'></a><a name='id/${h1Block.id}' class='aperas-anchor aperas-id'></a>`, "H1's projected line re-emits its tree-anchor then a fresh id-anchor");
+    assert.equal(h1FirstLine, `# H1 Heading <a name='id/${h1Block.id}' class='aperas-anchor aperas-id'></a>`, "H1's projected line writes its id-anchor and no tree-anchor (design/linking.md: The projection)");
 
     h2Block = findHeadingByTitle(artifactA(), 'H2 With Anchor');
     assert.ok(h2Block, "heading 'H2 With Anchor' exists");

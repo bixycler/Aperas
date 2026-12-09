@@ -26,6 +26,10 @@ list of rule numbers 1 to 6 (a message on stderr, nothing read or written).
 Exit status 0 is a completed run (or a clean `--roundtrip`); 1 is a `--roundtrip` that finds a file
 different; 2 is a usage error or a stop condition.
 
+Before the rules: an id defined twice, once as a tombstone and once live (two files, or one), loses its tombstoned copy, whatever
+`--rules` says (the live copy stays and is the one the rules see; the count is `tombstoned_duplicates_dropped_*`). An id defined twice with
+both copies live, or both tombstoned, still stops the script.
+
 Rules (1, 2, 5 and 6 by default, the general ones; --rules selects the rules to run instead, e.g. --rules 123456
 for all six, which is what this project's own graph needs, or --rules 34 for the two that are its own):
   1. every embedded Link loses its `predicate` key and nothing else
@@ -150,14 +154,33 @@ def main():
     files, raws = load(root)
     where = {}   # id -> file
     docs = {}    # id -> doc
+    dropped = []  # (file, document): a tombstoned copy of an id whose other copy is live, taken out before the rules
+    twice = []
     for f, lst in files.items():
         for d in lst:
-            if d["@id"] in docs:
-                print("STOP: id defined twice:", d["@id"])
-                return 2
-            docs[d["@id"]] = d
-            where[d["@id"]] = f
+            i = d["@id"]
+            if i not in docs:
+                docs[i] = d
+                where[i] = f
+                continue
+            dead_old, dead_new = "tombstonedAt" in docs[i], "tombstonedAt" in d
+            if dead_old != dead_new:
+                if dead_old:   # the copy kept so far is the tombstoned one: the live one replaces it
+                    dropped.append((where[i], docs[i]))
+                    docs[i] = d
+                    where[i] = f
+                else:
+                    dropped.append((f, d))
+            else:
+                twice.append("id defined twice (%s; %s and %s): %s" % ("both live" if not dead_old else "both tombstoned", os.path.relpath(where[i], root), os.path.relpath(f, root), i))
+    if twice:
+        print("STOP: %d condition(s) the rules cannot decide; nothing was written" % len(twice))
+        for t in twice:
+            print("  -", t)
+        return 2
+    dropped_objs = {id(d) for _, d in dropped}
     stats = {k: 0 for k in (
+        "tombstoned_duplicates_dropped_mirror", "tombstoned_duplicates_dropped_state",
         "links_changed_mirror", "links_changed_state",
         "links_dropped_with_tombstones", "tombstones_changed_mirror",
         "tombstones_changed_state", "containers_edited_mirror",
@@ -169,6 +192,8 @@ def main():
         return "state" if os.sep + ".state" + os.sep in f else "mirror"
 
     stops = []
+    for f, _ in dropped:
+        stats["tombstoned_duplicates_dropped_" + side(f)] += 1
 
     # ---- pre-checks on the untouched state -------------------------------
     tomb_ids = {i for i, d in docs.items() if "tombstonedAt" in d}
@@ -304,7 +329,7 @@ def main():
     # ---- write
     out = {}
     for f, lst in files.items():
-        keep = [d for d in lst if not ("3" in rules and d["@id"] in DELETE_SET)]
+        keep = [d for d in lst if not ("3" in rules and d["@id"] in DELETE_SET) and id(d) not in dropped_objs]
         keep.sort(key=lambda d: d["@id"])
         out[f] = serialize(keep)
     really = [f for f in files if out[f] != raws[f]]

@@ -26,7 +26,7 @@ describe('the text of a file', () => {
     const engine = engineWith([
       { id: b, kind: 'BlockNode', fields: { children: [], type: 'paragraph', text: 'say "hi"\n', title: 'T', links: [link] } },
       { id: link, kind: 'Link', fields: { target: a } },
-      { id: a, kind: 'ArtifactNode', fields: { path: 'a.md', children: [b], title: 'A' } },
+      { id: a, kind: 'ArtifactNode', fields: { children: [b], title: 'A' } },
     ]);
     assert.equal(dumpText(engine, TREE, 'BlockNode'), [
       '[',
@@ -57,8 +57,7 @@ describe('the text of a file', () => {
       '    "title": "A",',
       '    "children": [',
       `      "${b}"`,
-      '    ],',
-      '    "path": "a.md"',
+      '    ]',
       '  }',
       ']',
       '',
@@ -76,8 +75,8 @@ describe('the text of a file', () => {
 describe('the fields of a document', () => {
   const all: Record<string, Record<string, unknown>> = {
     BlockNode: { type: 'p', children: [], text: 't', title: 'T', holder: true, tombstonedAt: '2026-10-17T00:00:00Z', props: ['PROP'], links: ['LINK'] },
-    ArtifactNode: { projectedHash: 'a', lastIngestedAt: 'b', ingestedHash: 'c', lastTrackedAt: 'd', fileHash: 'e', path: 'f', children: [], text: 't', title: 'T', holder: true, tombstonedAt: 'x', props: ['PROP'], links: ['LINK'] },
-    FolderNode: { projectedHash: 'a', path: 'f', children: [], text: 't', title: 'T', holder: true, tombstonedAt: 'x', props: ['PROP'], links: ['LINK'] },
+    ArtifactNode: { projectedHash: 'a', lastIngestedAt: 'b', ingestedHash: 'c', lastTrackedAt: 'd', fileHash: 'e', children: [], text: 't', title: 'T', holder: true, tombstonedAt: 'x', props: ['PROP'], links: ['LINK'] },
+    FolderNode: { projectedHash: 'a', root: true, children: [], text: 't', title: 'T', holder: true, tombstonedAt: 'x', props: ['PROP'], links: ['LINK'] },
     Profile: { preferences: ['PREF'], kind: 'human', name: 'N', handle: 'h' },
     TreeView: { root: idOf('BlockNode', 5), unfolds: [idOf('BlockNode', 6)], name: 'n', profile: idOf('Profile', 7) },
   };
@@ -103,14 +102,14 @@ describe('the fields of a document', () => {
     const b = idOf('BlockNode', 1); const f = idOf('FolderNode', 2); const a = idOf('ArtifactNode', 3); const p = idOf('Profile', 4); const v = idOf('TreeView', 5);
     const engine = engineWith([
       { id: b, kind: 'BlockNode', fields: { title: 'T', type: 'p', links: [], props: [], children: [] } },
-      { id: f, kind: 'FolderNode', fields: { title: 'F', path: '.', props: [] } },
-      { id: a, kind: 'ArtifactNode', fields: { title: 'A', path: 'a.md', links: [] } },
+      { id: f, kind: 'FolderNode', fields: { title: 'F', props: [] } },
+      { id: a, kind: 'ArtifactNode', fields: { title: 'A', links: [] } },
       { id: p, kind: 'Profile', fields: { handle: 'h', preferences: [] } },
       { id: v, kind: 'TreeView', fields: { profile: p, name: 'n', unfolds: [] } },
     ]);
     assert.deepEqual(Object.keys(dumpDocuments(engine, TREE, 'BlockNode')[0]!), ['@id', '@type', 'title', 'type', 'children']);
-    assert.deepEqual(dumpDocuments(engine, TREE, 'FolderNode')[0], { '@id': f, '@type': 'FolderNode', title: 'F', path: '.', children: [] }, 'children written although the build gave none');
-    assert.deepEqual(dumpDocuments(engine, TREE, 'ArtifactNode')[0], { '@id': a, '@type': 'ArtifactNode', title: 'A', children: [], path: 'a.md' });
+    assert.deepEqual(dumpDocuments(engine, TREE, 'FolderNode')[0], { '@id': f, '@type': 'FolderNode', title: 'F', children: [] }, 'children written although the build gave none');
+    assert.deepEqual(dumpDocuments(engine, TREE, 'ArtifactNode')[0], { '@id': a, '@type': 'ArtifactNode', title: 'A', children: [] });
     assert.deepEqual(dumpDocuments(engine, TREE, 'Profile')[0], { '@id': p, '@type': 'Profile', handle: 'h' });
     assert.deepEqual(dumpDocuments(engine, TREE, 'TreeView')[0], { '@id': v, '@type': 'TreeView', profile: p, name: 'n' });
   });

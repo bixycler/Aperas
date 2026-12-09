@@ -32,6 +32,7 @@ EXTRA = {
     "H11": ("Layer 4 (migration)", "the stored path of a thread document, and of a folder below `.threads`, loses the prefix `.threads/` (`migrate-project-graphs.py`)"),
     "H12": ("Layer 4 (migration)", "the `.threads` folder is the root folder of the threads graph: path `.`, title `Artifacts`, no `holder` and no `parent` (`migrate-project-graphs.py`)"),
     "H13": ("Layer 4 (migration)", "the root folder of the main graph no longer lists the `.threads` folder (`migrate-project-graphs.py`)"),
+    "H14": ("Layer 4 (decision)", "the stored `path` of an artifact or folder of the content graph is not compared: the new engine derives the path from the title and the folder chain, and a stored one is a leftover that it does not read (Batch 16 piece 7)"),
     "N1": ("Layer 4 (noted, not a difference)", "the set fields (`links`, `props`, `unfolds`) read in the engine's insertion order"),
     "N2": ("an observation", "a content hash (`fileHash`, `ingestedHash`, `projectedHash`) taken over a text that holds ids minted in the run"),
     "N3": ("an observation", "the reference's client decodes each chunk of a response (64 KiB) on its own, so a character cut between two chunks is printed as 2 to 4 U+FFFD"),
@@ -1135,10 +1136,16 @@ def m_main_root_drops_threads_folder(d, c):
             and root is not None and root.fields.get("path") == ".")
 
 
+def m_stored_path_not_compared(d, c):
+    """H14: a difference in the stored `path` of an artifact or folder outside the project graphs' files (`.state/`, whose paths H11 and H12 check): the field is held by one side only or holds another text."""
+    return d.scope == "field" and d.field == "path" and d.kind in ("ArtifactNode", "FolderNode") and not in_state(d)
+
+
 EXTRA_DUMP = [
     ("H11", m_thread_path_prefix),
     ("H12", m_threads_folder_is_root),
     ("H13", m_main_root_drops_threads_folder),
+    ("H14", m_stored_path_not_compared),
     (20, m_ghost_document),
     (31, m_refused_leftover),
     (10, m_repeated_id_rejected),

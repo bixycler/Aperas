@@ -23,6 +23,7 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import corpus  # noqa: E402
+import storedpath  # noqa: E402
 
 CASES = []   # (name, entries, what)
 
@@ -51,8 +52,9 @@ class Builder:
     def thread_path(self):
         """The path of the artifact under `.threads/` that holds the corpus's own thread (`# Coder thread`, `## topic`): `.threads/coder.md` on the small corpus, and the one the overlay renamed on a copy of the real mirror."""
         found = []
+        paths = storedpath.paths_of(self.docs.values())   # stored where the snapshot's code stored a path, derived from the chain where it did not
         for d in self.docs.values():
-            path = d.get("path", "")
+            path = paths.get(d["@id"], "")
             if d["@type"] == "ArtifactNode" and (path.startswith(".threads/") or (d["@id"] in self.thread_ids and path)):
                 for top in d.get("children", []):
                     if self.docs.get(top, {}).get("title") == "# Coder thread" and any(self.docs.get(k, {}).get("title") == "## topic" for k in self.docs[top].get("children", [])):

@@ -77,11 +77,11 @@ describe('a project of two content mirrors, opened from its config', () => {
   });
 
   test('a new artifact is in the default graph unless it is given a graph, whatever its path; a profile is in the default graph', () => {
-    const made = db.write.createNode('ArtifactNode:00T5MX0000901', { kind: 'ArtifactNode', path: 'design/new.md' });
+    const made = db.write.createNode('ArtifactNode:00T5MX0000901', { kind: 'ArtifactNode' });
     assert.equal(made, MAIN_ID);
-    assert.equal(db.write.createNode('ArtifactNode:00T5MX0000902', { kind: 'ArtifactNode', path: 't.md', graph: db.threadsGraph }), db.threadsGraph);
+    assert.equal(db.write.createNode('ArtifactNode:00T5MX0000902', { kind: 'ArtifactNode', graph: db.threadsGraph }), db.threadsGraph);
     assert.equal(db.write.createNode('Profile:00T5MX0000903', { kind: 'Profile' }), MAIN_ID);
-    assert.equal(db.write.createNode('FolderNode:00T5MX0000904', { kind: 'FolderNode', path: 'elsewhere' }), MAIN_ID);
+    assert.equal(db.write.createNode('FolderNode:00T5MX0000904', { kind: 'FolderNode' }), MAIN_ID);
     for (const id of ['ArtifactNode:00T5MX0000901', 'ArtifactNode:00T5MX0000902', 'Profile:00T5MX0000903', 'FolderNode:00T5MX0000904']) db.write.removeNode(graphOfId(db, id)!, id);
     db.changed.clear();
   });

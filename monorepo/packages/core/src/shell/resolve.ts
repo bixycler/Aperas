@@ -27,6 +27,7 @@ import { graphPathOfAddress, threadsAliasRest } from './address';
 import { graphOfId, nodeExists, type Db } from './db';
 import type { GraphName } from '@aperas/core/apeironNgn/interface';
 import { wrap } from './node';
+import { derivePathOfId } from './derivedPath';
 import type { TreeNode } from './node';
 import { tokenize, pathToNameTokens, type Token } from '../nodeRef';
 
@@ -93,14 +94,12 @@ function descend(store: Db, startId: string, tokens: Token[]): string | null {
         // (merged with its document content — Aperas-apeironngn-design.md — no separate root
         // block in between anymore), so one hop is always enough here.
         if (!currentId.startsWith('BlockNode:')) {
-          const landed = wrap(store, currentId) as unknown as { path?: string };
-          return resolveFromFolderPath(store, graphOfId(store, currentId) ?? store.defaultGraph, landed.path as string, tokens.slice(i + 1));
+          return resolveFromFolderPath(store, graphOfId(store, currentId) ?? store.defaultGraph, derivePathOfId(store, currentId), tokens.slice(i + 1));
         }
         continue;
       }
       // Already at the artifact/folder tier.
-      const node = wrap(store, currentId) as unknown as { path?: string };
-      const path = node.path as string;
+      const path = derivePathOfId(store, currentId);
       const segments = path === '.' ? [] : path.split('/');
       if (segments.length === 0) {
         throw new Error(`'..' from '${path}' — already at the artifacts root.`);

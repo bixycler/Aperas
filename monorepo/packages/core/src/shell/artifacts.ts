@@ -10,17 +10,20 @@
 import { readFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { artifactsRootOf, graphOfId, nodeExists, liveDocumentIdsOfKind, pathGraphs, type Db } from './db';
-import { aliasedPath, graphPathOf } from './address';
+import { aliasedPath, graphPathOfLink } from './address';
 import type { GraphName } from '@aperas/core/apeironNgn/interface';
-import { wrap, createNode, tombstoneLiveSubtree } from './node';
-import type { ArtifactNode, BlockNode, TreeNode, Link, ApeironNode, IngestResult } from './node';
+import { wrap, createNode, tombstoneLiveSubtree, findEnclosingArtifactId } from './node';
+import type { ArtifactNode, FolderNode, BlockNode, TreeNode, Link, ApeironNode, IngestResult } from './node';
 import { nodeKindFromId } from './nodeIds';
-import { resolveDeepPathDetail } from './resolveCreate';
+import { resolveDeepPathDetail, makeRootFolder } from './resolveCreate';
+import { derivePath, tryDerivePath, NO_PARENT } from './derivedPath';
 import { generateNodeId } from '../snowflake';
 import { listArtifactFiles, expandArtifactPaths, type PendingLinkCodes } from '../artifacts';
-import { parseMarkdownTree, extractAbstract, stripInlineAnchors, HEADING_TREE_ANCHOR_PROP } from '../astParser';
-import { getProp, getProps, type PropEntry } from '../props';
+import { parseMarkdownTree, extractAbstract, stripInlineAnchors, findLeadInSpliceOffset, collectLinkCodesFromText, extractLangFromFrontmatter, HEADING_TREE_ANCHOR_PROP, type ParsedBlockNode, type DocLang, type LinkOccurrence } from '../astParser';
+import { convertLinks, type LinkPlace } from '../linkConvert';
+import { getProp, getProps, type PropEntry, type HasProps } from '../props';
 import { matchLeftoverByAbstract } from '../reconcile';
+import { planIngestRun, type IngestRun } from './givenIds';
 import { relativeToCanonicalArtifactPath } from '../leadingPart';
 
 const APERAS_TREE_PREFIX = 'aperas://tree/';
@@ -51,7 +54,7 @@ function isFragmentForm(code: string): boolean {
  *  never collides with a bare snowflake, a full node id, or an `aperas://`/`[[...]]`-origin code —
  *  none of which are ever written with a leading dot in this corpus. */
 function isBareRelativePath(code: string): boolean {
-  return code.startsWith('./') || code.startsWith('../');
+  return code === '.' || code === '..' || code.startsWith('./') || code.startsWith('../');
 }
 
 /** Resolves a bare relative-path code with no fragment — cross-file navigation to the whole target
@@ -62,10 +65,14 @@ function isBareRelativePath(code: string): boolean {
  *  `resolveFragmentCode`'s own choice) no holder is ever minted for a target that doesn't exist. */
 function resolveBarePathCode(store: Db, code: string, currentArtifactPath: string | null): string | null {
   if (currentArtifactPath === null) return null;
-  const targetPath = relativeToCanonicalArtifactPath(currentArtifactPath, code);
-  if (targetPath === null) return null;
-  // The path is the one a reference reads where no graph is named, so a thread document (`.threads/x.md`) is reached from the threads graph's namespace and `../design/x.md` from it lands in the default graph's.
-  const { graph, path } = graphPathOf(store, targetPath);
+  let targetPath = relativeToCanonicalArtifactPath(currentArtifactPath, code);
+  // A path that walks up exactly to the root (`..`, `.`, `../..`) has no segment left, which the arithmetic answers with null: the root folder is named when one more segment would be the first of the namespace.
+  if (targetPath === null) {
+    if (relativeToCanonicalArtifactPath(currentArtifactPath, `${code}/x`) !== 'x') return null;
+    targetPath = '.';
+  }
+  // The path is the one a reference reads where no graph is named, so a thread document (`.threads/x.md`) is reached from the threads graph's namespace and `../design/x.md` from it lands in the default graph's; the directory `threads.<projectId>` is the threads graph.
+  const { graph, path } = graphPathOfLink(store, targetPath);
   return store.maps.liveAtPath(path, { graph, kind: 'ArtifactNode' }) ?? store.maps.liveAtPath(path, { graph, kind: 'FolderNode' }) ?? null;
 }
 
@@ -95,6 +102,125 @@ export function resolveOneCode(store: Db, code: string, basePath: string | null,
   })?.id ?? null;
 }
 
+/** What the conversion of links to the stored form (`linkConvert.ts`) asks of the graph, for a text that lives at `artifactPath`: `resolve` gives the id a code names; with `mint`, for a target of a path form that is not there yet it makes a placeholder (a node with the `holder` flag) and gives its id, so that the reference is stored as an id from the first write (design/linking.md, A target that does not exist yet); a compatible form (`#fragment`, `./path.md`) never makes one and stays as written. The first pass of a text goes without `mint`, because the target may be a block that the same text creates, and a placeholder made before it would collide with it; the pass after the write goes with it. `titleOf` is the label of a node. */
+export function graphLinkEnvironment(store: Db, mint: boolean) {
+  const resolve = (code: string, place: LinkPlace): string | null => {
+    try {
+      // A reference with a target is read from the place of the text; one with none gets its placeholder relative to the document, the base that the first pass of a later ingest or update reads it from, so that the same text finds the same placeholder again.
+      const id = resolveOneCode(store, code, place.basePath, place.artifactPath, false)
+        ?? (mint ? resolveOneCode(store, code, place.artifactPath, place.artifactPath, true) : null);
+      // An id of the shape of a node id only: a malformed address (`aperas://id/<ID>#id/<ID>`) comes back from the resolver as the text after the prefix, and is left as written for the refusal to name.
+      return id !== null && /^[A-Za-z]+:[0-9A-Za-z]+$/.test(id) ? id : null;
+    } catch {
+      return null;
+    }
+  };
+  const titleOf = (id: string): string => {
+    if (!nodeExists(store, id)) return id;
+    const title = (wrap(store, id) as unknown as { title?: unknown }).title;
+    return typeof title === 'string' && title.length > 0 ? title.replace(/^#+\s*/, '') : id;
+  };
+  return { resolve, titleOf };
+}
+
+/** Converts the internal references of one text to the stored form; `unresolved` tells whether a link was left as written. */
+export function convertTextLinks(store: Db, text: string, artifactPath: string | null, basePath: string | null = artifactPath, mint = false): { text: string; unresolved: boolean } {
+  if (!text.includes('](') && !text.includes('aperas://') && !text.includes('[[')) return { text, unresolved: false };
+  const { resolve, titleOf } = graphLinkEnvironment(store, mint);
+  const result = convertLinks(text, { basePath, artifactPath }, resolve, titleOf);
+  return { text: result.text, unresolved: result.unresolved.length > 0 };
+}
+
+/** Converts the text of one parsed block in place; when it changes, the title of a list item or paragraph is re-derived from it (the lead-in term, as the parser takes it) and the link occurrences are read again. Returns `null` for a block with no text, else whether links were left as written. */
+function convertParsedBlock(store: Db, node: ParsedBlockNode, artifactPath: string | null, basePath: string | null, lang: DocLang, mint = false): { unresolved: boolean; changed: boolean } | null {
+  if (!node.text) return null;
+  const result = convertTextLinks(store, node.text, artifactPath, basePath, mint);
+  const changed = result.text !== node.text;
+  if (changed) {
+    node.text = result.text;
+    if (node.type === 'paragraph' || node.type === 'listItem') {
+      const offset = findLeadInSpliceOffset(node.text.trim(), lang);
+      if (offset !== null) {
+        const title = node.text.trim().slice(0, offset).trim();
+        if (title.length > 0) node.title = title;
+      }
+    }
+    const codes = collectLinkCodesFromText(node.text);
+    if (codes.length > 0) node.linkCodes = codes;
+    else delete node.linkCodes;
+  }
+  return { unresolved: result.unresolved, changed };
+}
+
+/** Converts every block of a parsed tree (first pass, before the reconcile compares): returns the texts, as converted, that still hold a link left as written, for `convertParsedTreeAgain`. */
+export function convertParsedTree(store: Db, root: ParsedBlockNode, artifactPath: string | null, lang: DocLang): Set<string> {
+  const pending = new Set<string>();
+  const walk = (node: ParsedBlockNode): void => {
+    const done = convertParsedBlock(store, node, artifactPath, artifactPath, lang);
+    if (done?.unresolved && node.text) pending.add(node.text);
+    for (const child of node.children ?? []) walk(child);
+  };
+  for (const child of root.children ?? []) walk(child);
+  return pending;
+}
+
+/** Where the text piped to `insert` or `update` for `owner` lives: the display path of the artifact that holds `owner` (or is it) and that artifact's language; `null` path for an owner outside any artifact (a folder). */
+export function pipedPlaceOf(store: Db, owner: TreeNode): { artifactPath: string | null; lang: DocLang } {
+  const artifactId = findEnclosingArtifactId(owner);
+  if (artifactId === null) return { artifactPath: null, lang: 'en' };
+  const artifact = wrap(store, artifactId) as unknown as ArtifactNode;
+  return { artifactPath: artifact.toDisplayPath(), lang: extractLangFromFrontmatter(getProp(artifact as unknown as HasProps, 'frontmatter')) };
+}
+
+/** Converts the text of the parse of a piped input to the stored form, every block of it, before the link check and the write; titles and link codes follow the converted text. A link whose target is not there stays as written. */
+export function convertPipedTree(store: Db, root: ParsedBlockNode, owner: TreeNode): void {
+  const { artifactPath, lang } = pipedPlaceOf(store, owner);
+  convertParsedTree(store, root, artifactPath, lang);
+}
+
+/** The pass after the write of `insert` and `update`, the counterpart of `convertParsedTreeAgain`: for each block of `pending` whose stored text still holds a reference left as written, converts it again, now with a placeholder for a target that is still not there, and replaces its entry in `pending` with the link codes of the new text. A target the draft itself created is found by this pass, and a target that never exists gets its placeholder. */
+export function convertStoredBlocksAgain(store: Db, pending: PendingLinkCodes[]): void {
+  for (const entry of pending) {
+    if (!entry.codes.some((c) => !c.code.startsWith(APERAS_ID_PREFIX))) continue;
+    const fullId = fullIdForKey(store, entry.blockId);
+    if (!nodeExists(store, fullId) || nodeKindFromId(fullId) !== 'BlockNode') continue;
+    const block = wrap(store, fullId) as unknown as BlockNode;
+    if (!block.text) continue;
+    const { artifactPath, lang } = pipedPlaceOf(store, block);
+    const result = convertTextLinks(store, block.text, artifactPath, block.toDisplayPath(), true);
+    if (result.text === block.text) continue;
+    block.text = result.text;
+    if (block.type === 'paragraph' || block.type === 'listItem') {
+      const offset = findLeadInSpliceOffset(result.text.trim(), lang);
+      if (offset !== null) {
+        const title = result.text.trim().slice(0, offset).trim();
+        if (title.length > 0) block.title = title;
+      }
+    }
+    entry.codes = collectLinkCodesFromText(result.text);
+  }
+}
+
+/** Second pass, once the document is written: converts again the blocks whose text (as `convertParsedTree` returned it) still held a link left as written, for the target the same file creates; stored text and title follow. Returns, for each block that changed, its link occurrences read again (by the bare id of the block). */
+export function convertParsedTreeAgain(store: Db, root: ParsedBlockNode, pending: Set<string>, artifactPath: string | null, lang: DocLang): Map<string, LinkOccurrence[]> {
+  const changedBlocks = new Map<string, LinkOccurrence[]>();
+  const walk = (node: ParsedBlockNode): void => {
+    if (node.text && pending.has(node.text)) {
+      const id = `BlockNode:${node.blockId}`;
+      const block = nodeExists(store, id) ? (wrap(store, id) as unknown as BlockNode) : null;
+      const done = convertParsedBlock(store, node, artifactPath, block ? block.toDisplayPath() : artifactPath, lang, true);
+      if (done?.changed && block) {
+        block.text = node.text;
+        block.title = node.title;
+        changedBlocks.set(node.blockId, node.linkCodes ?? []);
+      }
+    }
+    for (const child of node.children ?? []) walk(child);
+  };
+  for (const child of root.children ?? []) walk(child);
+  return changedBlocks;
+}
+
 /** `resolveBlockLinks`'s `titles` computation (below) is a separate, non-resolution pass over
  *  `code` for `--create-holder`'s placeholder-naming — it isn't scheme-aware the way
  *  `resolveDeepPathDetail` itself is, so an `aperas://tree/`/`aperas://id/` prefix has to be
@@ -117,8 +243,9 @@ export function artifactPathOfBlock(block: BlockNode): string | null {
   for (;;) {
     const kind = nodeKindFromId(current.id);
     if (kind === 'ArtifactNode' || kind === 'FolderNode') {
-      const path = (current as unknown as { path?: string }).path;
-      return path === undefined ? null : aliasedPath(block.store, graphOfId(block.store, current.id), path);
+      const graph = graphOfId(block.store, current.id);
+      const path = derivedPathOrNull(block.store, current.id);
+      return path === null ? null : aliasedPath(block.store, graph, path);
     }
     if (kind !== 'BlockNode') return null;
     const parent = (current as unknown as BlockNode).parent;
@@ -199,9 +326,79 @@ export function trackArtifact(store: Db, artifactPath: string, graph: GraphName 
   // The file is read before a new record is made: a file that cannot be read (missing, a directory) throws here and leaves no record behind.
   const content = readFileSync(join(artifactsRootOf(store, graph), artifactPath), 'utf-8');
   return store.write.guard(() => {
-    const node = (existingId ? wrap(store, existingId) : createNode(store, `ArtifactNode:${generateNodeId()}`, { path: artifactPath, graph })) as unknown as ArtifactNode;
-    return node.trackFromDisk(artifactPath, content);
+    const node = (existingId ? wrap(store, existingId) : createNode(store, `ArtifactNode:${generateNodeId()}`, { graph })) as unknown as ArtifactNode;
+    const result = node.trackFromDisk(artifactPath, content);
+    attachArtifact(store, node.id, artifactPath, graph);
+    return result;
   });
+}
+
+/** The path of an artifact or a folder as its parent chain gives it (`derivedPath.ts`), `null` where the chain does not reach the root of its graph. */
+export function derivedPathOrNull(store: Db, id: string): string | null {
+  const graph = graphOfId(store, id);
+  if (graph === undefined) return null;
+  try {
+    return derivePath(store, graph, id);
+  } catch {
+    return null;
+  }
+}
+
+/** A path named on the command line that no live node has by derivation: refused with "path undeterminable: no parent" when a live artifact or folder of the graph that has no derivable path (`concepts.md`) carries the last segment of the path as its title,
+ *  since that node is the one the path means and its place cannot be derived; any other path is a plain miss and returns. */
+export function refuseUnderivablePath(store: Db, graph: GraphName, path: string): void {
+  const title = path.split('/').pop() ?? path;
+  for (const kind of ['ArtifactNode', 'FolderNode'] as const) {
+    for (const id of liveDocumentIdsOfKind(store, kind, [graph])) {
+      if (store.engine.first(graph, id, 'title') !== title) continue;
+      const found = tryDerivePath(store, graph, id);
+      if ('why' in found) throw new Error(`${NO_PARENT} (${id}: ${found.why}); '${path}' names it and cannot be ingested or projected until it has a parent.`);
+    }
+  }
+}
+
+/** The path of a live artifact as the sweeps read it: derived from the parent chain, never the stored `path`. The callers only ask for a node `placedLive` has let through. */
+function derivedPathOf(store: Db, id: string): string {
+  const graph = graphOfId(store, id);
+  if (graph === undefined) throw new Error(`ApeironNgn: '${id}' does not exist.`);
+  return derivePath(store, graph, id);
+}
+
+/** Puts the artifact `artifactId` under the folder its file's directory names, making the folders of the chain that do not exist (and the root folder of the graph, when there is none yet), as the creation of a holder does, so that the node has
+ *  a derived path from the moment it is made and a second `track` of the file finds it. A path that cannot reach the root (absolute, empty or `.`/`..` segments, or a directory segment held by an artifact) is refused, and nothing is made. */
+export function attachArtifact(store: Db, artifactId: string, artifactPath: string, graph: GraphName): void {
+  const segments = artifactPath.split('/');
+  if (artifactPath === '' || segments.some((s) => s === '' || s === '.' || s === '..')) {
+    throw new Error(`'${artifactPath}' cannot be tracked: its chain of folders does not reach the root of the artifacts.`);
+  }
+  const folders = segments.slice(0, -1);
+  let current = store.maps.liveAtPath('.', { graph, kind: 'FolderNode' });
+  // Look the whole chain up first, so that a refusal leaves nothing made.
+  const plan: Array<{ title: string; id?: string }> = [];
+  let host = current;
+  for (const title of folders) {
+    const match = host === undefined ? undefined : (wrap(store, host) as unknown as FolderNode).treeChildren.find((c) => (c as unknown as { title?: string }).title === title && !(c as unknown as { tombstonedAt?: string }).tombstonedAt);
+    if (match !== undefined && nodeKindFromId(match.id) !== 'FolderNode') {
+      throw new Error(`'${artifactPath}' cannot be tracked: '${title}' is not a folder, so the chain of folders does not reach the root of the artifacts.`);
+    }
+    plan.push({ title, id: match?.id });
+    host = match?.id;
+  }
+  if (current === undefined) current = makeRootFolder(store, graph);
+  let path = '';
+  for (const step of plan) {
+    path = path === '' ? step.title : `${path}/${step.title}`;
+    let id = step.id;
+    if (id === undefined) {
+      id = `FolderNode:${generateNodeId()}`;
+      const folder = createNode(store, id, { graph }) as unknown as FolderNode;
+      folder.title = step.title;
+      (wrap(store, current) as unknown as FolderNode).appendChild(id);
+    }
+    current = id;
+  }
+  const parent = wrap(store, current) as unknown as FolderNode;
+  if (!parent.treeChildren.some((c) => c.id === artifactId)) parent.appendChild(artifactId);
 }
 
 export interface ArtifactSweepStats {
@@ -233,7 +430,9 @@ export function trackAllArtifacts(store: Db, force: boolean = false): { results:
   // can ever reach `removedCandidates` below and get tombstoned by this sweep.
   const dbOnlyIds = liveIds.filter((id) => {
     const node = wrap(store, id) as unknown as ArtifactNode;
-    return !diskSet.has(node.path as string) && !node.holder;
+    // A node whose chain does not reach the root has no path to compare with the files (the node of a README that an explicit ingest tracked, which the folder step takes out of its folder): the sweep leaves it alone.
+    const path = derivedPathOrNull(store, id);
+    return path !== null && !diskSet.has(path) && !node.holder;
   });
 
   const addedCandidates = diskOnlyPaths.map((path) => {
@@ -249,19 +448,21 @@ export function trackAllArtifacts(store: Db, force: boolean = false): { results:
 
   for (const { old: oldId, new: newPath } of matched as Array<{ old: string; new: string }>) {
     const node = wrap(store, oldId) as unknown as ArtifactNode;
-    console.log(`[ApeironNgn Artifacts] Detected rename '${node.path}' -> '${newPath}'`);
+    console.log(`[ApeironNgn Artifacts] Detected rename '${derivedPathOf(store, oldId)}' -> '${newPath}'`);
     node.trackFromDisk(newPath);
+    attachArtifact(store, oldId, newPath, store.defaultGraph);
     sweep.renamed++;
   }
 
   for (const id of stillRemoved as string[]) {
     const node = wrap(store, id) as unknown as ArtifactNode;
+    const removedPath = derivedPathOf(store, id);
     if (!force) {
-      console.log(`[ApeironNgn Artifacts] '${node.path}' would be tombstoned as removed — held back pending confirmation (re-run with --force to apply).`);
-      pendingRemovals.push(node.path as string);
+      console.log(`[ApeironNgn Artifacts] '${removedPath}' would be tombstoned as removed — held back pending confirmation (re-run with --force to apply).`);
+      pendingRemovals.push(removedPath);
       continue;
     }
-    console.log(`[ApeironNgn Artifacts] Tombstoning removed artifact '${node.path}'`);
+    console.log(`[ApeironNgn Artifacts] Tombstoning removed artifact '${removedPath}'`);
     tombstoneLiveSubtree(node, new Date().toISOString());
     sweep.removed++;
   }
@@ -310,7 +511,8 @@ export function trackArtifactsScoped(store: Db, paths: string[], graph: GraphNam
   const removedCandidates = liveDocumentIdsOfKind(store, 'ArtifactNode', [graph])
     .filter((id) => {
       const node = wrap(store, id) as unknown as ArtifactNode;
-      return !node.holder && !existsSync(join(artifactsDir, node.path as string));
+      const path = derivedPathOrNull(store, id);
+      return path !== null && !node.holder && !existsSync(join(artifactsDir, path));
     })
     .map((id) => ({ key: stripInlineAnchors(((wrap(store, id) as unknown as ArtifactNode).text as string) ?? ''), item: id }));
 
@@ -320,8 +522,9 @@ export function trackArtifactsScoped(store: Db, paths: string[], graph: GraphNam
   const renamedIntoPaths = new Set<string>();
   for (const { old: oldId, new: newPath } of matched as Array<{ old: string; new: string }>) {
     const node = wrap(store, oldId) as unknown as ArtifactNode;
-    console.log(`[ApeironNgn Artifacts] Detected rename '${node.path}' -> '${newPath}' (scoped)`);
+    console.log(`[ApeironNgn Artifacts] Detected rename '${derivedPathOf(store, oldId)}' -> '${newPath}' (scoped)`);
     node.trackFromDisk(newPath);
+    attachArtifact(store, oldId, newPath, graph);
     sweep.renamed++;
     renamedIntoPaths.add(newPath);
   }
@@ -404,7 +607,7 @@ function positionsEqual(a: number[], b: number[]): boolean {
  *  assumption: snowflakes are globally unique across kinds, never reused, so trying each prefix in
  *  turn and taking whichever actually exists resolves either shape correctly, with the by-far-most-
  *  common case (`BlockNode`) checked first. */
-function fullIdForKey(store: Db, key: string): string {
+export function fullIdForKey(store: Db, key: string): string {
   if (nodeExists(store, `BlockNode:${key}`)) return `BlockNode:${key}`;
   if (nodeExists(store, `ArtifactNode:${key}`)) return `ArtifactNode:${key}`;
   if (nodeExists(store, `FolderNode:${key}`)) return `FolderNode:${key}`;
@@ -546,7 +749,8 @@ export function resolveBlockLinks(
   oldLinkTargets: Map<string, Set<string>> = new Map(),
   oldWikilinksByBlock: Map<string, Array<{ id: string; target: string; positions: number[] }>> = new Map(),
   artifactId?: string,
-  onBadLink: BadLinkPolicy = 'throw'
+  onBadLink: BadLinkPolicy = 'throw',
+  run?: IngestRun
 ): LinkResolutionStats {
   let resolved = 0;
   let dangling = 0;
@@ -556,8 +760,12 @@ export function resolveBlockLinks(
   // ingest, set aside) here, so the throw never leaves some blocks relinked and others not.
   const refused = findRefusedLinks(store, pending, oldWikilinksByBlock);
   if (refused.length > 0 && onBadLink === 'throw') assertLinksAcceptable(store, pending, oldWikilinksByBlock);
-  const skipped = new Set<string>(refused.map((r) => `${r.blockId}\u0000${r.problem.code}`));
-  for (const r of refused) console.warn(`[ApeironNgn Artifacts] Link not stored — ${describeRefusal(r)}`);
+  // A link to an id that no node has yet but that an anchor of a file of this run gives (design/core.md, A link to an id given in the same ingest) is accepted: it is set aside as a reference to retry, and `retryDanglingRefs` stores it once the
+  // run has written the block. An id that no node and no anchor of the run holds stays refused.
+  const awaited = (r: RefusedLink): boolean => r.problem.kind === 'unknown-id' && run?.claims.has(r.problem.id) === true;
+  const awaiting = new Set<string>(refused.filter(awaited).map((r) => `${r.blockId}\u0000${r.problem.code}`));
+  const skipped = new Set<string>(refused.filter((r) => !awaited(r)).map((r) => `${r.blockId}\u0000${r.problem.code}`));
+  for (const r of refused) if (!awaited(r)) console.warn(`[ApeironNgn Artifacts] Link not stored — ${describeRefusal(r)}`);
   const codesByBlock = new Map(pending.map((p) => [p.blockId, p.codes]));
   const blockIds = new Set([...codesByBlock.keys(), ...oldWikilinksByBlock.keys()]);
   for (const blockId of blockIds) {
@@ -570,6 +778,7 @@ export function resolveBlockLinks(
     const positionsByTarget = new Map<string, number[]>();
     for (const { code, position, requiresAnchorMatch } of codes) {
       if (skipped.has(`${fullId}\u0000${code}`)) continue;
+      if (awaiting.has(`${fullId}\u0000${code}`)) { danglingCodes.add(code); continue; } // no Link to a node that is not there: the retry at the end of the run stores it
       let target: string | null = null;
       try {
         target = resolveOneCode(store, code, basePath, artifactPath);
@@ -660,7 +869,7 @@ export function retryDanglingRefs(store: Db, force: boolean = false): { reingest
     const danglingCodes = getProps(artifact as unknown as any, DANGLING_REF_PROP);
     if (danglingCodes.length === 0) continue;
     const graph = graphOfId(store, id)!;
-    const artifactPath = artifact.path as string;
+    const artifactPath = derivedPathOf(store, id);
     // The path as a reference to the node reads it (a thread document with the alias `.threads`): the base of the codes it holds.
     const referencePath = aliasedPath(store, graph, artifactPath);
     const hasNewlyResolvable = danglingCodes.some((code) => {
@@ -695,7 +904,7 @@ export function retryDanglingRefs(store: Db, force: boolean = false): { reingest
  *
  *  `bypassUnchangedCheck`: passed straight through to `ingestFromDisk` — see its own doc comment
  *  (`node.ts`); `retryDanglingRefs` below is the one caller that ever passes `true`. */
-export function ingestArtifact(store: Db, artifactPath: string, force: boolean = false, bypassUnchangedCheck: boolean = false, graph: GraphName = store.defaultGraph): (IngestResult & { linkResolution: LinkResolutionStats; pendingConfirmation?: Array<{ blockId: string; type?: string; title?: string }> }) | null {
+export function ingestArtifact(store: Db, artifactPath: string, force: boolean = false, bypassUnchangedCheck: boolean = false, graph: GraphName = store.defaultGraph, run?: IngestRun): (IngestResult & { linkResolution: LinkResolutionStats; pendingConfirmation?: Array<{ blockId: string; type?: string; title?: string }> }) | null {
   const existingId = store.maps.liveAtPath(artifactPath, { graph, kind: 'ArtifactNode' });
   if (!existingId) {
     throw new Error(`Artifact '${artifactPath}' is not tracked yet — run track first.`);
@@ -703,10 +912,11 @@ export function ingestArtifact(store: Db, artifactPath: string, force: boolean =
   const record = wrap(store, existingId) as unknown as ArtifactNode;
   // A file whose ingestion throws leaves none of the blocks and links it made (the write layer's `guard`); what it changed in nodes that were already there stays.
   return store.write.guard(() => {
-    const result = record.ingestFromDisk(force, bypassUnchangedCheck);
+    const result = record.ingestFromDisk(force, bypassUnchangedCheck, run);
     if (!result) return null;
-    const { pendingLinks, oldLinkTargets, oldWikilinksByBlock, ...rest } = result;
-    const linkResolution = resolveBlockLinks(store, pendingLinks, oldLinkTargets, oldWikilinksByBlock, existingId, 'skip');
+    const { pendingLinks: firstLinks, oldLinkTargets, oldWikilinksByBlock, secondPass, ...rest } = result;
+    const pendingLinks = secondPass ? secondPass() : firstLinks;
+    const linkResolution = resolveBlockLinks(store, pendingLinks, oldLinkTargets, oldWikilinksByBlock, existingId, 'skip', run);
     return { ...rest, linkResolution };
   });
 }
@@ -731,9 +941,9 @@ export interface IngestFailure {
  *  instead — matching the pattern this module already uses for `untracked` below — means a bad
  *  file no longer silently aborts the rest of the batch, and the caller gets an accurate report of
  *  exactly what succeeded and what didn't instead of a mid-loop throw. */
-function ingestOne(store: Db, file: string, force: boolean, ingested: Array<{ path: string } & SingleIngestResult>, failed: IngestFailure[], graph: GraphName = store.defaultGraph): void {
+function ingestOne(store: Db, file: string, force: boolean, ingested: Array<{ path: string } & SingleIngestResult>, failed: IngestFailure[], graph: GraphName = store.defaultGraph, run?: IngestRun): void {
   try {
-    const result = ingestArtifact(store, file, force, false, graph);
+    const result = ingestArtifact(store, file, force, false, graph, run);
     if (result) ingested.push({ path: aliasedPath(store, graph, file), ...result });
   } catch (err: any) {
     failed.push({ path: file, error: err?.message ?? String(err) });
@@ -751,12 +961,13 @@ export function ingestAllArtifacts(store: Db, force: boolean = false): { ingeste
   const ingested: Array<{ path: string } & SingleIngestResult> = [];
   const untracked: string[] = [];
   const failed: IngestFailure[] = [];
+  const run = planIngestRun(store, store.defaultGraph, files);
   for (const file of files) {
     if (store.maps.liveAtPath(file, { kind: 'ArtifactNode' }) === undefined) {
       untracked.push(file);
       continue;
     }
-    ingestOne(store, file, force, ingested, failed);
+    ingestOne(store, file, force, ingested, failed, store.defaultGraph, run);
   }
   return { ingested, untracked, failed };
 }
@@ -769,8 +980,10 @@ export function ingestAllArtifacts(store: Db, force: boolean = false): { ingeste
 export function ingestArtifacts(store: Db, paths: string[], force: boolean = false, graph: GraphName = store.defaultGraph): { ingested: Array<{ path: string } & SingleIngestResult>; failed: IngestFailure[] } {
   const ingested: Array<{ path: string } & SingleIngestResult> = [];
   const failed: IngestFailure[] = [];
-  for (const path of expandArtifactPaths(paths, artifactsRootOf(store, graph))) {
-    ingestOne(store, path, force, ingested, failed, graph);
+  const files = expandArtifactPaths(paths, artifactsRootOf(store, graph));
+  const run = planIngestRun(store, graph, files);
+  for (const path of files) {
+    ingestOne(store, path, force, ingested, failed, graph, run);
   }
   return { ingested, failed };
 }

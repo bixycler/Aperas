@@ -14,7 +14,7 @@ import { wrap, collectOldWikilinksByBlock, linksInOrder, type ApeironNode, type 
 import { collectLinkCodesFromText, type LinkOccurrence } from '../astParser';
 import { resolveBlockLinks, retryDanglingRefs, resolveOneCode, artifactPathOfBlock } from './artifacts';
 import { nodeKindFromId } from './nodeIds';
-import { getProps, type HasProps } from '../props';
+import { getProp, getProps, type HasProps } from '../props';
 import type { PendingLinkCodes } from '../artifacts';
 
 export interface LinkDiscrepancy {
@@ -53,6 +53,37 @@ export interface UnresolvedLinkTarget {
   linkText?: string;
 }
 
+/** An `aperas://id/<ID>` of a stored text whose target is not there: `missing` (no node has the id) or `tombstoned` (the node is dead). Read from the text, in any graph. */
+export interface DeadIdTarget {
+  blockId: string;
+  artifactPath: string | null;
+  /** The id as written after `aperas://id/` */
+  targetId: string;
+  kind: 'missing' | 'tombstoned';
+  linkText?: string;
+  /** Set when the id stands in the `description` of the artifact or folder `blockId` names, and not in a block's text */
+  field?: 'description';
+}
+
+/** An internal reference left in stored text in a form other than `aperas://id/<ID>` (a deep path, a compatible link, `[[code]]`): the stored form is the id form and no other. */
+export interface NonIdForm {
+  blockId: string;
+  artifactPath: string | null;
+  /** The code as written */
+  code: string;
+  linkText?: string;
+  /** Set when the reference stands in the `description` of the artifact or folder `blockId` names, and not in a block's text */
+  field?: 'description';
+}
+
+/** A live node with the `holder` flag: a placeholder that no real content has taken over. */
+export interface UnreplacedPlaceholder {
+  id: string;
+  kind: string;
+  title: string;
+  artifactPath: string | null;
+}
+
 export interface LinkIntegrityReport {
   /** Total live BlockNodes inspected */
   totalLiveBlocks: number;
@@ -62,7 +93,15 @@ export interface LinkIntegrityReport {
   discrepancies: LinkDiscrepancy[];
   /** Stored `Link`s whose target names no node — detection only, `--repair` never touches them */
   unresolvedTargets: UnresolvedLinkTarget[];
+  /** Every `aperas://id/<ID>` of a live block's text whose target is missing or tombstoned — detection only */
+  deadIdTargets: DeadIdTarget[];
+  /** Every internal reference of a live block's text in a form other than the id form — detection only */
+  nonIdForms: NonIdForm[];
+  /** Live placeholders (nodes with the `holder` flag) that nothing has replaced — detection only */
+  placeholders: UnreplacedPlaceholder[];
 }
+
+const ID_FORM_RE = /^aperas:\/\/id\/(.+)$/;
 
 
 /** Recursively collects all live BlockNode children of a node */
@@ -101,6 +140,14 @@ export function checkLinkIntegrity(store: Db): LinkIntegrityReport {
   const blocks = ids.map((id) => wrap(store, id) as unknown as BlockNode);
   const t2 = Date.now();
   const result = sweepBlocks(store, blocks);
+  sweepDescriptions(store, result);
+  // A placeholder document or folder (an imagined prefix) is not a block: sweep those kinds for the flag too.
+  for (const kind of ['ArtifactNode', 'FolderNode']) {
+    for (const id of allIdsOfKind(store, kind, pathGraphs(store))) {
+      const node = wrap(store, id) as unknown as TreeNode & { holder?: boolean; tombstonedAt?: unknown; title?: string };
+      if (node.holder === true && !node.tombstonedAt) result.placeholders.push({ id, kind, title: node.title ?? id, artifactPath: kind === 'ArtifactNode' ? node.toDisplayPath() : null });
+    }
+  }
   if (process.env.APERAS_DEBUG_TIMING) {
     const mem = process.memoryUsage();
     console.error(`[checkLinkIntegrity] allIdsOfKind=${t1 - t0}ms wrap(${ids.length})=${t2 - t1}ms sweepBlocks=${Date.now() - t2}ms heapUsed=${(mem.heapUsed / 1e6).toFixed(0)}MB heapTotal=${(mem.heapTotal / 1e6).toFixed(0)}MB external=${(mem.external / 1e6).toFixed(0)}MB rss=${(mem.rss / 1e6).toFixed(0)}MB`);
@@ -132,6 +179,37 @@ export function owningArtifactId(store: Db, nodeId: string): string | null {
     const parent = (current as unknown as BlockNode).parent;
     if (!parent) return null;
     current = parent;
+  }
+}
+
+/**
+ * The `description` of every live artifact and folder is stored text like a block's, and its links are held the same way: the id form and no other, to a live node. A description is scanned for the two
+ * findings that read the text alone (`deadIdTargets`, `nonIdForms`); the owner's id stands in `blockId` and `field` says `description`.
+ */
+function sweepDescriptions(store: Db, report: LinkIntegrityReport): void {
+  for (const kind of ['ArtifactNode', 'FolderNode']) {
+    for (const id of allIdsOfKind(store, kind, pathGraphs(store))) {
+      const node = wrap(store, id) as unknown as TreeNode & HasProps & { tombstonedAt?: unknown };
+      if (node.tombstonedAt) continue;
+      const description = getProp(node, 'description');
+      if (!description) continue;
+      const occurrences = collectLinkCodesFromText(description);
+      if (occurrences.length === 0) continue;
+      let basePath: string | null = null;
+      try { basePath = node.toDisplayPath(); } catch { basePath = null; }
+      const artifactPath = kind === 'ArtifactNode' ? basePath : null;
+      for (const occ of occurrences) {
+        const idForm = ID_FORM_RE.exec(occ.code);
+        if (idForm) {
+          const dead = deadKindOf(store, idForm[1]);
+          if (dead) report.deadIdTargets.push({ blockId: id, artifactPath, targetId: idForm[1], kind: dead, linkText: occ.text, field: 'description' });
+          continue;
+        }
+        let resolved: string | null = null;
+        try { resolved = resolveOneCode(store, occ.code, basePath, artifactPath, false); } catch { resolved = null; }
+        if (!occ.requiresAnchorMatch || resolved !== null) report.nonIdForms.push({ blockId: id, artifactPath, code: occ.code, linkText: occ.text, field: 'description' });
+      }
+    }
   }
 }
 
@@ -171,11 +249,24 @@ function unresolvedTargetsOf(store: Db, block: BlockNode, links: Link[], artifac
   return out;
 }
 
+/** Why the node named by `id` is not a live target, or `null` when it is one. The lookup is across every graph. */
+function deadKindOf(store: Db, id: string): 'missing' | 'tombstoned' | null {
+  try {
+    if (!nodeExists(store, id)) return 'missing';
+    return (wrap(store, id) as unknown as { tombstonedAt?: unknown }).tombstonedAt ? 'tombstoned' : null;
+  } catch {
+    return 'missing';
+  }
+}
+
 function sweepBlocks(store: Db, blocks: BlockNode[]): LinkIntegrityReport {
   let totalLiveBlocks = 0;
   let blocksWithLinkText = 0;
   const discrepancies: LinkDiscrepancy[] = [];
   const unresolvedTargets: UnresolvedLinkTarget[] = [];
+  const deadIdTargets: DeadIdTarget[] = [];
+  const nonIdForms: NonIdForm[] = [];
+  const placeholders: UnreplacedPlaceholder[] = [];
   const debug = !!process.env.APERAS_DEBUG_TIMING;
   let parseMs = 0;
   let resolveMs = 0;
@@ -184,6 +275,10 @@ function sweepBlocks(store: Db, blocks: BlockNode[]): LinkIntegrityReport {
   for (const block of blocks) {
     if (block.tombstonedAt) continue;
     totalLiveBlocks++;
+
+    if ((block as unknown as { holder?: boolean }).holder === true) {
+      placeholders.push({ id: block.id, kind: 'BlockNode', title: block.title || block.id, artifactPath: artifactPathOfBlock(block) });
+    }
 
     const storedLinks = linksInOrder(block as unknown as { links?: ApeironNode[] });
     if (storedLinks.length > 0) {
@@ -218,6 +313,14 @@ function sweepBlocks(store: Db, blocks: BlockNode[]): LinkIntegrityReport {
         resolved = null; // an ambiguity/lookup failure here is "no confident candidate," not a crash
       }
       if (debug) resolveMs += Date.now() - tr0;
+      const idForm = ID_FORM_RE.exec(code);
+      if (idForm) {
+        const dead = deadKindOf(store, idForm[1]);
+        if (dead) deadIdTargets.push({ blockId: block.id, artifactPath, targetId: idForm[1], kind: dead, linkText: occ.text });
+      } else if (!occ.requiresAnchorMatch || resolved !== null) {
+        // An ordinary `#anchor` that names no node is routine; any other reference is stored in the id form and no other.
+        nonIdForms.push({ blockId: block.id, artifactPath, code, linkText: occ.text });
+      }
       // Only a code that genuinely resolves and is still missing from `.links` counts — see
       // `checkLinkIntegrity`'s own doc comment for why an unresolved code isn't reported here.
       if (resolved && !actualTargetIds.has(resolved)) {
@@ -250,6 +353,9 @@ function sweepBlocks(store: Db, blocks: BlockNode[]): LinkIntegrityReport {
     blocksWithLinkText,
     discrepancies,
     unresolvedTargets,
+    deadIdTargets,
+    nonIdForms,
+    placeholders,
   };
 }
 

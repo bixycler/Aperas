@@ -1,8 +1,10 @@
 // The model-based test of the maps of a literal value (planning/core.md, Batch 10 Done when and Layer 2): the engine and the oracle get the same
 // seeded random sequence of writes over the Aperas schema and the three graphs of the shell, and after every operation the three maps equal a
-// linear scan of the oracle: a profile by handle, a view by name, an artifact or a folder by stored path (with and without the graph and the kind
+// linear scan of the oracle: a profile by handle, a view by name, an artifact or a folder by derived path (with and without the graph and the kind
 // as filters), the keys with more than one live holder, and the size of each map. The scan is written here, apart from the maps: every record of
-// the four kinds in the graphs, read from the oracle, a tombstoned one dropped, the first holder by code point.
+// the four kinds in the graphs, read from the oracle, a tombstoned one dropped, the first holder by code point. The path of a node is derived here too (Batch 16 piece 3),
+// by its own walk over the oracle: the titles from the child of the marked root folder down to the node, found through the `children` list that holds each, and none for a node whose chain
+// does not reach a marked root. Each graph starts with a root folder; the sequences put nodes into containers, mark and unmark a root, retitle and move nodes, so that the keys of a whole subtree change at once.
 //
 // The sequences hold: the build of a node (with a key from a small pool of strings, shared between the three maps, so that duplicates are common;
 // now and then a tombstoned node), a bare `createNode` followed by writes of a key, a second value for a one-valued field (the engine does not
@@ -20,8 +22,11 @@ import { createMirrorGraphs } from '@aperas/core/shell/mirrorFiles';
 import { Oracle } from '../support/oracle.ts';
 import { noNode } from '../support/refusals.ts';
 import { rng } from '../support/prng.ts';
+import { derivedPathOf } from '../support/derivedPathOracle.ts';
 import { ALL_GRAPHS, THREADS, TREE, VIEWS, idOf, newEngine, scratchRoot, testMapping } from '../support/mirrorFixture.ts';
 
+/** The operations, over all the seeds, after which a node below a root had a derived path. */
+const derivableTotal = { n: 0 };
 const SEEDS = Array.from({ length: 20 }, (_, i) => 1001 + i);
 const LENGTH = 200;
 /** How often (one in) a reload is made. */
@@ -32,19 +37,21 @@ const SILENT_LENGTH = 4;
 const MARKER = 'tombstonedAt';
 const HANDLES = ['h0', 'h1', 'h2', 'shared'];
 const NAMES = ['n0', 'n1', 'shared'];
-const PATHS = ['p0', 'p1', 'p2', 'p3', 'shared'];
+const TITLES = ['a', 'b', 'c', 'shared'];
+/** The root folder of each graph the sequences start with. */
+const ROOTS: Record<string, Id> = { [TREE]: idOf('FolderNode', 500), [THREADS]: idOf('FolderNode', 501) };
 const GRAPHS = [TREE, THREADS, VIEWS];
 const PATH_KINDS = ['ArtifactNode', 'FolderNode'];
-const KEY_FIELD: Record<string, string> = { Profile: 'handle', TreeView: 'name', ArtifactNode: 'path', FolderNode: 'path' };
-const POOL: Record<string, string[]> = { Profile: HANDLES, TreeView: NAMES, ArtifactNode: PATHS, FolderNode: PATHS };
+const KEY_FIELD: Record<string, string> = { Profile: 'handle', TreeView: 'name', ArtifactNode: 'title', FolderNode: 'title' };
+const POOL: Record<string, string[]> = { Profile: HANDLES, TreeView: NAMES, ArtifactNode: TITLES, FolderNode: TITLES };
 const HOME: Record<string, string> = { Profile: TREE, TreeView: VIEWS };
 
 type Op =
-  | { op: 'build'; graph: string; id: Id; kind: string; fields: Record<string, string> }
+  | { op: 'build'; graph: string; id: Id; kind: string; fields: Record<string, string | boolean> }
   | { op: 'create'; graph: string; id: Id; kind: string }
-  | { op: 'add'; graph: string; id: Id; field: string; value: string }
+  | { op: 'add'; graph: string; id: Id; field: string; value: string | boolean }
   | { op: 'clear'; graph: string; id: Id; field: string }
-  | { op: 'removePair'; graph: string; id: Id; field: string; value: string }
+  | { op: 'removePair'; graph: string; id: Id; field: string; value: string | boolean }
   | { op: 'contain'; graph: string; host: Id; item: Id }
   | { op: 'tombstone' | 'subtree'; graph: string; id: Id }
   | { op: 'remove'; graph: string; id: Id }
@@ -102,7 +109,8 @@ function tell(maps: Lookups, o: Op, outcome: Outcome, members: readonly Id[]): v
     case 'remove': maps.removed(o.graph, o.id); break;
     case 'sweep': maps.swept(o.graph, (outcome as { value: Id[] }).value); break;
     case 'dropGraph': maps.graphDropped(o.graph); break;
-    default: break; // `create` and `contain` change no key, `createGraph` holds no node, `reload` is not a write
+    case 'contain': maps.listChanged(o.item); break;
+    default: break; // `create` changes no key, `createGraph` holds no node, `reload` is not a write
   }
 }
 
@@ -121,7 +129,7 @@ function scan(x: Engine): Scan {
       for (const id of x.idsOfKind(graph, kind)) {
         const record = x.record(graph, id);
         if (record === undefined || record.fields.some((f) => f.name === MARKER && f.values.length > 0)) continue;
-        const key = record.fields.find((f) => f.name === KEY_FIELD[kind])?.values[0];
+        const key = PATH_KINDS.includes(kind) ? derivedPathOf(x, graph, id) : record.fields.find((f) => f.name === KEY_FIELD[kind])?.values[0];
         if (typeof key !== 'string') continue;
         put(kind === 'Profile' ? out.handle : kind === 'TreeView' ? out.name : out.path, kind === 'Profile' || kind === 'TreeView' ? key : pathKey(graph, key), { id, graph, kind });
       }
@@ -139,7 +147,8 @@ const count = (m: Map<string, Held[]>): number => [...m.values()].reduce((n, h) 
 
 /** Fails when the maps differ from the scan. */
 function agree(maps: Lookups, s: Scan, where: string): void {
-  for (const key of [...HANDLES, ...NAMES, ...PATHS, 'absent', '']) {
+  const derivedKeys = [...s.path.keys()].map((k) => (k.includes(NS) ? k.slice(k.indexOf(NS) + 1) : k));
+  for (const key of new Set([...HANDLES, ...NAMES, ...TITLES, '.', 'a/b', 'a/b/c', ...derivedKeys, 'absent', ''])) {
     assert.equal(maps.profileByHandle(key), s.handle.get(key)?.[0]?.id, `${where}: profile ${JSON.stringify(key)}`);
     assert.equal(maps.viewByName(key), s.name.get(key)?.[0]?.id, `${where}: view ${JSON.stringify(key)}`);
     const shared = s.path.get(pathKey(TREE, key)) ?? [];
@@ -181,9 +190,12 @@ function plan(seed: number): { next: (made: ReadonlySet<string>, probe: Oracle) 
     ids[kind] = Array.from({ length: n }, () => idOf(kind, ++serial));
     for (const id of ids[kind]!) home.set(id, HOME[kind] ?? (g.chance(0.3) ? THREADS : TREE));
   }
+  for (const [graph, id] of Object.entries(ROOTS)) { ids.FolderNode!.push(id); home.set(id, graph); }
   const all = Object.values(ids).flat();
   const containers = [...ids.ArtifactNode!, ...ids.FolderNode!];
   const kindOf = (id: Id): string => id.split(':')[0]!;
+  /** A root folder is taken out now and then, not at every pick, so that the sequences keep nodes under a root. */
+  const spare = (id: Id): Id => (Object.values(ROOTS).includes(id) && g.chance(0.9) ? g.pick(ids.ArtifactNode!) : id);
   /** The graphs a kind has a file in: a node of a kind in another is not written by a dump. */
   const graphsOf = (kind: string): string[] => (kind === 'Profile' ? [TREE] : kind === 'TreeView' ? [VIEWS] : [TREE, THREADS]);
   const where = (id: Id, probe: Oracle): string => {
@@ -191,12 +203,12 @@ function plan(seed: number): { next: (made: ReadonlySet<string>, probe: Oracle) 
     return at !== undefined && g.chance(0.95) ? at : g.chance(0.9) ? home.get(id)! : g.pick(graphsOf(kindOf(id)));
   };
   const keyOf = (kind: string): string => g.pick(POOL[kind]!);
-  const fieldsFor = (id: Id): Record<string, string> => {
+  const fieldsFor = (id: Id): Record<string, string | boolean> => {
     const kind = kindOf(id);
-    const f: Record<string, string> = {};
+    const f: Record<string, string | boolean> = {};
     if (kind === 'Profile') { f.handle = keyOf(kind); if (g.chance(0.5)) f.name = g.pick([...NAMES, 'Will']); }
     else if (kind === 'TreeView') { f.profile = g.pick(ids.Profile!); f.name = keyOf(kind); }
-    else { f.title = 't'; f.path = keyOf(kind); }
+    else { if (g.chance(0.95)) f.title = keyOf(kind); if (kind === 'FolderNode' && g.chance(0.1)) f.root = true; }
     if (kind !== 'Profile' && kind !== 'TreeView' && g.chance(0.12)) f[MARKER] = 'T';
     return f;
   };
@@ -211,24 +223,32 @@ function plan(seed: number): { next: (made: ReadonlySet<string>, probe: Oracle) 
       const there = (xs: readonly Id[] = all): Id => g.pick(g.chance(0.9) && exist(xs).length > 0 ? exist(xs) : xs);
       const id = t < 36 ? g.pick(g.chance(0.9) && absent(all).length > 0 ? absent(all) : all) : there();
       const kind = kindOf(id);
+      if (t < 5) { const [graph, rid] = g.pick(Object.entries(ROOTS)); return { op: 'build', graph, id: rid, kind: 'FolderNode', fields: { title: 'Root', root: true } }; }
       if (t < 30) return { op: 'build', graph: where(id, probe), id, kind, fields: fieldsFor(id) };
       if (t < 36) return { op: 'create', graph: where(id, probe), id, kind };
       if (t < 48) {
         // A second value for a one-valued field is not taken (`Refused`): most writes go to a field that is empty.
         const at = probe.graphOf(id);
-        const field = g.chance(0.85) ? KEY_FIELD[kind]! : g.pick(['title', 'name', 'handle', 'path']);
+        const field = g.chance(0.85) ? KEY_FIELD[kind]! : g.pick(['title', 'name', 'handle', 'path', 'root']);
         if (at !== undefined && probe.first(at, id, field) !== undefined && g.chance(0.85)) return { op: 'clear', graph: at, id, field };
+        if (field === 'root') return { op: 'add', graph: where(id, probe), id, field, value: true };
         return { op: 'add', graph: where(id, probe), id, field, value: g.chance(0.9) ? keyOf(kind) : 'x' };
       }
-      if (t < 56) return { op: 'clear', graph: where(id, probe), id, field: g.chance(0.85) ? KEY_FIELD[kind]! : g.pick(['title', 'text']) };
+      if (t < 56) return { op: 'clear', graph: where(id, probe), id, field: g.chance(0.85) ? KEY_FIELD[kind]! : g.pick(['title', 'text', 'root']) };
       if (t < 60) { const at = probe.graphOf(id); const v = at !== undefined ? probe.first(at, id, KEY_FIELD[kind]!) : undefined; return { op: 'removePair', graph: where(id, probe), id, field: KEY_FIELD[kind]!, value: typeof v === 'string' && g.chance(0.8) ? v : keyOf(kind) }; }
-      if (t < 70) { const host0 = there(containers); return { op: 'contain', graph: where(host0, probe), host: host0, item: there(containers) }; }
-      if (t < 78) { const live = exist(all).filter((x) => probe.first(probe.graphOf(x)!, x, MARKER) === undefined); const tid = g.chance(0.85) && live.length > 0 ? g.pick(live) : id; return { op: 'tombstone', graph: where(tid, probe), id: tid }; }
-      if (t < 84) { const host = there(containers); return { op: 'subtree', graph: where(host, probe), id: host }; }
-      if (t < 90) return { op: 'remove', graph: where(id, probe), id };
-      if (t < 93) return { op: 'sweep', graph: g.pick(GRAPHS) };
-      if (t < 95) return { op: 'createGraph', graph: g.pick(GRAPHS) };
-      if (t < 97) return { op: 'dropGraph', graph: g.pick(GRAPHS) };
+      if (t < 76) {
+        // Most of the time the host is the root of its graph or a container of a graph, and the item a node of the same graph, so that chains that reach a root are common.
+        const host0 = g.chance(0.3) ? ROOTS[g.pick(Object.keys(ROOTS))]! : there(containers);
+        const hostGraph = probe.graphOf(host0);
+        const mates = exist(containers).filter((c) => hostGraph !== undefined && probe.graphOf(c) === hostGraph);
+        return { op: 'contain', graph: where(host0, probe), host: host0, item: g.chance(0.8) && mates.length > 0 ? g.pick(mates) : there(containers) };
+      }
+      if (t < 80) { const live = exist(all).filter((x) => probe.first(probe.graphOf(x)!, x, MARKER) === undefined); const tid = spare(g.chance(0.85) && live.length > 0 ? g.pick(live) : id); return { op: 'tombstone', graph: where(tid, probe), id: tid }; }
+      if (t < 83) { const host = spare(there(containers)); return { op: 'subtree', graph: where(host, probe), id: host }; }
+      if (t < 86) { const rid = spare(id); return { op: 'remove', graph: where(rid, probe), id: rid }; }
+      if (t < 89) return { op: 'sweep', graph: g.pick(GRAPHS) };
+      if (t < 92) return { op: 'createGraph', graph: g.pick(GRAPHS) };
+      if (t < 94) return { op: 'dropGraph', graph: g.pick(GRAPHS) };
       return { op: 'create', graph: where(id, probe), id, kind };
     },
   };
@@ -242,11 +262,12 @@ describe('the maps against a linear scan of the oracle (20 seeds)', () => {
       const oracle = new Oracle(newEngine().schema);
       for (const graph of GRAPHS) oracle.createGraph(graph);
       oracle.dropGraph('default');
+      for (const [graph, id] of Object.entries(ROOTS)) for (const store of [engine, oracle]) store.build(graph, { id, kind: 'FolderNode', fields: { title: 'Root', root: true } });
       const maps = createLookups(engine, ALL_GRAPHS);
       maps.rebuild();
       const made = new Set<string>(GRAPHS);
       const { next } = plan(seed);
-      const seen = { accepted: 0, refused: 0, duplicates: 0 };
+      const seen = { accepted: 0, refused: 0, duplicates: 0, derivable: 0 };
       /** Writes still to be made without telling the maps, before a rebuild brings them back (the load's use of `rebuild` on maps that hold something). */
       let silent = 0;
       for (let i = 0; i < LENGTH; i++) {
@@ -276,10 +297,16 @@ describe('the maps against a linear scan of the oracle (20 seeds)', () => {
         const s = scan(oracle);
         agree(maps, s, where);
         if (dupsOf(s).length > 0) seen.duplicates += 1;
+        if ([...s.path.keys()].some((k) => !k.endsWith('.'))) seen.derivable += 1;
       }
       assert.ok(seen.accepted > LENGTH / 2, `the sequence takes most of its writes (${JSON.stringify(seen)})`);
+      derivableTotal.n += seen.derivable;
       assert.ok(seen.duplicates > 0, `and holds duplicates (${JSON.stringify(seen)})`);
       assert.ok(seen.refused > 0, `and meets refusals (${JSON.stringify(seen)})`);
     });
   }
+});
+
+test('the sequences of the seeds together hold nodes with a derived path below a root', () => {
+  assert.ok(derivableTotal.n > 400, `${derivableTotal.n} operations ended with a node below a root`);
 });

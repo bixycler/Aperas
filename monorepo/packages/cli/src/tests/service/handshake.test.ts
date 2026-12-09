@@ -1,5 +1,5 @@
 // The identity handshake (design/packaging.md, "The service's identity and the handshake"; planning/core.md, Batch 17 step 1 and step 3b, piece 11): the lock and the answer to `ping` carry the
-// service's `projectId` and the list of its real (`apeiron`, `artifacts`) pairs, its version, protocol (2) and code fingerprint; every request carries the client's project id, real pairs and protocol.
+// service's `projectId` and the list of its real (`apeiron`, `artifacts`) pairs, its version, protocol (3), stored shape, operations and code fingerprint; every request carries the client's project id, real pairs and protocol.
 // A client of another project that reaches this run directory is refused before any command, with both projects named, the difference (the project ids when they differ, else the pairs that one side has
 // and the other has not) and the setting to change; the same pairs reached through another symlink (the two shims of this repository), or listed in another order, are allowed; the service refuses a request
 // without the fields (older code), with another protocol, or naming another project; `stop` and `restart` refuse before the SIGTERM; `start` refuses a `ready` and a `starting` lock of another project and joins
@@ -17,7 +17,7 @@ import { buildCorpus } from '../support/commandsCorpus.ts';
 import { dumpMirror, isolateService, leftoverProcesses, rawRequest, startService, stopService, type ServiceIsolation } from '../support/serviceHarness.ts';
 import { getLockPath, getSocketPath, getTokenPath, isProcessAlive, readLock, realPairs, realRoot, type LockInfo } from '../../service/serviceLock';
 import { assertLockIsMine, clientIdentity, ping, pingIdentity, HandshakeRefusal, projectIdentityOf } from '../../service/serviceClient';
-import { PROTOCOL, clientRefusal, identityDifference, sameProject, sortedPairs, type GraphPair, type ProjectIdentity } from '../../service/serviceProtocol';
+import { PROTOCOL, STORED_SHAPE, SERVICE_OPS, clientRefusal, identityDifference, sameProject, sortedPairs, type GraphPair, type ProjectIdentity } from '../../service/serviceProtocol';
 import { readProjectConfig } from '@aperas/core/graphConfig';
 import { readCliVersion } from '../../cliVersion';
 import { computeCodeFingerprint } from '../../service/codeVersion';
@@ -100,17 +100,17 @@ describe('the identity handshake', () => {
     }
   });
 
-  test('the lock and the ping carry the identity: project id, real pairs, version, protocol 2, fingerprint', async () => {
+  test('the lock and the ping carry the identity: project id, real pairs, version, protocol 3, stored shape, operations, fingerprint', async () => {
     const lock = readLock()!;
     const pairs = realPairs(fx.pairs);
     assert.equal(pairs.length, 3, 'the pairs are the content mirror, the threads graph and the views graph');
-    assert.deepEqual([lock.projectId, lock.pairs, lock.version, lock.protocol, lock.codeFingerprint], [SCRATCH_PROJECT_ID, pairs, readCliVersion(), PROTOCOL, computeCodeFingerprint()]);
-    assert.equal(PROTOCOL, 2);
+    assert.deepEqual([lock.projectId, lock.pairs, lock.version, lock.protocol, lock.storedShape, lock.ops, lock.codeFingerprint], [SCRATCH_PROJECT_ID, pairs, readCliVersion(), PROTOCOL, STORED_SHAPE, [...SERVICE_OPS], computeCodeFingerprint()]);
+    assert.equal(PROTOCOL, 3);
     assert.equal('apeironRoot' in lock || 'artifactsRoot' in lock, false, 'the two roots are not in the lock any more');
     const id = await pingIdentity();
     assert.ok(id);
-    assert.deepEqual([id.projectId, id.pairs, id.version, id.protocol, id.codeFingerprint], [lock.projectId, lock.pairs, lock.version, lock.protocol, lock.codeFingerprint]);
-    assert.deepEqual(clientIdentity(), { projectId: lock.projectId, pairs: lock.pairs, protocol: PROTOCOL });
+    assert.deepEqual([id.projectId, id.pairs, id.version, id.protocol, id.storedShape, id.ops, id.codeFingerprint], [lock.projectId, lock.pairs, lock.version, lock.protocol, lock.storedShape, lock.ops, lock.codeFingerprint]);
+    assert.deepEqual(clientIdentity(), { projectId: lock.projectId, pairs: lock.pairs, protocol: PROTOCOL, storedShape: STORED_SHAPE, ops: [...SERVICE_OPS] });
   });
 
   test('the same pairs through two symlinks are allowed: a status and a command from each code root', () => {
@@ -172,8 +172,13 @@ describe('the identity handshake', () => {
     assert.match(identityDifference(served, { projectId: 'two.prj', pairs: [a] })!, /only the service has \/p\/B \(artifacts none\)/);
     assert.match(identityDifference({ projectId: 'two.prj', pairs: [a] }, served)!, /only the caller has \/p\/B \(artifacts none\)/);
     assert.match(identityDifference(served, { projectId: 'other.prj', pairs: [a, b] })!, /the project ids differ: the service is project two\.prj, the caller is project other\.prj/);
-    assert.equal(clientRefusal({ projectId: 'two.prj', pairs: [b, a], protocol: PROTOCOL }, served), null, 'the service accepts the other order');
-    assert.match(clientRefusal({ projectId: 'two.prj', pairs: [a], protocol: PROTOCOL }, served)!, /only the service has/);
+    assert.equal(clientRefusal({ projectId: 'two.prj', pairs: [b, a], protocol: PROTOCOL, storedShape: STORED_SHAPE, ops: [...SERVICE_OPS] }, served), null, 'the service accepts the other order');
+    const mineOf = { protocol: PROTOCOL, storedShape: STORED_SHAPE, ops: [...SERVICE_OPS] };
+    assert.match(clientRefusal({ projectId: 'two.prj', pairs: [a, b], ...mineOf, storedShape: STORED_SHAPE + 1 }, served)!, /the caller stores shape 3 and this service stored shape 2; restart the service from the caller's code: aperas service restart/);
+    assert.match(clientRefusal({ projectId: 'two.prj', pairs: [a, b], ...mineOf, ops: SERVICE_OPS.filter((o) => o !== 'checkLinks') }, served)!, /the operations differ: only this service has checkLinks; restart the service from the caller's code/);
+    assert.match(clientRefusal({ projectId: 'two.prj', pairs: [a, b], ...mineOf, ops: [...SERVICE_OPS, 'someNewOp'] }, served)!, /only the caller has someNewOp/);
+    assert.match(clientRefusal({ projectId: 'two.prj', pairs: [a, b], protocol: PROTOCOL, storedShape: STORED_SHAPE } as never, served)!, /sends no list of operations/);
+    assert.match(clientRefusal({ projectId: 'two.prj', pairs: [a], protocol: PROTOCOL, storedShape: STORED_SHAPE, ops: [...SERVICE_OPS] }, served)!, /only the service has/);
     // a lock of two pairs in one order, a client whose config lists them in the other: the lock is its own
     const config = project('two-mirrors', 'two.prj', [{ apeiron: 'B', artifacts: '' }, { apeiron: 'A', artifacts: 'a' }]);
     for (const [name, graphId] of [['A', 'a.kg'], ['B', 'b.kg']]) { // two mirrors need two ids
@@ -184,7 +189,7 @@ describe('the identity handshake', () => {
     const mine = projectIdentityOf(readProjectConfig(join(config, 'aperas.config.json')));
     assert.equal(mine.pairs.length, 4, 'the two mirrors, the threads graph and the views graph');
     const [pa, pb, pt, pv] = [{ apeiron: join(config, 'A'), artifacts: join(config, 'a') }, { apeiron: join(config, 'B'), artifacts: '' }, { apeiron: join(config, '.threads', 'Apeiron'), artifacts: join(config, '.threads', 'artifacts') }, { apeiron: join(config, '.views'), artifacts: '' }];
-    const lock = { pid: process.pid, socketPath: '', startedAt: '', status: 'ready', projectId: 'two.prj', pairs: [pv, pa, pt, pb], httpPort: 1, version: '', protocol: PROTOCOL, codeFingerprint: '' } as LockInfo;
+    const lock = { pid: process.pid, socketPath: '', startedAt: '', status: 'ready', projectId: 'two.prj', pairs: [pv, pa, pt, pb], httpPort: 1, version: '', protocol: PROTOCOL, storedShape: STORED_SHAPE, ops: [...SERVICE_OPS], codeFingerprint: '' } as LockInfo;
     assert.doesNotThrow(() => assertLockIsMine(lock, mine));
     assert.throws(() => assertLockIsMine({ ...lock, pairs: [pa, pb] }, mine), HandshakeRefusal, 'a lock without the pairs of the project graphs is another project');
     assert.throws(() => assertLockIsMine({ ...lock, pairs: [pv, pa, pt] }, mine), HandshakeRefusal);
@@ -198,10 +203,10 @@ describe('the identity handshake', () => {
     const proto = await rawRequest({ op: 'ping' }, { ...clientIdentity(), protocol: 99 });
     assert.ok(!proto.ok && proto.refused === 'protocol' && /protocol 99/.test(proto.error), JSON.stringify(proto));
     const older = await rawRequest({ op: 'ping' }, { apeironRoot: realRoot(fx.apeironRoot), artifactsRoot: realRoot(fx.artifactsRoot), protocol: 1 } as never);
-    assert.ok(!older.ok && older.refused === 'protocol' && /the caller speaks protocol 1 and this service protocol 2/.test(older.error), JSON.stringify(older));
-    const noFields = await rawRequest({ op: 'ping' }, { protocol: PROTOCOL } as never);
+    assert.ok(!older.ok && older.refused === 'protocol' && /the caller speaks protocol 1 and this service protocol 3/.test(older.error), JSON.stringify(older));
+    const noFields = await rawRequest({ op: 'ping' }, { protocol: PROTOCOL, storedShape: STORED_SHAPE, ops: [...SERVICE_OPS] } as never);
     assert.ok(!noFields.ok && noFields.refused === 'protocol' && /names no project id and no list of graph pairs/.test(noFields.error), JSON.stringify(noFields));
-    const elsewhere = await rawRequest({ op: 'tree', pathArg: 'cmd_demo/beta.md', noHolders: false, showTombstoned: false, reload: false }, { projectId: 'other.test', pairs: realPairs(other.pairs), protocol: PROTOCOL });
+    const elsewhere = await rawRequest({ op: 'tree', pathArg: 'cmd_demo/beta.md', noHolders: false, showTombstoned: false, reload: false }, { projectId: 'other.test', pairs: realPairs(other.pairs), protocol: PROTOCOL, storedShape: STORED_SHAPE, ops: [...SERVICE_OPS] });
     assert.ok(!elsewhere.ok && elsewhere.refused === 'protocol' && namesBoth(elsewhere.error), JSON.stringify(elsewhere));
     const proper = await rawRequest({ op: 'ping' });
     assert.ok(proper.ok, JSON.stringify(proper));
@@ -225,7 +230,7 @@ describe('the identity handshake', () => {
     assert.equal(await stopService(iso), true);
     const child = spawn(process.execPath, ['-e', 'setTimeout(()=>{}, 120000)'], { stdio: 'ignore' });
     children.push(child);
-    const lock: LockInfo = { pid: child.pid!, socketPath: getSocketPath(), startedAt: new Date().toISOString(), status: 'starting', projectId: 'other.test', pairs: realPairs(other.pairs), httpPort: iso.port, version: readCliVersion(), protocol: PROTOCOL, codeFingerprint: computeCodeFingerprint() };
+    const lock: LockInfo = { pid: child.pid!, socketPath: getSocketPath(), startedAt: new Date().toISOString(), status: 'starting', projectId: 'other.test', pairs: realPairs(other.pairs), httpPort: iso.port, version: readCliVersion(), protocol: PROTOCOL, storedShape: STORED_SHAPE, ops: [...SERVICE_OPS], codeFingerprint: computeCodeFingerprint() };
     writeFileSync(getLockPath(), JSON.stringify(lock));
     const began = Date.now();
     const r = cli(['service', 'start']);

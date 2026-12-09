@@ -7,31 +7,21 @@ import { describe, test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { createServer } from 'node:net';
 import { join, resolve } from 'node:path';
 import { F_THREADS, B_THREAD, A_THREAD } from '../support/mirrorFixture.ts';
+import { isolateService, leftoverProcesses, stopScratchServices, type ServiceIsolation } from '../support/serviceHarness.ts';
 import { changedPaths, manifestOf, newFormThreads, oldFormFiles, oldFormThreads, scratchDir, writeOldFormProject } from '../support/oldFormProject.ts';
 
 const APERAS = join(import.meta.dirname, '..', '..', 'aperas.ts');
 const SERVICE = join(import.meta.dirname, '..', '..', 'service', 'service.ts');
 const SCRIPT = resolve(import.meta.dirname, '../../../../../scripts/migrate-project-graphs.py');
 
-async function freePort(): Promise<number> {
-  return new Promise((done, fail) => {
-    const probe = createServer();
-    probe.once('error', fail);
-    probe.listen(0, '127.0.0.1', () => {
-      const { port } = probe.address() as { port: number };
-      probe.close(() => done(port));
-    });
-  });
-}
-
 describe('the service and a project in the older layout', () => {
   let work: string;
   let root: string;
-  let port: number;
+  let iso: ServiceIsolation<{ root: string; configPath: string }>;
   let runDir: string;
+  let savedCwd: string | undefined;
   const env = (): NodeJS.ProcessEnv => {
     const e: NodeJS.ProcessEnv = { ...process.env, XDG_RUNTIME_DIR: join(root, 'xdg'), APERAS_CWD: root };
     for (const k of ['NODE_TEST_CONTEXT', 'APERAS_RUNTIME_DIR', 'APERAS_HTTP_PORT', 'APERAS_THREAD_SIZE_CAP', 'LD_LIBRARY_PATH']) delete e[k];
@@ -47,12 +37,17 @@ describe('the service and a project in the older layout', () => {
   before(async () => {
     work = scratchDir('aperas-legacy-layout-');
     root = join(work, 'project');
-    port = await freePort();
-    runDir = join(root, 'run', 'aperas');
-    writeOldFormProject(root, { config: { httpPort: port, runtimeDir: runDir } });
+    writeOldFormProject(root);
+    // the harness names the run directory, the port and the project, asserts them to be scratch ones, and kills the services of the project when this process ends, by a signal as well as by exit
+    savedCwd = process.env.APERAS_CWD;
+    process.env.APERAS_CWD = root;
+    iso = await isolateService({ root, configPath: join(root, 'aperas.config.json') });
+    runDir = iso.runDir;
   });
-  after(() => {
-    aperas('service', 'stop');
+  after(async () => {
+    // however the cases ended: the service of the project is stopped through its lock, and any process the lock did not reach is killed
+    await stopScratchServices(iso);
+    if (savedCwd === undefined) delete process.env.APERAS_CWD; else process.env.APERAS_CWD = savedCwd;
     rmSync(work, { recursive: true, force: true });
   });
 
@@ -78,6 +73,7 @@ describe('the service and a project in the older layout', () => {
     assert.match(log(), /\[ApeironNgn service\] REFUSING TO START: the project .* holds state of the older layout .* and none of the new directories/);
     assert.equal(existsSync(join(runDir, 'apeironngn.lock')), false);
     assert.deepEqual(changedPaths(before, project()), [], 'and the project is still as it was');
+    assert.deepEqual(leftoverProcesses(iso), [], 'no service is running');
     rmSync(runDir, { recursive: true, force: true });
   });
 
@@ -86,15 +82,22 @@ describe('the service and a project in the older layout', () => {
     assert.equal(dry.status, 0, dry.stdout + dry.stderr);
     const done = migrate('--apply');
     assert.equal(done.status, 0, done.stdout + done.stderr);
+    // the script moves the layout and leaves the stored shape alone: the service refuses the migrated files until `aperas migrate` has stored them in the shape of this code
+    const refused = aperas('service', 'start');
+    assert.equal(refused.status, 1, refused.stdout + refused.stderr);
+    assert.match(refused.stderr, /REFUSING TO START: .* is of stored shape 0, and this code stores shape 2: migrate the mirror first/);
+    const shaped = aperas('migrate', '--apply');
+    assert.equal(shaped.status, 0, shaped.stdout + shaped.stderr);
     const started = aperas('service', 'start');
     assert.equal(started.status, 0, started.stdout + started.stderr);
     assert.match(started.stdout, /Started — bound to project: scratch\.test/);
-    // the thread document: the ids, the children and the texts of the older record, the stored path without the prefix, the parent the root folder of the threads graph
-    const old = oldFormThreads().ArtifactNode[0]!;
+    // the thread document: the ids, the children and the texts of the older record, no stored path, the parent the root folder of the threads graph
+    const { path: _oldPath, ...old } = oldFormThreads().ArtifactNode[0]! as Record<string, any>;
     const shown: Record<string, any> = JSON.parse(aperas('show', '.threads/coder.md').stdout);
     assert.equal(shown.parent, F_THREADS);
-    assert.deepEqual(shown, { ...old, path: 'coder.md' });
-    assert.deepEqual(shown, newFormThreads().ArtifactNode[0]);
+    assert.deepEqual(shown, old);
+    const { path: _newPath, ...expected } = newFormThreads().ArtifactNode[0]! as Record<string, any>;
+    assert.deepEqual(shown, expected);
     const tree = aperas('tree', '.threads/coder.md');
     assert.equal(tree.status, 0, tree.stderr);
     const blocks = oldFormThreads().BlockNode.filter((b) => b.parent === A_THREAD || old.children.includes(b['@id']) || ['## Topic', '### Task', '**Ask**', '**Report**'].includes(b.title));
@@ -111,7 +114,7 @@ describe('the service and a project in the older layout', () => {
     const status = aperas('service', 'status');
     assert.equal(status.status, 0, status.stdout + status.stderr);
     for (const graph of ['tree', 'threads.scratch.test', 'views.scratch.test']) assert.match(status.stdout, new RegExp(`mirror lock ${graph.replace('.', '\\.')} \\(`), graph);
-    assert.doesNotMatch(log(), /WARNING|ERROR|REFUSING/, log());
+    assert.doesNotMatch(log().split('\n').filter((l) => !l.includes('is of stored shape 0')).join('\n'), /WARNING|ERROR|REFUSING/, log()); // but the one refusal of the start before `aperas migrate`
     // the older files are gone and the new service wrote nothing where they were
     for (const k of ['ArtifactNode', 'FolderNode', 'BlockNode', 'TreeView']) assert.equal(existsSync(join(root, `Apeiron/.state/${k}.jsonld`)), false, k);
     const stopped = aperas('service', 'stop');
@@ -124,6 +127,7 @@ describe('the service and a project in the older layout', () => {
     const text = oldFormFiles()['Apeiron/.state/TreeView.jsonld']!;
     mkdirSync(join(root, 'Apeiron/.state'), { recursive: true });
     writeFileSync(left, text);
+    assert.deepEqual(leftoverProcesses(iso), [], 'no service is running: the run directory below is that of none');
     rmSync(runDir, { recursive: true, force: true });
     const started = aperas('service', 'start');
     assert.equal(started.status, 0, started.stdout + started.stderr);

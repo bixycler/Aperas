@@ -28,12 +28,12 @@
  * Run via `node packages/cli/build.mjs` (or `npm run build:aperas` from the repo root).
  */
 
-import { build } from 'esbuild';
-import { readFileSync, writeFileSync, mkdirSync, chmodSync, rmSync, cpSync, existsSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdirSync, rmSync, cpSync, existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { DIST_FILES, copyAgentFiles, distPackageJson, shipsFromSkill } from './buildPlan.mjs';
+import { DIST_FILES, BUNDLED_SKILLS, copyAgentFiles, distPackageJson, shipsFromSkill } from './buildPlan.mjs';
+import { bundleCli } from './bundle.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const cliDir = __dirname;
@@ -45,17 +45,7 @@ const cliPkg = JSON.parse(readFileSync(join(cliDir, 'package.json'), 'utf-8'));
 rmSync(distDir, { recursive: true, force: true });
 mkdirSync(distDir, { recursive: true });
 
-await build({
-  entryPoints: [join(cliDir, 'src', 'aperas.ts')],
-  outfile: join(distDir, 'aperas.js'),
-  bundle: true,
-  platform: 'node',
-  format: 'esm',
-  target: 'node20',
-  banner: { js: '#!/usr/bin/env node' },
-  logLevel: 'info',
-});
-chmodSync(join(distDir, 'aperas.js'), 0o755);
+await bundleCli(cliDir, join(distDir, 'aperas.js'));
 
 console.log('[build:aperas] Building packages/web (vite build)...');
 execFileSync('npm', ['run', 'build'], { cwd: webDir, stdio: 'inherit' });
@@ -68,7 +58,6 @@ const repoRoot = join(cliDir, '..', '..', '..'); // packages/cli -> packages -> 
 cpSync(join(repoRoot, 'LICENSE'), join(distDir, 'LICENSE'));
 cpSync(join(repoRoot, 'CHANGELOG.md'), join(distDir, 'CHANGELOG.md'));
 
-const BUNDLED_SKILLS = ['aperas', 'aperas-orchestrator', 'aperas-grapher', 'aperas-coder', 'kg-doc-ingest'];
 for (const skill of BUNDLED_SKILLS) {
   cpSync(join(repoRoot, 'skills', skill), join(distDir, 'skills', skill), {
     recursive: true,

@@ -17,9 +17,10 @@ import { compareIds } from '@aperas/core/apeironNgn/order';
 import { getArtifactsDir } from '../artifacts';
 import { DEFAULT_GRAPH_ID, DEFAULT_MAIN_FLUSH_MS, HELPER_PROJECT_ID, graphSettingsOfDirectory, implicitProjectGraphSettings, resolveProjectConfig, type GraphSettings } from '../graphConfig';
 import { APERAS_SCHEMA } from './aperasSchema';
+import { tryDerivePath } from './derivedPath';
 import { createLookups, type Duplicate, type Lookups } from './lookups';
 import { createMirrorGraphs, graphsOf, mirrorMapping, type MirrorMapping } from './mirrorFiles';
-import { loadMirror, type LoadResult } from './mirrorLoad';
+import { loadMirror, type LoadOptions, type LoadResult } from './mirrorLoad';
 import { createWriteLayer, type WriteLayer } from './writeLayer';
 
 /** A content mirror of the project as the shell holds it: its graph, its directory and its artifacts root (see `GraphSettings.artifacts`). */
@@ -106,7 +107,27 @@ export function loadRefusal(load: LoadResult, options: { limit?: number; fullLis
   else if (load.errors.length > 0) parts.push(`${load.errors.length} document(s) the engine refused (not listed here)`);
   const shown = rejected.length + errors.length;
   const left = shown < total ? ` — ${shown} of ${total} named, ${total - shown} more not shown${options.fullListIn ? `; the full list is in ${options.fullListIn}` : ''}` : '';
-  return `the mirror was not read in full — ${parts.join(' — ')}${left}`;
+  // A stored `path` is the mark of a mirror that `aperas migrate` has not changed: the schema no longer declares it, and the load is strict about it.
+  const stored = load.errors.filter((e) => / declares no field path$/.test(e.message)).length;
+  const hint = stored === 0 ? '' : ` — ${stored} of them carry a stored \`path\`, which a mirror that \`aperas migrate\` has not changed still holds: run \`aperas migrate\` on it first`;
+  return `the mirror was not read in full — ${parts.join(' — ')}${left}${hint}`;
+}
+
+/** The one warning of the load for the live artifacts and folders whose path cannot be derived (design/core.md, "A path that cannot be derived"): each is named with why; nothing when every one derives. */
+function warningOfUnderivable(db: Db): string | undefined {
+  const { engine } = db;
+  const marker = engine.schema.roles.tombstone;
+  const named: string[] = [];
+  for (const graph of pathGraphs(db)) {
+    for (const kind of ['ArtifactNode', 'FolderNode']) {
+      for (const id of engine.idsOfKind(graph, kind)) {
+        if (marker !== undefined && engine.first(graph, id, marker) !== undefined) continue;
+        const found = tryDerivePath(db, graph, id);
+        if ('why' in found) named.push(`${id} (${found.why})`);
+      }
+    }
+  }
+  return named.length === 0 ? undefined : `${named.length} live artifact(s) or folder(s) have no derivable path and cannot be projected or ingested until they have a parent: ${named.join('; ')}`;
 }
 
 const warningOfDuplicate = (d: Duplicate): string => `the ${d.map} ${JSON.stringify(d.key)}${d.graph === undefined ? '' : ` of the graph ${d.graph}`} is held by ${d.ids.length} live nodes (${d.ids.join(', ')}): a lookup answers the first`;
@@ -116,11 +137,12 @@ const warningOfDuplicate = (d: Duplicate): string => `the ${d.map} ${JSON.string
  * the service passes the settings of `graphSettingsOf`), the maps built. The caller reads `load.rejected` and `load.errors`; `warnings` holds the
  * load's and one for each duplicated key.
  */
-export function openDb(root: string, settings: readonly GraphSettings[] = defaultSettings(root), configPath?: string): Opened {
+export function openDb(root: string, settings: readonly GraphSettings[] = defaultSettings(root), configPath?: string, options: LoadOptions = {}): Opened {
   const db = handle(createEngine(APERAS_SCHEMA), settings, configPath);
-  const load = loadMirror(db.engine, root, db.mapping);
+  const load = loadMirror(db.engine, root, db.mapping, options);
   const duplicates = db.maps.rebuild();
-  return { db, load, warnings: [...load.warnings, ...duplicates.map(warningOfDuplicate)], duplicates };
+  const underivable = warningOfUnderivable(db);
+  return { db, load, warnings: [...load.warnings, ...(underivable === undefined ? [] : [underivable]), ...duplicates.map(warningOfDuplicate)], duplicates };
 }
 
 /**

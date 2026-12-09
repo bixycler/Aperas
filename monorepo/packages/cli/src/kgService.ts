@@ -16,7 +16,7 @@ import { readLock, mirrorLockPath, getLockPath, isProcessAlive, clearLock, claim
 import { ping, pingAnswer, spawnService, waitForReady, projectIdentityOf, sameProject, lockIdentity, assertLockIsMine } from './service/serviceClient';
 import { hasProjectIdentity, sortedPairs, type GraphPair } from './service/serviceProtocol';
 import { computeCodeFingerprint } from './service/codeVersion';
-import { readCliVersion } from './cliVersion';
+import { readCliVersion, readBuildInfo, type BuildInfo } from './cliVersion';
 import { readFileSync, statSync } from 'node:fs';
 import { graphsOfProject, resolveProjectConfig, noGraphText, resolveServiceSettings, type SettingSource } from '@aperas/core/graphConfig';
 import { legacyRefusal } from '@aperas/core/legacyState';
@@ -173,6 +173,10 @@ export interface ServiceStatus {
   codeFingerprint: string | null;
   /** The fingerprint of the code on disk now. */
   currentCodeFingerprint: string;
+  /** The build the service runs, as its lock says (`build.json` read at its start); null for a service of the source, or with no lock. */
+  build: BuildInfo | null;
+  /** The build on disk beside this command, when this command is itself a built copy; null otherwise. */
+  currentBuild: BuildInfo | null;
   /** True when the service answered with a fingerprint other than the one on disk now: it runs code older than the source. */
   codeStale: boolean;
   /** The file of the lock of the run directory, and the lock as the file holds it, parsed and otherwise unchanged (every field, one this code does not know included); null when there is no lock. A stale or another project's lock is dumped as it is. */
@@ -238,6 +242,8 @@ export async function serviceStatus(): Promise<ServiceStatus> {
     version: readCliVersion(),
     codeFingerprint,
     currentCodeFingerprint,
+    build: state !== 'stopped' ? lock?.build ?? null : null,
+    currentBuild: readBuildInfo(),
     codeStale: codeFingerprint !== null && codeFingerprint !== currentCodeFingerprint,
     lockPath: getLockPath(),
     lock: lock as Record<string, unknown> | null, // `readLock` parses the file and changes nothing: the fields are the file's own
@@ -289,6 +295,9 @@ export function formatStatus(st: ServiceStatus): string {
   detail('version', st.version);
   if (st.codeFingerprint !== null) {
     detail('service code', `${st.codeFingerprint}${st.codeStale ? ` — differs from the code on disk (${st.currentCodeFingerprint}): the service runs older code; run: aperas service restart` : ' (the code on disk now)'}`);
+  }
+  if (st.build !== null) {
+    detail('build', `${st.build.builtAt} (source ${st.build.sourceHash})${st.currentBuild !== null && st.currentBuild.builtAt !== st.build.builtAt ? ` — a newer build is on disk (${st.currentBuild.builtAt}): the service runs the older one until it is restarted` : ''}`);
   }
   if (st.lock !== null) lines.push(...lockDump('lock', st.lockPath, st.lock)); // no lock in the run directory is said above, with its state
   for (const m of st.mirrorLocks) lines.push(...lockDump(`mirror lock ${m.graph}`, m.path, m.lock));

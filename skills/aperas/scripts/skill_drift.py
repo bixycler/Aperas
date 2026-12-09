@@ -54,16 +54,48 @@ SNAPSHOT_RE = re.compile(r"^##\s+v[\d.]+\s+SKILL\.md\s+\(verbatim", re.I)
 DELTA_RE = re.compile(r"^##\s+v[\d.]+\s+additions", re.I)
 FINGERPRINT_CHARS = 120  # dropped-side only; the added side compares in full
 SUPERSEDES_RE = re.compile(r"^\s*Supersedes:\s*(.+)$", re.M)
-ID_RE = re.compile(r"#id/(BlockNode:[0-9A-Z]+)")
+ID_RE = re.compile(r"(?:#id/|aperas://id/)(BlockNode:[0-9A-Z]+)")
 STATUS_RE = re.compile(r"^Status:\s+\*\*v(\d+(?:\.\d+)*)\*\*", re.M)
 
 
+def graph_dir_from_config(base: Path) -> Path | None:
+    """The first graph's Apeiron directory that the `aperas.config.json` in `base` names, when it exists.
+
+    The config lists its graphs as `graphs: [{ "apeiron": ..., "artifacts": ... }]` (a single record or a
+    plain path stands for a list of one); the older `graph: { "apeiron": ... }` form is read too.
+    """
+    cfg_file = base / "aperas.config.json"
+    if not cfg_file.is_file():
+        return None
+    try:
+        cfg = json.loads(cfg_file.read_text())
+    except (OSError, ValueError):
+        return None
+    graphs = cfg.get("graphs", cfg.get("graph"))
+    if isinstance(graphs, (str, dict)):
+        graphs = [graphs]
+    for g in graphs or []:
+        rel = str(Path(g) / "Apeiron") if isinstance(g, str) else (g or {}).get("apeiron")
+        if rel and (base / rel).is_dir():
+            return (base / rel).resolve()
+    return None
+
+
 def find_graph_dir() -> Path:
-    for base in [Path.cwd(), *Path.cwd().parents, Path(__file__).resolve().parents[3]]:
+    """The graph's Apeiron directory: the config's first graph from the caller's directory up, else the standard layout.
+
+    The fallback is the two-repository layout of the Aperas checkout (`AperasKG/Apeiron` beside the skills' repository).
+    """
+    bases = [Path.cwd(), *Path.cwd().parents, Path(__file__).resolve().parents[3]]
+    for base in bases:
+        found = graph_dir_from_config(base)
+        if found:
+            return found
+    for base in bases:
         cand = base / "AperasKG" / "Apeiron"
         if cand.is_dir():
             return cand
-    sys.exit("could not locate AperasKG/Apeiron")
+    sys.exit("could not locate the graph's Apeiron directory (checked aperas.config.json and AperasKG/Apeiron)")
 
 
 def find_skill_files() -> list[Path]:
@@ -122,7 +154,7 @@ def superseded_ids(blocks: dict[str, dict], roots: list[tuple[str, str]]) -> dic
     The delta format records additions; without a marker, an item that a minor
     version deliberately rewrote is indistinguishable from one silently lost —
     which is the exact judgement this check exists to make, so the convention is
-    a `Supersedes: [title](#id/BlockNode:...)` line in the superseding entry.
+    a `Supersedes: [title](aperas://id/BlockNode:...)` line in the superseding entry.
     """
     out: dict[str, str] = {}
     for rid, label in roots:

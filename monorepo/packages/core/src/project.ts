@@ -17,7 +17,13 @@
  */
 
 import { getProp, type PropEntry } from './props';
-import { HEADING_TREE_ANCHOR_PROP, findLeadInSpliceOffset, type DocLang } from './astParser';
+import { findLeadInSpliceOffset, type DocLang } from './astParser';
+import { projectLinks } from './linkConvert';
+
+/** The destination of the link to an id in a projected file (`shell/projectLinks.ts`), or `null` for a reference that stays as stored; absent for a bare tree that has no graph to read. */
+export type LinkDestinations = (id: string) => string | null;
+
+const linked = (text: string, links: LinkDestinations | undefined): string => (links ? projectLinks(text, links) : text);
 
 /** `<a name='id/<ID>' class='aperas-anchor aperas-id'></a>` for `id` — the permanent anchor
  *  projection adds alongside a block's existing tree-anchor(s) (AperasKG/artifacts/design/
@@ -128,7 +134,7 @@ function indentContinuationLines(text: string, prefixWidth: number): string {
  * (Aperas-crud-design.md §6) so GC/referrer-tracking can still see it, so every renderer — this one
  * included — must skip it explicitly rather than relying on it being absent.
  */
-export function renderChildren(node: any, lang: DocLang = 'en'): string {
+export function renderChildren(node: any, lang: DocLang = 'en', links?: LinkDestinations): string {
   const children = (node.children ?? []).filter((c: any) => !c.tombstonedAt);
   const parts: string[] = [];
   let i = 0;
@@ -143,10 +149,10 @@ export function renderChildren(node: any, lang: DocLang = 'en'): string {
       // source's own original tight/loose style (canonical regeneration, per this module's own
       // doc comment). A loose list wraps each item's content in its own `<p>` on render; nothing
       // here needs that, and the corpus's own convention is tight.
-      parts.push(run.map((item: any, k: number) => serializeListItem(item, orderedList, startIndex + k, lang)).join('\n'));
+      parts.push(run.map((item: any, k: number) => serializeListItem(item, orderedList, startIndex + k, lang, links)).join('\n'));
       i = j;
     } else {
-      parts.push(serializeBlock(children[i], lang));
+      parts.push(serializeBlock(children[i], lang, links));
       i++;
     }
   }
@@ -159,27 +165,26 @@ export function renderChildren(node: any, lang: DocLang = 'en'): string {
  * produces one — a list's items always land as flat/nested `listItem` children of whatever it
  * attaches to), so every `listItem` run is handled generically by `renderChildren`.
  */
-export function serializeBlock(node: any, lang: DocLang = 'en'): string {
+export function serializeBlock(node: any, lang: DocLang = 'en', links?: LinkDestinations): string {
   switch (node.type) {
     case 'heading': {
-      const treeAnchor = getProp(node, HEADING_TREE_ANCHOR_PROP) ?? '';
       // Unconditional whenever an id exists (Task 3, AperasKG/artifacts/planning/linking.md):
       // `node.id` is always a real permanent id post-ingestion, and the same id every time, so
       // appending it here can never duplicate — there's nothing left in `title` for it to already
       // be present in, since parsing strips (and drops) any old id-anchor rather than keeping it
       // (see `astParser.ts`'s `stripTrailingHeadingAnchors`). A bare, not-yet-ingested
       // `ParsedBlockNode` has no `.id` at all (only its own scratch `blockId`) — nothing to anchor
-      // yet, so this is skipped rather than embedding a bogus value.
-      const idAnchor = typeof node.id === 'string' ? idAnchorMarkup(node.id) : '';
-      const anchors = `${treeAnchor}${idAnchor}`;
-      // Exactly one space before the first anchor (matching the established written convention,
-      // e.g. `## Heading <a name=...>`), never carried over from the source line's own original
+      // yet, so this is skipped rather than embedding a bogus value. No `aperas-tree` anchor is
+      // written: the stored form of a link needs none (design/linking.md, The projection).
+      const anchors = typeof node.id === 'string' ? idAnchorMarkup(node.id) : '';
+      // Exactly one space before the anchor, never carried over from the source line's own original
       // whitespace: `astParser.ts`'s `stripTrailingHeadingAnchors` trims that away when stripping,
       // so it isn't there to preserve even if it wanted to be.
-      const titleLine = anchors ? `${node.title} ${anchors}` : node.title;
+      const title = linked(node.title, links);
+      const titleLine = anchors ? `${title} ${anchors}` : title;
       const parts = [titleLine];
-      if (node.text) parts.push(node.text);
-      const body = renderChildren(node, lang);
+      if (node.text) parts.push(linked(node.text, links));
+      const body = renderChildren(node, lang, links);
       if (body) parts.push(body);
       return parts.join('\n\n');
     }
@@ -188,16 +193,16 @@ export function serializeBlock(node: any, lang: DocLang = 'en'): string {
       // `children` — rendered after its own text, if present. Id-anchor splicing (Task 3) applies
       // only here, not to the other opaque-leaf types below: `thematicBreak`/`html`/`table` don't
       // carry lead-in-colon-titled prose, so there's nothing for `spliceIdAnchor` to attach to.
-      const own = dedent(spliceIdAnchor(node.text ?? '', node.id, lang), true);
-      const body = renderChildren(node, lang);
+      const own = dedent(spliceIdAnchor(linked(node.text ?? '', links), node.id, lang), true);
+      const body = renderChildren(node, lang, links);
       return body ? `${own}\n\n${body}` : own;
     }
     case 'thematicBreak':
     case 'html':
     case 'table': {
-      // Opaque leaves whose own content is `text`.
-      const own = dedent(node.text ?? '', true);
-      const body = renderChildren(node, lang);
+      // Opaque leaves whose own content is `text`; a table's cells hold links, the other two none.
+      const own = dedent(node.type === 'table' ? linked(node.text ?? '', links) : (node.text ?? ''), true);
+      const body = renderChildren(node, lang, links);
       return body ? `${own}\n\n${body}` : own;
     }
     case 'code': {
@@ -214,7 +219,7 @@ export function serializeBlock(node: any, lang: DocLang = 'en'): string {
     case 'blockquote': {
       // Opaque leaf now (Aperas-markdown-fractal-mapping-design.md §3) — no children to recurse
       // into, `node.text` is the full raw slice (markers included, as the source wrote them).
-      const inner: string = node.text ?? '';
+      const inner: string = linked(node.text ?? '', links);
       return inner
         .split('\n')
         .map((line) => stripBlockquoteMarker(line))
@@ -223,18 +228,18 @@ export function serializeBlock(node: any, lang: DocLang = 'en'): string {
     }
     default:
       // root, and any other container fallback: just join my children.
-      return renderChildren(node, lang);
+      return renderChildren(node, lang, links);
   }
 }
 
-function serializeListItem(item: any, orderedList: boolean, ordinal: number, lang: DocLang): string {
+function serializeListItem(item: any, orderedList: boolean, ordinal: number, lang: DocLang, links?: LinkDestinations): string {
   const marker = orderedList ? `${ordinal}. ` : '- ';
   const checkedProp = getProp(item, 'checked');
   const checkbox = checkedProp === 'true' ? '[x] ' : checkedProp === 'false' ? '[ ] ' : '';
   const prefix = marker + checkbox;
   const parts: string[] = [];
-  if (item.text) parts.push(spliceIdAnchor(item.text, item.id, lang));
-  const body = renderChildren(item, lang);
+  if (item.text) parts.push(spliceIdAnchor(linked(item.text, links), item.id, lang));
+  const body = renderChildren(item, lang, links);
   if (body) parts.push(body);
-  return prefix + indentContinuationLines(parts.join('\n\n'), prefix.length);
+  return prefix + indentContinuationLines(parts.join('\n\n'), marker.length);
 }

@@ -54,10 +54,11 @@ import {
 } from '@aperas/core/shell/node';
 import type { BlockNode, FolderNode, TreeNode, ApeironNode } from '@aperas/core/shell/node';
 import { nodeKindFromId } from '@aperas/core/shell/nodeIds';
-import { parseMarkdownTree, headingDepth, parseFrontmatterFields, collectLinkCodesFromText, type ParsedBlockNode, type LinkOccurrence } from '@aperas/core/astParser';
+import { aliasedPath } from '@aperas/core/shell/address';
+import { parseMarkdownTree, dropGivenIds, headingDepth, parseFrontmatterFields, collectLinkCodesFromText, type ParsedBlockNode, type LinkOccurrence } from '@aperas/core/astParser';
 import { extractLinkCodes, type PendingLinkCodes } from '@aperas/core/artifacts';
 import { reconcileTree } from '@aperas/core/reconcile';
-import { resolveBlockLinks, assertLinksAcceptable, type LinkResolutionStats } from '@aperas/core/shell/artifacts';
+import { derivedPathOrNull, resolveBlockLinks, assertLinksAcceptable, convertPipedTree, convertStoredBlocksAgain, convertTextLinks, pipedPlaceOf, type LinkResolutionStats } from '@aperas/core/shell/artifacts';
 import { carryForwardProp, type PropEntry } from '@aperas/core/props';
 import { ensureServiceRunning, request } from './service/serviceClient';
 import { wantsHelp, printHelp } from './kgHelp';
@@ -102,6 +103,9 @@ function updateNode(store: Db, req: UpdateReq): UpdateResult {
   const target = wrap(store, targetId) as unknown as BlockNode;
 
   const { root, frontmatter } = parseMarkdownTree(req.markdown);
+  dropGivenIds(root); // an anchor in piped text gives no id: a copy never takes the id of the original
+  // The text of the parse is converted to the stored form before the title and the text are taken from it, in every branch below.
+  convertPipedTree(store, root, target);
   const parsedChildren = root.children ?? [];
   const firstChild = parsedChildren[0];
 
@@ -299,7 +303,7 @@ function updateNode(store: Db, req: UpdateReq): UpdateResult {
     // every node's own `linkCodes` from the fresh parse, root included.
     pendingLinks = extractLinkCodes(reconciliation.finalTree as unknown as ParsedBlockNode);
   }
-  pendingLinks.push(...artifactDescriptionLinks(kind, target, frontmatter));
+  pendingLinks.push(...artifactDescriptionLinks(store, kind, target, frontmatter));
   assertLinksAcceptable(store, pendingLinks, oldWikilinksByBlock);
 
   target.text = text;
@@ -328,7 +332,8 @@ function updateNode(store: Db, req: UpdateReq): UpdateResult {
     });
     const existing = (target.children as TreeNode[] | undefined) ?? [];
     target.children = [...overflowIds, ...existing];
-    applyArtifactFrontmatter(kind, target, frontmatter);
+    applyArtifactFrontmatter(store, kind, target, frontmatter);
+    convertStoredBlocksAgain(store, pendingLinks);
     const linkResolution = resolveBlockLinks(store, pendingLinks, oldLinkTargets, oldWikilinksByBlock, artifactId);
     return { reconciled: false, linkResolution };
   }
@@ -336,10 +341,18 @@ function updateNode(store: Db, req: UpdateReq): UpdateResult {
   const { finalTree, tombstones, stats } = reconciliation!;
   for (const tombstone of tombstones) applyTombstone(store, tombstone);
   target.hydrateFromParsed(finalTree);
-  applyArtifactFrontmatter(kind, target, frontmatter);
+  applyArtifactFrontmatter(store, kind, target, frontmatter);
+  convertStoredBlocksAgain(store, pendingLinks);
   const linkResolution = resolveBlockLinks(store, pendingLinks, oldLinkTargets, oldWikilinksByBlock, artifactId);
 
   return { reconciled: true, ...stats, linkResolution };
+}
+
+/** The fields of a piped front matter, with the references of the `description` converted to the stored form. */
+function convertedFields(store: Db, frontmatter: string, artifactPath: string | null, mint = false): Record<string, string> {
+  const fields = parseFrontmatterFields(frontmatter);
+  if (fields.description) fields.description = convertTextLinks(store, fields.description, artifactPath, artifactPath, mint).text;
+  return fields;
 }
 
 /** The piped input's own `frontmatter` (`parseMarkdownTree` already separates it out) applied to an
@@ -353,9 +366,9 @@ function updateNode(store: Db, req: UpdateReq): UpdateResult {
  *  for that key in the ordinary case (a heading/non-paragraph leading child never gives `target`'s
  *  own key a `pendingLinks` entry from body content at all); see `fullIdForKey`'s own doc
  *  comment in `shell/artifacts.ts` for the matching resolver-side fix this depends on. */
-function applyArtifactFrontmatter(kind: string, target: BlockNode, frontmatter: string | undefined): void {
+function applyArtifactFrontmatter(store: Db, kind: string, target: BlockNode, frontmatter: string | undefined): void {
   if (kind !== 'ArtifactNode' || frontmatter === undefined) return;
-  const fields = parseFrontmatterFields(frontmatter);
+  const fields = convertedFields(store, frontmatter, pipedPlaceOf(store, target).artifactPath);
   const oldProps = target.props as unknown as PropEntry[] | undefined;
   target.props = Object.keys(fields).length > 0
     ? (Object.entries(fields).map(([key, value]) => carryForwardProp(oldProps, key, value)) as unknown as ApeironNode[])
@@ -365,9 +378,9 @@ function applyArtifactFrontmatter(kind: string, target: BlockNode, frontmatter: 
 /** The pending link codes of an `ArtifactNode` target's `description`, empty for anything else — the
  *  read-only half of `applyArtifactFrontmatter`, so the caller can have them (and refuse a bad one)
  *  before `applyArtifactFrontmatter` writes any prop. */
-function artifactDescriptionLinks(kind: string, target: BlockNode, frontmatter: string | undefined): PendingLinkCodes[] {
+function artifactDescriptionLinks(store: Db, kind: string, target: BlockNode, frontmatter: string | undefined): PendingLinkCodes[] {
   if (kind !== 'ArtifactNode' || frontmatter === undefined) return [];
-  const codes = collectLinkCodesFromText(parseFrontmatterFields(frontmatter).description ?? '');
+  const codes = collectLinkCodesFromText(convertedFields(store, frontmatter, pipedPlaceOf(store, target).artifactPath).description ?? '');
   return codes.length > 0 ? [{ blockId: target.key, codes }] : [];
 }
 
@@ -396,7 +409,8 @@ function runFolderUpdate(store: Db, targetId: string, markdown: string): UpdateR
   collectLinkTargetsByBlock(target, oldLinkTargets);
   collectOldWikilinksByBlock(target, oldWikilinksByBlock, false);
 
-  const fields = parseFrontmatterFields(frontmatter);
+  const folderPath = derivedPathOrNull(store, targetId) ?? undefined;
+  const fields = convertedFields(store, frontmatter, folderPath === undefined ? null : aliasedPath(store, graphOfId(store, targetId), folderPath), true);
   const descriptionLinkCodes = collectLinkCodesFromText(fields.description ?? '');
   const pendingLinks: PendingLinkCodes[] = descriptionLinkCodes.length > 0
     ? [{ blockId: target.key, codes: descriptionLinkCodes }]

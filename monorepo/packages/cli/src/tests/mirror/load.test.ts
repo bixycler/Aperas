@@ -21,7 +21,7 @@ const MAPPING: MirrorMapping = [
 const blk = (n: number): string => idOf('BlockNode', n);
 const fld = (n: number): string => idOf('FolderNode', n);
 const block = (n: number, extra: Record<string, unknown> = {}): Record<string, unknown> => ({ '@id': blk(n), '@type': 'BlockNode', title: `b${n}`, type: 'paragraph', children: [], ...extra });
-const folder = (n: number, extra: Record<string, unknown> = {}): Record<string, unknown> => ({ '@id': fld(n), '@type': 'FolderNode', title: `f${n}`, path: `p${n}`, children: [], ...extra });
+const folder = (n: number, extra: Record<string, unknown> = {}): Record<string, unknown> => ({ '@id': fld(n), '@type': 'FolderNode', title: `f${n}`, children: [], ...extra });
 
 let scratch: ReturnType<typeof scratchRoot>;
 beforeEach(() => { scratch = scratchRoot(); });

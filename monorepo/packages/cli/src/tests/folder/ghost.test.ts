@@ -33,7 +33,6 @@ describe('ghost folder', () => {
     // Attach a bare id to the root: the id gets containment triples (parent, sibling index) and no document fields.
     const ghostId = 'FolderNode:GHOST000000';
     (wrap(fx.store, rootId) as unknown as FolderNode).appendChild(ghostId);
-    assert.equal((wrap(fx.store, ghostId) as unknown as FolderNode).path, undefined, 'the ghost has no path');
 
     const result = ingestFolderTree(fx.store);
     assert.deepEqual(result.pendingRemovals, [], `pendingRemovals: ${JSON.stringify(result.pendingRemovals)}`);
@@ -43,15 +42,14 @@ describe('ghost folder', () => {
 
   test('a holder-flagged folder with a document, not on the disk, is kept', () => {
     const holderId = `FolderNode:${generateNodeId()}`; // an id of the engine's grammar, and a node made before it is written
-    const holder = createNode(fx.store, holderId, { path: 'imagined/place' }) as unknown as FolderNode;
-    holder.path = 'imagined/place';
+    const holder = createNode(fx.store, holderId) as unknown as FolderNode;
     holder.title = 'place';
     holder.holder = true;
     (wrap(fx.store, rootId) as unknown as FolderNode).appendChild(holderId);
 
     const result = ingestFolderTree(fx.store);
     assert.deepEqual(result.pendingRemovals, []);
-    assert.ok(getFolderRecord(fx.store, 'imagined/place'), 'the holder folder is still live');
+    assert.ok(getFolderRecord(fx.store, 'place'), 'the holder folder is still live');
   });
 
   test('a folder that really vanished from the disk is still listed', () => {
@@ -70,7 +68,6 @@ describe('ghost folder', () => {
   test('a children entry naming an ArtifactNode with no document lists nothing for removal in a full track', () => {
     const ghostId = 'ArtifactNode:GHOST000001';
     (wrap(fx.store, rootId) as unknown as FolderNode).appendChild(ghostId);
-    assert.equal((wrap(fx.store, ghostId) as unknown as FolderNode).path, undefined, 'the ghost has no path');
 
     const result = trackAllArtifacts(fx.store);
     assert.deepEqual(result.pendingRemovals, [], `pendingRemovals: ${JSON.stringify(result.pendingRemovals)}`);

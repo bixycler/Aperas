@@ -11,9 +11,11 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import type { Engine } from '@aperas/core/apeironNgn/interface';
 import { createLookups, type Lookups } from '@aperas/core/shell/lookups';
+import { tryDerivePath } from '@aperas/core/shell/derivedPath';
 import { loadMirror } from '@aperas/core/shell/mirrorLoad';
 import { REAL_GRAPH, assertNotRealMirror, writeScratchConfig } from '../support/fixture.ts';
-import { ALL_GRAPHS, THREADS, TREE, newEngine, testMapping } from '../support/mirrorFixture.ts';
+import { migrateScratchProject } from '../support/corpus.ts';
+import { ALL_GRAPHS, THREADS, TREE, VIEWS, newEngine, testMapping } from '../support/mirrorFixture.ts';
 
 const MIGRATE = resolve(import.meta.dirname, '../../../../../scripts/migrate-mirror.py');
 const MIGRATE_PROJECT = resolve(import.meta.dirname, '../../../../../scripts/migrate-project-graphs.py');
@@ -33,9 +35,14 @@ describe('corpus: the maps of a literal value on a migrated copy of the real mir
     writeScratchConfig(root); // the copy is a scratch project: the threads graph and the views move out of `Apeiron/.state/` to where the mapping below reads them
     const p = spawnSync('python3', [MIGRATE_PROJECT, root, '--apply'], { encoding: 'utf8' });
     assert.equal(p.status, 0, `migrate-project-graphs.py exited ${p.status}: ${p.stdout}${p.stderr}`);
+    migrateScratchProject(root); // `aperas migrate` brings the copy to the stored shape the load reads
     engine = newEngine();
     const load = loadMirror(engine, root, testMapping());
     assert.deepEqual({ errors: load.errors.slice(0, 3), warnings: load.warnings.slice(0, 3), rejected: load.rejected }, { errors: [], warnings: [], rejected: [] });
+    // The copy holds no view of the real graph (the service keeps them in memory and flushes them to the views graph): the test builds its own, the view `default` of the profile `default`.
+    const profile = scanOf(['Profile'], 'handle', [TREE]).get('default');
+    assert.ok(profile !== undefined, 'the copy has the profile `default`');
+    engine.build(VIEWS, { id: 'TreeView:00T5MX0000900', kind: 'TreeView', fields: { profile, name: 'default', unfolds: [] } } as never);
     maps = createLookups(engine, ALL_GRAPHS);
     const t = Date.now();
     assert.deepEqual(maps.rebuild(), [], 'no key is held by two live nodes');
@@ -48,7 +55,9 @@ describe('corpus: the maps of a literal value on a migrated copy of the real mir
     for (const graph of graphs) for (const kind of kinds) for (const id of engine.idsOfKind(graph, kind)) {
       const record = engine.record(graph, id)!;
       if (record.fields.some((f) => f.name === 'tombstonedAt')) continue;
-      const key = record.fields.find((f) => f.name === field)!.values[0] as string;
+      let key: string;
+      if (field === 'path') { const found = tryDerivePath({ engine }, graph, id); if ('why' in found) continue; key = found.path; } // the key is the derived path; a node with no derivable path has none
+      else key = record.fields.find((f) => f.name === field)!.values[0] as string;
       assert.equal(out.has(key), false, `${field} ${key} is held twice`);
       out.set(key, id);
     }
@@ -74,12 +83,12 @@ describe('corpus: the maps of a literal value on a migrated copy of the real mir
     assert.equal(engine.record(TREE, profile)?.kind, 'Profile');
   });
 
-  test('a tombstone that holds a path is found by nobody, and its path is not live', () => {
+  test('a tombstone is found by nobody', () => {
     const tombstones = [TREE, THREADS].flatMap((graph) => ['ArtifactNode', 'FolderNode'].flatMap((kind) => engine.idsOfKind(graph, kind).filter((id) => engine.first(graph, id, 'tombstonedAt') !== undefined).map((id) => ({ graph, id }))));
     for (const { graph, id } of tombstones) {
-      const path = engine.first(graph, id, 'path') as string;
-      assert.notEqual(maps.liveAtPath(path), id, `${path}`);
+      const found = tryDerivePath({ engine }, graph, id, true);
+      if ('path' in found) assert.notEqual(maps.liveAtPath(found.path, { graph: graph === TREE ? undefined : graph }), id, `${found.path}`);
     }
-    console.log(`tombstones holding a path: ${tombstones.length}`);
+    console.log(`tombstones: ${tombstones.length}`);
   });
 });

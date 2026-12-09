@@ -17,12 +17,26 @@ export const CONFLICT_RESOLUTION_HINT =
   "npm run aperas -- reload --discard (keep disk's current content, drop the pending local changes) — note the " +
   "'--' before the verb, required by npm itself.";
 
+import { STORED_SHAPE } from '@aperas/core/storedShape';
+
 /** The environment variable that tells a service being started to accept a load that did not read the mirror in full (`aperas service start --start-anyway`). */
 export const START_ANYWAY_ENV = 'APERAS_START_ANYWAY';
 
 /** The number of this wire protocol (design/packaging.md, "The identity of the service"): raised by hand when the shape of a request or a response changes so that an older
  *  client and a newer service, or the reverse, refuse each other instead of misreading one another. Protocol 1 identified a service by its two roots; protocol 2 by its project id and the list of its (apeiron, artifacts) pairs. */
-export const PROTOCOL = 2;
+export const PROTOCOL = 3;
+
+/** The number of the stored shape this code reads and writes (`@aperas/core/storedShape`), beside `PROTOCOL`: a client and a service of another shape refuse each other, and a service refuses to start on a mirror of another shape. */
+export { STORED_SHAPE };
+
+/**
+ * The operations a service answers, in the order of `ServiceRequest` below. The handshake carries them (a client and a service whose lists differ refuse each other, naming the operations), so a changed set of operations needs no number to be raised by hand;
+ * the check of types after the list fails to compile while the list and `ServiceRequest` differ. A change of the shape of a request or of a result that keeps its operation's name still raises `PROTOCOL`.
+ */
+export const SERVICE_OPS = [
+  'ping', 'reload', 'flush', 'track', 'trackReverse', 'ingest', 'unfold', 'fold', 'zoom', 'resolve', 'insert', 'update', 'remove', 'retype', 'project', 'tree', 'path', 'backlinks', 'show',
+  'profileCreate', 'profileList', 'profileRemove', 'profileCreateView', 'profileListView', 'profileRemoveView', 'checkLinks',
+] as const;
 
 /** One mirror of a project as the handshake compares it: the real paths (`realpath`) of its `apeiron` and `artifacts` directories; `artifacts` is "" for a mirror with no projection. */
 export interface GraphPair {
@@ -40,6 +54,10 @@ export interface ProjectIdentity {
  *  it, with another protocol, or whose project is not the one it serves. */
 export interface ClientIdentity extends ProjectIdentity {
   protocol: number;
+  /** The stored shape this code reads and writes. */
+  storedShape: number;
+  /** The operations this code sends, `SERVICE_OPS`. */
+  ops: string[];
 }
 
 /** What a service says of itself in its lock and in its answer to `ping`: the identity of the project it serves, its version, its protocol and the fingerprint of the code it
@@ -47,6 +65,9 @@ export interface ClientIdentity extends ProjectIdentity {
 export interface ServiceIdentity extends ProjectIdentity {
   version: string;
   protocol: number;
+  /** The stored shape and the operations of the code the service runs (the handshake of piece 3 of Batch 19). */
+  storedShape: number;
+  ops: string[];
   codeFingerprint: string;
 }
 
@@ -58,6 +79,17 @@ export type ServiceEnvelope = ServiceRequest & { client: ClientIdentity };
 
 const pairKey = (pair: GraphPair): string => `${pair.apeiron}\u0000${pair.artifacts}`;
 const showPair = (pair: GraphPair): string => `${pair.apeiron} (artifacts ${pair.artifacts === '' ? 'none' : pair.artifacts})`;
+
+/** How two sets of operations differ, or null when they are one: the operations that only one side has, named. */
+export function opsDifference(served: readonly string[], other: readonly string[], labels: { served: string; other: string }): string | null {
+  const onlyServed = served.filter((op) => !other.includes(op));
+  const onlyOther = other.filter((op) => !served.includes(op));
+  if (onlyServed.length === 0 && onlyOther.length === 0) return null;
+  const parts: string[] = [];
+  if (onlyServed.length > 0) parts.push(`only ${labels.served} has ${onlyServed.join(', ')}`);
+  if (onlyOther.length > 0) parts.push(`only ${labels.other} has ${onlyOther.join(', ')}`);
+  return `the operations differ: ${parts.join('; and ')}`;
+}
 
 /** Whether `value` carries the fields of an identity: a string `projectId` and a list of pairs of strings. */
 export function hasProjectIdentity(value: unknown): value is ProjectIdentity {
@@ -97,6 +129,10 @@ export function clientRefusal(client: unknown, served: ProjectIdentity): string 
   }
   const c = client as Partial<ClientIdentity>;
   if (c.protocol !== PROTOCOL) return `the caller speaks protocol ${String(c.protocol)} and this service protocol ${PROTOCOL}; restart the service from the caller's code: aperas service restart`;
+  if (c.storedShape !== STORED_SHAPE) return `the caller stores shape ${String(c.storedShape)} and this service stored shape ${STORED_SHAPE}; restart the service from the caller's code: aperas service restart`;
+  if (!Array.isArray(c.ops)) return `the caller sends no list of operations; restart the service from the caller's code: aperas service restart`;
+  const opsDiffer = opsDifference(SERVICE_OPS, c.ops, { served: 'this service', other: 'the caller' });
+  if (opsDiffer !== null) return `${opsDiffer}; restart the service from the caller's code: aperas service restart`;
   if (!hasProjectIdentity(client)) return 'the request names no project id and no list of graph pairs';
   const difference = identityDifference(served, client);
   if (difference !== null) {
@@ -215,6 +251,10 @@ export type ServiceRequest =
   | { op: 'profileListView'; name?: string; reload: boolean }
   | { op: 'profileRemoveView'; name: string; flush: boolean; reload: boolean }
   | { op: 'checkLinks'; repair: boolean; reload: boolean; flush: boolean };
+
+// The list `SERVICE_OPS` and the operations of `ServiceRequest` are one set: this fails to compile while either has an operation the other lacks.
+type OpsAreExhaustive = [ServiceRequest['op']] extends [(typeof SERVICE_OPS)[number]] ? ([(typeof SERVICE_OPS)[number]] extends [ServiceRequest['op']] ? true : never) : never;
+export const OPS_ARE_EXHAUSTIVE: OpsAreExhaustive = true;
 
 // An unresolved divergence (see `flush`/`clobber` above) doesn't just fail the request that hit
 // it — it's recorded (`conflicts` in `service.ts`, one for each graph) and attached to *every*

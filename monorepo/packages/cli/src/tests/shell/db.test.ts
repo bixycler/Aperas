@@ -8,6 +8,7 @@ import assert from 'node:assert/strict';
 import { Refused } from '@aperas/core/apeironNgn/engine';
 import type { Id } from '@aperas/core/apeironNgn/interface';
 import { allIdsOfKind, backlinksOf, closeDb, defaultSettings, graphOfId, isThreadScoped, liveIdsOfKind, newDb, nodeExists, openDb, type Db } from '@aperas/core/shell/db';
+import { attachArtifact } from '@aperas/core/shell/artifacts';
 import { documentsText } from '@aperas/core/shell/mirrorFiles';
 import { noNode } from '../support/refusals.ts';
 import { A_DESIGN, A_THREAD, B_ONE, B_THREAD, B_TOMB, F_DOCS, F_ROOT, F_THREADS, P_BARE, P_HUMAN, THREADS, TREE, V_MAIN, VIEWS, fixtureDocs, idOf, scratchRoot, testMapping, textsOf, writeTexts } from '../support/mirrorFixture.ts';
@@ -18,12 +19,12 @@ const fol = (n: number): Id => idOf('FolderNode', n);
 const blk = (n: number): Id => idOf('BlockNode', n);
 const linkOf = (owner: Id, n: number): Id => `${owner}:links:Link:${idOf('Link', n).split(':')[1]}`;
 
-/** A db with an artifact at `path` in `graph` (default: the default graph). */
+/** A db with an artifact at `path` in `graph` (default: the default graph): its title is the last segment, and it is under the folders of the chain, which `attachArtifact` makes with the root folder of the graph, so that its derived path is `path`. */
 function withArtifact(db: Db, n: number, path: string, graph?: string): Id {
   const id = art(n);
-  db.write.createNode(id, { kind: 'ArtifactNode', path, ...(graph === undefined ? {} : { graph }) });
-  db.write.addPair(graphOfId(db, id)!, id, 'title', `a${n}`);
-  db.write.addPair(graphOfId(db, id)!, id, 'path', path);
+  db.write.createNode(id, { kind: 'ArtifactNode', ...(graph === undefined ? {} : { graph }) });
+  db.write.addPair(graphOfId(db, id)!, id, 'title', path.split('/').pop()!);
+  attachArtifact(db, id, path, graphOfId(db, id)!);
   return id;
 }
 
@@ -91,11 +92,13 @@ describe('openDb', () => {
   test('with no settings the files are under the root, and those of the threads graph in .threads/Apeiron beside it', () => {
     const root = join(scratch.root, 'Apeiron');
     writeTexts(scratch.root, {
-      'Apeiron/ArtifactNode.jsonld': documentsText([{ '@id': art(1), '@type': 'ArtifactNode', title: 'a', path: 'a.md', children: [] }]),
-      '.threads/Apeiron/ArtifactNode.jsonld': documentsText([{ '@id': art(2), '@type': 'ArtifactNode', title: 't', path: 't.md', children: [] }]),
+      'Apeiron/ArtifactNode.jsonld': documentsText([{ '@id': art(1), '@type': 'ArtifactNode', title: 'a.md', children: [] }]),
+      'Apeiron/FolderNode.jsonld': documentsText([{ '@id': fol(1), '@type': 'FolderNode', title: 'root', root: true, children: [art(1)] }]),
+      '.threads/Apeiron/ArtifactNode.jsonld': documentsText([{ '@id': art(2), '@type': 'ArtifactNode', title: 't.md', children: [] }]),
+      '.threads/Apeiron/FolderNode.jsonld': documentsText([{ '@id': fol(2), '@type': 'FolderNode', title: 'root', root: true, children: [art(2)] }]),
     });
     const { db, load } = openDb(root);
-    assert.equal(load.documents, 2);
+    assert.equal(load.documents, 4);
     assert.equal(graphOfId(db, art(1)), TREE);
     assert.equal(graphOfId(db, art(2)), THREADS);
     assert.equal(db.maps.liveAtPath('a.md'), art(1));
@@ -369,8 +372,8 @@ describe('the write layer', () => {
     const a = art(1);
     assert.equal(db.write.createNode(idOf('Profile', 1), { kind: 'Profile' }), TREE);
     assert.equal(db.write.createNode(idOf('TreeView', 1), { kind: 'TreeView' }), VIEWS);
-    assert.equal(db.write.createNode(a, { kind: 'ArtifactNode', path: 'a.md', graph: THREADS }), THREADS);
-    assert.equal(db.write.createNode(art(2), { kind: 'ArtifactNode', path: 'a.md' }), TREE);
+    assert.equal(db.write.createNode(a, { kind: 'ArtifactNode', graph: THREADS }), THREADS);
+    assert.equal(db.write.createNode(art(2), { kind: 'ArtifactNode' }), TREE);
     assert.equal(db.write.createNode(blk(1), { kind: 'BlockNode', under: a }), THREADS);
     assert.deepEqual([idOf('Profile', 1), idOf('TreeView', 1), a, art(2), blk(1)].map((id) => graphOfId(db, id)), [TREE, VIEWS, THREADS, TREE, THREADS]);
   });
@@ -378,20 +381,26 @@ describe('the write layer', () => {
   test('a key is in its map after addPair, and out after clearField, removePair and a tombstone', () => {
     const db = newDb();
     const a = art(1);
-    db.write.createNode(a, { kind: 'ArtifactNode', path: 'a.md' });
-    assert.equal(db.maps.liveAtPath('a.md'), undefined, 'created and not keyed');
-    db.write.addPair(TREE, a, 'path', 'a.md');
-    assert.equal(db.maps.liveAtPath('a.md'), a);
-    db.write.clearField(TREE, a, 'path');
+    db.write.createNode(a, { kind: 'ArtifactNode' });
+    assert.equal(db.maps.liveAtPath('a.md'), undefined, 'created and not keyed: no title and no container');
+    db.write.addPair(TREE, a, 'title', 'a.md');
+    assert.equal(db.maps.liveAtPath('a.md'), undefined, 'a title and no container');
+    const rootFolder = fol(1);
+    db.write.createNode(rootFolder, { kind: 'FolderNode' });
+    db.write.addPair(TREE, rootFolder, 'title', 'root');
+    db.write.addPair(TREE, rootFolder, 'root', true);
+    db.write.insertItem(TREE, rootFolder, 'children', a);
+    assert.equal(db.maps.liveAtPath('a.md'), a, 'put into the container of the root');
+    db.write.clearField(TREE, a, 'title');
     assert.equal(db.maps.liveAtPath('a.md'), undefined, 'cleared');
-    db.write.addPair(TREE, a, 'path', 'b.md');
+    db.write.addPair(TREE, a, 'title', 'b.md');
     assert.equal(db.maps.liveAtPath('b.md'), a);
-    db.write.removePair(TREE, a, 'path', 'b.md');
+    db.write.removePair(TREE, a, 'title', 'b.md');
     assert.equal(db.maps.liveAtPath('b.md'), undefined, 'a pair removed');
-    db.write.addPair(TREE, a, 'path', 'c.md');
+    db.write.addPair(TREE, a, 'title', 'c.md');
     db.write.tombstone(TREE, a, AT);
     assert.equal(db.maps.liveAtPath('c.md'), undefined, 'tombstoned');
-    assert.deepEqual(db.maps.size(), { profiles: 0, views: 0, paths: 0 });
+    assert.deepEqual(db.maps.size(), { profiles: 0, views: 0, paths: 1 }, 'the root folder alone');
   });
 
   test('a profile by handle and a view by name follow their writes', () => {
@@ -424,31 +433,26 @@ describe('the write layer', () => {
 
   test('tombstoneSubtree tells the maps of every member by id, though the write empties their lists', () => {
     const db = newDb();
-    const root = fol(1);
-    db.write.createNode(root, { kind: 'FolderNode', path: 'd' });
-    db.write.addPair(TREE, root, 'path', 'd');
-    const sub = fol(2);
-    db.write.createNode(sub, { kind: 'FolderNode', path: 'd/s' });
-    db.write.addPair(TREE, sub, 'path', 'd/s');
-    db.write.insertItem(TREE, root, 'children', sub);
-    const leaf = withArtifact(db, 3, 'd/s/leaf.md');
-    db.write.insertItem(TREE, sub, 'children', leaf);
+    const leaf = withArtifact(db, 3, 'd/s/leaf.md'); // with the root folder and the folders `d` and `d/s` that `attachArtifact` makes
+    const root = db.maps.liveAtPath('d', { kind: 'FolderNode' })!;
     const outside = withArtifact(db, 4, 'e.md');
     assert.equal(db.maps.liveAtPath('d/s/leaf.md'), leaf);
     db.write.tombstoneSubtree(TREE, root, AT);
     assert.deepEqual(['d', 'd/s', 'd/s/leaf.md'].map((p) => db.maps.liveAtPath(p)), [undefined, undefined, undefined]);
     assert.equal(db.maps.liveAtPath('e.md'), outside, 'a node outside the subtree stays');
-    assert.deepEqual(db.maps.size(), { profiles: 0, views: 0, paths: 1 });
+    assert.deepEqual(db.maps.size(), { profiles: 0, views: 0, paths: 2 }, 'the root folder and e.md');
   });
 
   test('tombstoneSubtree of the root folder of the main graph leaves the root folder of the threads graph: both have the path ".", each in the namespace of its graph', () => {
     const db = newDb();
     const root = fol(1);
-    db.write.createNode(root, { kind: 'FolderNode', path: '.' });
-    db.write.addPair(TREE, root, 'path', '.');
+    db.write.createNode(root, { kind: 'FolderNode' });
+    db.write.addPair(TREE, root, 'title', 'root');
+    db.write.addPair(TREE, root, 'root', true);
     const threads = fol(2);
-    db.write.createNode(threads, { kind: 'FolderNode', path: '.', graph: THREADS });
-    db.write.addPair(THREADS, threads, 'path', '.');
+    db.write.createNode(threads, { kind: 'FolderNode', graph: THREADS });
+    db.write.addPair(THREADS, threads, 'title', 'root');
+    db.write.addPair(THREADS, threads, 'root', true);
     assert.equal(db.maps.liveAtPath('.'), root);
     assert.equal(db.maps.liveAtPath('.', { graph: THREADS }), threads);
     assert.deepEqual(db.maps.duplicates(), [], 'the same path in two graphs is no duplicate');
@@ -495,7 +499,7 @@ describe('a write the engine refuses leaves the maps as they were', () => {
     const db = newDb();
     const a = withArtifact(db, 1, 'a.md');
     const before = snapshot(db);
-    assert.throws(() => db.write.addPair(TREE, a, 'path', 'b.md'), Refused);
+    assert.throws(() => db.write.addPair(TREE, a, 'title', 'b.md'), Refused);
     assert.equal(db.maps.liveAtPath('b.md'), undefined, 'the refused key is not in the map');
     assert.equal(db.maps.liveAtPath('a.md'), a);
     assert.deepEqual(snapshot(db), before);
@@ -534,13 +538,13 @@ describe('a write the engine refuses leaves the maps as they were', () => {
     assert.equal(db.maps.liveAtPath('a.md'), a);
   });
 
-  test('an id taken, a kind that is not the id\'s, and a graph the rule cannot give: nothing is created, nothing told', () => {
+  test('an id taken, a kind that is not the id\'s, and a container the rule cannot give: nothing is created, nothing told', () => {
     const db = newDb();
     const a = withArtifact(db, 1, 'a.md');
     const before = snapshot(db);
-    assert.throws(() => db.write.createNode(a, { kind: 'ArtifactNode', path: 'x.md' }), (e: unknown) => e instanceof Refused, 'the id is taken');
-    assert.throws(() => db.write.createNode(art(2), { kind: 'FolderNode', path: 'x' }), (e: unknown) => e instanceof Refused, 'the kind is not the id\'s');
-    assert.throws(() => db.write.createNode(art(3), { kind: 'ArtifactNode' }), /needs its path/);
+    assert.throws(() => db.write.createNode(a, { kind: 'ArtifactNode' }), (e: unknown) => e instanceof Refused, 'the id is taken');
+    assert.throws(() => db.write.createNode(art(2), { kind: 'FolderNode' }), (e: unknown) => e instanceof Refused, 'the kind is not the id\'s');
+    assert.throws(() => db.write.createNode(blk(1), { kind: 'BlockNode' }), /needs the node it is built under/);
     assert.throws(() => db.write.createNode(blk(1), { kind: 'BlockNode', under: blk(40) }), /is in no graph/);
     assert.deepEqual(snapshot(db), before);
     assert.equal(nodeExists(db, art(2)), false);

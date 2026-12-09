@@ -26,10 +26,10 @@ import { wrap, createNode, rejectSlugPathCollisions, findEnclosingArtifactId } f
 import type { BlockNode, TreeNode } from '@aperas/core/shell/node';
 import { nodeKindFromId } from '@aperas/core/shell/nodeIds';
 import { displayLabel } from '@aperas/core/shell/tree';
-import { parseMarkdownTree } from '@aperas/core/astParser';
+import { parseMarkdownTree, dropGivenIds } from '@aperas/core/astParser';
 import { extractLinkCodes, type PendingLinkCodes } from '@aperas/core/artifacts';
 import { getProp, type HasProps, type PropEntry } from '@aperas/core/props';
-import { resolveBlockLinks, assertLinksAcceptable, type LinkResolutionStats } from '@aperas/core/shell/artifacts';
+import { resolveBlockLinks, assertLinksAcceptable, convertPipedTree, convertStoredBlocksAgain, type LinkResolutionStats } from '@aperas/core/shell/artifacts';
 import { ensureServiceRunning, request } from './service/serviceClient';
 import { wantsHelp, printHelp } from './kgHelp';
 
@@ -54,6 +54,14 @@ function resolveOne(store: Db, ref: string, base: string | undefined, label: str
     throw new Error(`${label} '${ref}' isn't a tracked artifact/folder path, deep path, bare node code, or full node id.`);
   }
   return id;
+}
+
+/** An anchor is a position among blocks, so only a `BlockNode` can be one: the parent of an artifact or folder anchor is no block, and a move there would take the block out of its document. */
+function refuseNonBlockAnchor(anchorRef: string, anchorId: string): void {
+  const kind = nodeKindFromId(anchorId);
+  if (kind !== 'BlockNode') {
+    throw new Error(`Anchor '${anchorRef}' resolves to a ${kind} — --after/--before need a Block node as the anchor (an artifact or folder is no position among blocks).`);
+  }
 }
 
 export function runInsert(store: Db, req: InsertReq): { lines: string[]; linkResolution?: LinkResolutionStats } {
@@ -95,6 +103,7 @@ export function runInsert(store: Db, req: InsertReq): { lines: string[]; linkRes
     }
 
     const anchorId = resolveOne(store, anchorRef, req.base, 'Anchor');
+    refuseNonBlockAnchor(anchorRef, anchorId);
     if (anchorId === targetId) throw new Error('The anchor cannot be the same node as the target.');
     const anchorParent = (wrap(store, anchorId) as unknown as TreeNode).parent;
     if (!anchorParent) throw new Error(`Anchor '${anchorRef}' has no parent to insert relative to.`);
@@ -111,10 +120,13 @@ export function runInsert(store: Db, req: InsertReq): { lines: string[]; linkRes
   const parent = wrap(store, parentId) as unknown as BlockNode; // insertChild/appendChild: TreeNode's own overridden contract
 
   const { root } = parseMarkdownTree(req.markdown);
+  dropGivenIds(root); // an anchor in piped text gives no id: a copy never takes the id of the original
   const topLevel = root.children ?? [];
   if (topLevel.length === 0) {
     throw new Error('Piped markdown produced no content to insert.');
   }
+  // The text is converted to the stored form (`[title](aperas://id/<ID>)`) before the checks and the write; titles and link codes follow.
+  convertPipedTree(store, root, parent);
 
   // Full-slug-path collision rejection (design/linking.md's Full-Path Collisions) — the same
   // writer-facing hard reject `ingestFromDisk` applies to a whole artifact's fresh parse, applied
@@ -129,6 +141,7 @@ export function runInsert(store: Db, req: InsertReq): { lines: string[]; linkRes
   // non-transactional-`kg:insert` gap: hydration used to run before anchor resolution, so a bad
   // anchor left the freshly-hydrated nodes live in the store with no rollback).
   const anchorId = anchorRef !== undefined ? resolveOne(store, anchorRef, req.base, 'Anchor') : undefined;
+  if (anchorId !== undefined) refuseNonBlockAnchor(anchorRef!, anchorId);
   // The anchor must be a direct child of the parent, and that is asked here, before the first node is made, with the other refusals that need nothing written; `insertChild` asks it again
   // as the engine's own backstop, after the nodes are hydrated.
   if (anchorId !== undefined && store.engine.placeOf(graphOfId(store, parentId)!, parentId, store.engine.schema.roles.containment!, anchorId) === undefined) {
@@ -233,6 +246,8 @@ export function runInsert(store: Db, req: InsertReq): { lines: string[]; linkRes
     }
     // After the placement, not before: a link written as a relative path (`./beta.md`, `../design/core.md`, no `#id/`) is resolved against the artifact the block sits in, and a block not yet placed in its parent walks up to nothing, so the link would be left out of `.links`.
     // Still inside the guard: a link refused here takes the placed blocks out again.
+    // The pass after the write: a reference left as written, for a target the draft itself creates or one that does not exist, is stored as an id too (a placeholder for the second).
+    convertStoredBlocksAgain(store, pendingLinks);
     const linkResolution = resolveBlockLinks(store, pendingLinks, undefined, undefined, findEnclosingArtifactId(parent) ?? undefined);
     return { newIds, linkResolution };
   });

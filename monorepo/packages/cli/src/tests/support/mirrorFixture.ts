@@ -87,18 +87,18 @@ export function fixtureDocs(): Record<string, unknown[]> {
   ];
   return {
     'Apeiron/FolderNode.jsonld': [
-      { '@id': F_ROOT, '@type': 'FolderNode', props: [prop(F_ROOT, 1, 'description', 'the root')], title: 'root', path: '.', children: [F_DOCS] },
-      { '@id': F_DOCS, '@type': 'FolderNode', title: 'docs', parent: F_ROOT, path: 'docs', children: [A_DESIGN, A_EMPTY], projectedHash: 'h1' },
+      { '@id': F_ROOT, '@type': 'FolderNode', props: [prop(F_ROOT, 1, 'description', 'the root')], title: 'root', root: true, children: [F_DOCS] },
+      { '@id': F_DOCS, '@type': 'FolderNode', title: 'docs', parent: F_ROOT, children: [A_DESIGN, A_EMPTY], projectedHash: 'h1' },
     ],
     'Apeiron/ArtifactNode.jsonld': [
       {
         '@id': A_DESIGN, '@type': 'ArtifactNode',
         links: [link(A_DESIGN, 2, B_ONE, [[3, 'position', '10']])],
         props: [prop(A_DESIGN, 4, 'description', 'How a thing resolves'), prop(A_DESIGN, 5, 'zeta', '')],
-        title: 'Design', text: 'a "quoted" text\nwith a newline, a tab\t, a backslash \\ and a slash /', parent: F_DOCS,
-        children: [B_TWO, B_ONE, B_EMPTY], path: 'docs/design.md', fileHash: 'f1', lastTrackedAt: '2026-10-17T00:00:00.000Z', ingestedHash: 'i1', lastIngestedAt: '2026-10-17T00:00:01.000Z', projectedHash: 'p1',
+        title: 'design.md', text: 'a "quoted" text\nwith a newline, a tab\t, a backslash \\ and a slash /', parent: F_DOCS,
+        children: [B_TWO, B_ONE, B_EMPTY], fileHash: 'f1', lastTrackedAt: '2026-10-17T00:00:00.000Z', ingestedHash: 'i1', lastIngestedAt: '2026-10-17T00:00:01.000Z', projectedHash: 'p1',
       },
-      { '@id': A_EMPTY, '@type': 'ArtifactNode', title: 'Empty', parent: F_DOCS, children: [], path: 'docs/empty.md' },
+      { '@id': A_EMPTY, '@type': 'ArtifactNode', title: 'empty.md', parent: F_DOCS, children: [] },
     ],
     'Apeiron/BlockNode.jsonld': [
       {
@@ -117,10 +117,10 @@ export function fixtureDocs(): Record<string, unknown[]> {
       { '@id': P_BARE, '@type': 'Profile', handle: 'default' },
     ],
     '.threads/Apeiron/FolderNode.jsonld': [
-      { '@id': F_THREADS, '@type': 'FolderNode', title: 'threads', path: '.', children: [A_THREAD] },
+      { '@id': F_THREADS, '@type': 'FolderNode', title: 'threads', root: true, children: [A_THREAD] },
     ],
     '.threads/Apeiron/ArtifactNode.jsonld': [
-      { '@id': A_THREAD, '@type': 'ArtifactNode', title: 'coder', parent: F_THREADS, children: [B_THREAD], path: 'coder.md' },
+      { '@id': A_THREAD, '@type': 'ArtifactNode', title: 'coder.md', parent: F_THREADS, children: [B_THREAD] },
     ],
     '.threads/Apeiron/BlockNode.jsonld': [
       { '@id': B_THREAD, '@type': 'BlockNode', title: 'a turn', parent: A_THREAD, type: 'heading', children: [] },
@@ -132,8 +132,8 @@ export function fixtureDocs(): Record<string, unknown[]> {
 /** The Format's field order of each kind (design/core.md, "Format"), stated here once more, apart from the schema the dump follows. */
 export const FORMAT_ORDER: Readonly<Record<string, readonly string[]>> = {
   BlockNode: ['links', 'props', 'tombstonedAt', 'holder', 'title', 'text', 'parent', 'type', 'children'],
-  ArtifactNode: ['links', 'props', 'tombstonedAt', 'holder', 'title', 'text', 'parent', 'children', 'path', 'fileHash', 'lastTrackedAt', 'ingestedHash', 'lastIngestedAt', 'projectedHash'],
-  FolderNode: ['links', 'props', 'tombstonedAt', 'holder', 'title', 'text', 'parent', 'path', 'children', 'projectedHash'],
+  ArtifactNode: ['links', 'props', 'tombstonedAt', 'holder', 'title', 'text', 'parent', 'children', 'fileHash', 'lastTrackedAt', 'ingestedHash', 'lastIngestedAt', 'projectedHash'],
+  FolderNode: ['links', 'props', 'tombstonedAt', 'holder', 'title', 'text', 'parent', 'root', 'children', 'projectedHash'],
   Profile: ['handle', 'name', 'kind', 'preferences'],
   TreeView: ['profile', 'name', 'unfolds', 'root'],
 };

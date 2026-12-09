@@ -39,7 +39,7 @@ describe('makeCorpusCopy', () => {
       assert.notEqual(copy.apeironRoot, copy.sourceApeironRoot);
       // the four files of the threads graph and the views that the real mirror keeps in `.state/` are moved out by the migration of the project graphs, to `.threads/Apeiron` and `.views` of the scratch project
       const moved = ['ArtifactNode', 'FolderNode', 'BlockNode', 'TreeView'].map((k) => join('.state', `${k}.jsonld`));
-      assert.deepEqual(Object.keys(checksums(copy.apeironRoot)), Object.keys(realBefore).filter((f) => !moved.includes(f)), 'the copy has the files of the real mirror but those that moved (migrated by the rules, so not the same contents)');
+      assert.deepEqual(Object.keys(checksums(copy.apeironRoot)).filter((f) => f !== 'aperas.graph.json'), Object.keys(realBefore).filter((f) => !moved.includes(f)), 'the copy has the files of the real mirror but those that moved (migrated by the rules, so not the same contents), and the stamp `aperas migrate` writes');
       for (const f of ['.threads/Apeiron/ArtifactNode.jsonld', '.threads/Apeiron/FolderNode.jsonld', '.threads/Apeiron/BlockNode.jsonld', '.views/TreeView.jsonld']) assert.ok(existsSync(join(copy.root, f)), f);
       assert.ok(Object.keys(realBefore).some((f) => f.startsWith('.state')), 'the state mirror is copied too');
       // The process resolves its project to the copy, and the store holds the copy's data.

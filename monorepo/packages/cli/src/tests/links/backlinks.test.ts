@@ -15,7 +15,7 @@ describe('backlinks', () => {
   test('12: a block that references a target is reported as its one backlink, with text on request', () => {
     // A block is made in the graph of the node it is built under: an artifact is made first (its graph is the rule of its path), and the two blocks under it.
     const hostId = `ArtifactNode:${generateNodeId()}`;
-    createNode(fx.store, hostId, { path: 'backlinks_demo/host.md' });
+    createNode(fx.store, hostId);
     const targetId = `BlockNode:${generateNodeId()}`;
     const target = createNode(fx.store, targetId, { under: hostId }) as unknown as BlockNode;
     target.type = 'heading'; target.title = 'Backlink Target'; target.children = [];

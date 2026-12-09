@@ -37,15 +37,19 @@ import { nodeKindFromId } from './nodeIds';
 import { APERAS_SCHEMA } from './aperasSchema';
 import { aliasedPath, treeAddressOf } from './address';
 import { allIdsOfKind, artifactsRootOf, backlinksOf, graphOfId, liveIdsOfKind, nodeExists, type Db } from './db';
+import { deriveFormerPath, derivePathOfId, derivePathOfIdOrNull } from './derivedPath';
 import type { NewNode } from './graphOfPath';
 import { displayLabel, type TreeOptions } from './tree';
 import { slugify } from '../nodeRef';
 import { parseMarkdownTree, extractAbstract, truncateForPreview, truncateForPreviewWithHint, extractLangFromFrontmatter, parseFrontmatterFields, collectLinkCodesFromText, extractAnchorNames, HEADING_TREE_ANCHOR_PROP, type ParsedBlockNode, type DocLang } from '../astParser';
 import { reconcileTree, type ReconciliationStats } from '../reconcile';
 import { computeFileHash, countBlocks, extractLinkCodes, type PendingLinkCodes } from '../artifacts';
-import { serializeBlock, renderChildren, withFrontmatter } from '../project';
+import { serializeBlock, renderChildren, withFrontmatter, type LinkDestinations } from '../project';
 import { carryForwardProp, getProp, getProps, type PropEntry, type HasProps } from '../props';
 import type { ParsedFolderNode } from '../folders';
+import { convertParsedTree, convertParsedTreeAgain, convertTextLinks } from './artifacts';
+import { linkDestinationsFrom } from './projectLinks';
+import { resolveGivenIds, placeholderHeadings, takeOverPlaceholders, type DroppedGivenId, type IngestRun } from './givenIds';
 
 export interface ApeironNode {
   /** Escape hatch: the raw node id (e.g. `"BlockNode:00C..."`), never proxied further. */
@@ -68,14 +72,14 @@ const CONTAINMENT = SCHEMA.roles.containment!;
 
 /** Creates the node `id` in the graph the rule gives it (`graphOfPath.ts`: a profile or a view by its kind, an artifact or a folder in the `graph` it is given, the default graph when it is given none, anything else by the
  *  node it is built `under`), tells the maps, and wraps it. The kind is the id's own. */
-export function createNode(db: Db, id: string, where: { path?: string; graph?: string; under?: string } = {}): ApeironNode {
+export function createNode(db: Db, id: string, where: { graph?: string; under?: string } = {}): ApeironNode {
   const node: NewNode = { kind: nodeKindFromId(id), ...where };
   db.write.createNode(id, node);
   return wrap(db, id);
 }
 
 /** The node `id` if it exists, else a new one made as `createNode` makes it. */
-export function wrapOrCreate(db: Db, id: string, where: { path?: string; graph?: string; under?: string } = {}): ApeironNode {
+export function wrapOrCreate(db: Db, id: string, where: { graph?: string; under?: string } = {}): ApeironNode {
   return nodeExists(db, id) ? wrap(db, id) : createNode(db, id, where);
 }
 
@@ -334,6 +338,8 @@ export class TreeNode extends BaseNode {
   declare title?: string;
   declare text?: string;
   declare parent?: TreeNode;
+  /** The id of the container a tombstone was removed from; absent on a live node. */
+  declare formerParent?: string;
 
   get key(): string {
     return this.id.slice(this.id.indexOf(':') + 1);
@@ -384,15 +390,20 @@ export class TreeNode extends BaseNode {
     for (;;) {
       const kind = nodeKindFromId(current.id);
       if (kind === 'ArtifactNode' || kind === 'FolderNode') {
-        const path = (current as unknown as { path?: string }).path;
-        if (path === undefined) return null;
+        // The path of the container is derived from its parent chain (`derivedPath.ts`), through `formerParent` for a tombstone; a chain that does not reach the root has no path.
+        const graph = graphOfId(this.store, current.id);
+        const path = graph === undefined ? null : deriveFormerPath(this.store, graph, current.id);
+        if (path === null) return null;
         return segments.length > 0 ? `${path}/${segments.join('/')}` : path;
       }
       if (kind !== 'BlockNode') return null; // a subdoc (Link/StringProp) — no structural parent
       if (current.title === undefined) return null;
       segments.unshift(slugify(current.title));
-      if (!current.parent) return null;
-      current = current.parent;
+      if (current.parent) { current = current.parent; continue; }
+      // A tombstone is in no list: its path goes on through the container it was removed from, and breaks where that node was pruned.
+      const former = current.tombstonedAt !== undefined ? current.formerParent : undefined;
+      if (former === undefined || !nodeExists(this.store, former)) return null;
+      current = wrap(this.store, former) as unknown as TreeNode;
     }
   }
 
@@ -467,8 +478,8 @@ export class BlockNode extends TreeNode {
    *  unit applies) defaults to `'en'` for a plain nested `BlockNode` called directly, which has no
    *  frontmatter of its own to read one from; `ArtifactNode`'s own override below is what actually
    *  computes it, from the owning document's frontmatter, and passes it down through this call. */
-  toMarkdown(lang: DocLang = 'en'): string | null {
-    return serializeBlock(this, lang);
+  toMarkdown(lang: DocLang = 'en', links?: LinkDestinations): string | null {
+    return serializeBlock(this, lang, links);
   }
 
   /** `artifacts.ts`'s old `materializeBlockTree`, folded — the old (already-ingested) tree,
@@ -553,7 +564,6 @@ export class BlockNode extends TreeNode {
  *  descendant with content — deliberately duplicated with whatever's already in `children`, not
  *  consumed away from it), never `this`'s own leading paragraph the way a heading's `text` is. */
 export class ArtifactNode extends BlockNode {
-  declare path?: string;
   declare fileHash?: string;
   declare lastTrackedAt?: string;
   declare ingestedHash?: string;
@@ -580,11 +590,10 @@ export class ArtifactNode extends BlockNode {
     // path while the caller believes the rename succeeded (confirmed live: this is why a
     // content-preserving rename previously reported success while actually leaving the old node
     // untouched and creating a fresh duplicate at the new path instead).
-    if (this.fileHash === fileHash && this.path === artifactPath) {
+    if (this.fileHash === fileHash && derivePathOfIdOrNull(this.store, this.id) === artifactPath) {
       console.log(`[ApeironNgn Artifacts] Skipping '${artifactPath}' — content unchanged (hash: ${fileHash.slice(0, 12)}...)`);
       return { tracked: false };
     }
-    this.path = artifactPath;
     this.title = basename(artifactPath);
     this.fileHash = fileHash;
     this.lastTrackedAt = new Date().toISOString();
@@ -611,12 +620,12 @@ export class ArtifactNode extends BlockNode {
   toMarkdown(): string | null {
     if ((this.children ?? []).length === 0) return null;
     const lang = extractLangFromFrontmatter(getProp(this as unknown as HasProps, 'frontmatter'));
-    return withFrontmatter(super.toMarkdown(lang)!, this);
+    return withFrontmatter(super.toMarkdown(lang, linkDestinationsFrom(this.store, this.id))!, this);
   }
 
   /** `artifacts.ts`'s old `ingestArtifact`'s per-node half, folded — AST-parses and commits this
    *  artifact into a fractal tree of `BlockNode`s, only if its file hash has changed since the
-   *  last ingestion. Reads `artifactPath` from `this.path` (always set by the time ingestion
+   *  last ingestion. Reads `artifactPath` from the parent chain (`derivedPath.ts`; the node is placed by the time ingestion
    *  runs — tracking is a prerequisite). Returns `pendingLinks` for the caller to resolve
    *  afterward (`artifacts.ts`'s `resolveBlockLinks` — a multi-block sweep, stays free) rather
    *  than resolving them here: the implicit `[[wikilink]]` base needs an already-persisted
@@ -647,21 +656,36 @@ export class ArtifactNode extends BlockNode {
    *  mean "was this artifact ever ingested before" (reconcile vs. fresh-mint every block), and
    *  clearing it to force past the skip would also make a real, previously-ingested artifact look
    *  brand new, discarding every existing block's identity instead of reconciling against it. */
-  ingestFromDisk(force: boolean = false, bypassUnchangedCheck: boolean = false): (IngestResult & {
+  ingestFromDisk(force: boolean = false, bypassUnchangedCheck: boolean = false, run?: IngestRun): (IngestResult & {
     pendingLinks: PendingLinkCodes[];
     oldLinkTargets: Map<string, Set<string>>;
     oldWikilinksByBlock: Map<string, Array<{ id: string; target: string; positions: number[] }>>;
+    /** Converts again what stayed as written for want of a target the file itself creates; returns the link occurrences to resolve, read again. Absent when the body was held back. */
+    secondPass?: () => PendingLinkCodes[];
     pendingConfirmation?: Array<{ blockId: string; type?: string; title?: string }>;
   }) | null {
     if (!bypassUnchangedCheck && this.ingestedHash === this.fileHash) {
-      console.log(`[ApeironNgn Artifacts] '${this.path}' unchanged since last ingestion — skipping.`);
+      console.log(`[ApeironNgn Artifacts] '${derivePathOfIdOrNull(this.store, this.id) ?? this.id}' unchanged since last ingestion — skipping.`);
       return null;
     }
 
-    const artifactPath = this.path!;
+    const artifactPath = derivePathOfId(this.store, this.id); // a node whose chain does not reach the root is refused here
     const content = readFileSync(join(artifactsRootOf(this.store, graphOfId(this.store, this.id)), artifactPath), 'utf-8');
-    const { root: newRoot, frontmatter } = parseMarkdownTree(content);
+    // The parse that the plan of the run made of this very text is taken instead of a second one.
+    const planned = run?.parsed.get(this.id);
+    run?.parsed.delete(this.id);
+    const { root: newRoot, frontmatter } = planned !== undefined && planned.content === content ? planned.result : parseMarkdownTree(content);
+    // The ids that the anchors of the file give (design/core.md, Ids that ingest keeps): a block keeps the id of its anchor unless a rule says it may not; the rest get new ones, and are reported.
+    const droppedGivenIds = resolveGivenIds(this.store, newRoot, this.id, run);
+    // A file that takes a placeholder document over (design/core.md, A placeholder document): each heading whose title, without its marks, is the one of a placeholder at its place gets the placeholder's id.
+    const placeholders = placeholderHeadings(this as unknown as { treeChildren: Array<{ id: string }> }, this.store);
+    if (placeholders.size > 0) takeOverPlaceholders(newRoot, placeholders);
     const now = new Date().toISOString();
+    // The text of every block is converted to the stored form (`[title](aperas://id/<ID>)`) before the reconcile compares, so that the comparison reads the stored form against the stored form.
+    // A reference whose target the file itself creates cannot be resolved yet: it stays as written and is converted again below, once the document is written.
+    const docLang = extractLangFromFrontmatter(frontmatter);
+    const ownPath = aliasedPath(this.store, graphOfId(this.store, this.id), artifactPath);
+    const pendingConversion = convertParsedTree(this.store, newRoot, ownPath, docLang);
     // Purely a rename-detection content fingerprint now (`matchLeftoverByAbstract`, `reconcile.ts`)
     // — never the reader-facing abstract (discussion/core.md's 2026-09-20 redesign). No longer used
     // to seed `description` either: tried once (a migration pass auto-populating `description` from
@@ -677,8 +701,14 @@ export class ArtifactNode extends BlockNode {
     // changed, same "prop-id churn" fix §4's rollout narrative already applied elsewhere, just
     // per-key here instead of per-block.
     const frontmatterFields = parseFrontmatterFields(frontmatter);
+    let descriptionUnresolved = false;
+    if (frontmatterFields.description) {
+      const converted = convertTextLinks(this.store, frontmatterFields.description, ownPath);
+      frontmatterFields.description = converted.text;
+      descriptionUnresolved = converted.unresolved;
+    }
     const oldProps = this.props as unknown as PropEntry[] | undefined;
-    const props = Object.keys(frontmatterFields).length > 0
+    let props = Object.keys(frontmatterFields).length > 0
       ? Object.entries(frontmatterFields).map(([key, value]) => carryForwardProp(oldProps, key, value))
       : undefined;
     // `description`'s own markdown links, extracted the same way any block's text is
@@ -690,7 +720,7 @@ export class ArtifactNode extends BlockNode {
     // bare snowflake never separately appears as a `pendingLinks` key from body content, so this is
     // the only entry for it — see `fullIdForKey`'s own doc comment (`shell/artifacts.ts`) for
     // the matching resolver-side fix this depends on.
-    const descriptionLinkCodes = collectLinkCodesFromText(frontmatterFields.description ?? '');
+    let descriptionLinkCodes = collectLinkCodesFromText(frontmatterFields.description ?? '');
 
     let finalRoot: ParsedBlockNode = newRoot;
     let reconciliation: ReconciliationStats | null = null;
@@ -702,7 +732,7 @@ export class ArtifactNode extends BlockNode {
     // against "the old tree" now means reconciling against `this`'s own current state, via the
     // very same `toReconcileShape` every ordinary `BlockNode` already has (inherited, not
     // overridden).
-    const hadContent = this.ingestedHash !== undefined;
+    const hadContent = this.ingestedHash !== undefined || placeholders.size > 0; // a document that holds placeholders is reconciled against them, though it was never ingested
     const oldLinkTargets = new Map<string, Set<string>>();
     const oldWikilinksByBlock = new Map<string, Array<{ id: string; target: string; positions: number[] }>>();
     // Captured up front, ahead of the tombstone-confirmation gate below — frontmatter/`description`
@@ -722,7 +752,7 @@ export class ArtifactNode extends BlockNode {
     // that quirk alone would have silently blocked frontmatter/`description` from ever landing on
     // any artifact it happens to affect, for a completely unrelated reason.
     this.props = props as unknown as ApeironNode[];
-    const descriptionPendingLinks: PendingLinkCodes[] = descriptionLinkCodes.length > 0
+    let descriptionPendingLinks: PendingLinkCodes[] = descriptionLinkCodes.length > 0
       ? [{ blockId: this.key, codes: descriptionLinkCodes }]
       : [];
 
@@ -764,8 +794,6 @@ export class ArtifactNode extends BlockNode {
     // discarded — nothing needs to stamp `.parent` onto the parsed tree: `this.children = ...` inside
     // `hydrateFromParsed`, below, puts each direct child in the list of `this.id`, which is what `parent` reads.
 
-    const pendingLinks = extractLinkCodes(finalRoot);
-    pendingLinks.push(...descriptionPendingLinks);
     const blockCount = (finalRoot.children ?? []).reduce((sum, c) => sum + countBlocks(c), 0);
     console.log(`[ApeironNgn Artifacts] Ingesting '${artifactPath}' as fractal tree (${blockCount} blocks)...`);
 
@@ -774,23 +802,48 @@ export class ArtifactNode extends BlockNode {
     // below writes a single block, so a rejected document leaves no partial write behind.
     rejectSlugPathCollisions(this.store, artifactPath, finalRoot.children ?? [], graphOfId(this.store, this.id));
 
+    const pendingLinks = extractLinkCodes(finalRoot);
+
     const title = basename(artifactPath);
 
+    // `hydrateFromParsed` writes `props` from its argument and so empties what the front matter wrote above (the root has none of its own): the entries, which carry the ids of the
+    // props that are kept, go in with it. Written after it, they would name props the call had just removed, and read back with no key and no value.
+    if (props) finalRoot = { ...finalRoot, props: props as unknown as ParsedBlockNode['props'] };
     this.hydrateFromParsed(finalRoot);
+
+    // Second pass (`secondPass`, run by `ingestArtifact` once this call has returned): what stayed as written because its target was not there yet is converted when the document is written.
+    const secondPass = (): PendingLinkCodes[] => {
+      const changedBlocks = pendingConversion.size > 0 ? convertParsedTreeAgain(this.store, finalRoot, pendingConversion, ownPath, docLang) : new Map();
+      if (descriptionUnresolved && frontmatterFields.description) {
+        const converted = convertTextLinks(this.store, frontmatterFields.description, ownPath, ownPath, true);
+        if (converted.text !== frontmatterFields.description) {
+          frontmatterFields.description = converted.text;
+          props = Object.entries(frontmatterFields).map(([key, value]) => carryForwardProp(props, key, value));
+          this.props = props as unknown as ApeironNode[];
+          descriptionLinkCodes = collectLinkCodesFromText(converted.text);
+          descriptionPendingLinks = descriptionLinkCodes.length > 0 ? [{ blockId: this.key, codes: descriptionLinkCodes }] : [];
+        }
+      }
+      if (changedBlocks.size > 0) this.text = extractAbstract(finalRoot) || undefined;
+      const refreshed = pendingLinks.filter((p) => !changedBlocks.has(p.blockId) && p.blockId !== this.key);
+      for (const [blockId, codes] of changedBlocks) if (codes.length > 0) refreshed.push({ blockId, codes });
+      return [...refreshed, ...descriptionPendingLinks];
+    };
 
     this.title = title;
     this.text = text || undefined;
     this.ingestedHash = this.fileHash;
     this.lastIngestedAt = now;
-    this.props = props as unknown as ApeironNode[];
 
-    return { blockCount, reconciliation, pendingLinks, oldLinkTargets, oldWikilinksByBlock };
+    return { blockCount, reconciliation, ...(droppedGivenIds.length > 0 ? { droppedGivenIds } : {}), pendingLinks: [...pendingLinks, ...descriptionPendingLinks], oldLinkTargets, oldWikilinksByBlock, secondPass };
   }
 }
 
 export interface IngestResult {
   blockCount: number;
   reconciliation: ReconciliationStats | null;
+  /** The id anchors of the file that gave their block a new id, each with its reason (`shell/givenIds.ts`). */
+  droppedGivenIds?: DroppedGivenId[];
 }
 
 /** Tombstones one node through the write layer: the engine takes it out of the list of its container, releases its children, links and props (the nodes it
@@ -1054,7 +1107,8 @@ export function findEnclosingArtifactId(node: TreeNode): string | null {
  *  children are a genuine 3-way `BlockNode`/`FolderNode`/`ArtifactNode` mix, so `treeChildren`/
  *  `appendChild` are this class's own, never `BlockNode`'s homogeneous default. */
 export class FolderNode extends TreeNode {
-  declare path?: string;
+  /** The marker of the root folder of a graph: `true` on that folder alone (`shell/derivedPath.ts`). */
+  declare root?: boolean;
   declare children?: TreeNode[];
   /** Same role as `ArtifactNode.projectedHash` (Aperas-crud-design.md §15) — hash of the README
    *  markdown `kg:project` last actually wrote for this folder. */
@@ -1082,7 +1136,7 @@ export class FolderNode extends TreeNode {
   toReadme(): string {
     const blockChildren = this.treeChildren.filter((c) => nodeKindFromId(c.id) === 'BlockNode');
     const lang = extractLangFromFrontmatter(getProp(this as unknown as HasProps, 'frontmatter'));
-    const body = renderChildren({ children: blockChildren }, lang);
+    const body = renderChildren({ children: blockChildren }, lang, linkDestinationsFrom(this.store, this.id));
     return withFrontmatter(body, this);
   }
 
@@ -1103,7 +1157,7 @@ export class FolderNode extends TreeNode {
    *  node's own flag. */
   hydrateFromParsed(parsed: ParsedFolderNode): void {
     this.title = parsed.title;
-    this.path = parsed.path;
+    if (parsed.path === '.') this.root = true;
     this.text = parsed.text ?? undefined;
     this.props = parsed.props?.length ? (parsed.props as unknown as ApeironNode[]) : undefined;
     this.holder = undefined;
@@ -1114,7 +1168,7 @@ export class FolderNode extends TreeNode {
         ids.push(child); // ArtifactNode reference
       } else if ((child as any)['@type'] === 'FolderNode') {
         const c = child as ParsedFolderNode;
-        (wrapOrCreate(this.store, `FolderNode:${c.folderId}`, { path: c.path, graph: graphOfId(this.store, this.id) }) as unknown as FolderNode).hydrateFromParsed(c);
+        (wrapOrCreate(this.store, `FolderNode:${c.folderId}`, { graph: graphOfId(this.store, this.id) }) as unknown as FolderNode).hydrateFromParsed(c);
         ids.push(`FolderNode:${c.folderId}`);
       } else {
         const c = child as ParsedBlockNode;
@@ -1630,47 +1684,6 @@ export interface RenderLinkItem {
   children: RenderItem[];
 }
 
-/** Bakes each already-resolved bare-relative-path link's target id into its own href — `#id/<ID>`
- *  appended — wherever the href doesn't already carry one. Render-tree-only: never touches the
- *  stored `text` or a projected file, just the string this function's caller sends to the webapp.
- *
- *  `shell/artifacts.ts`'s resolver already turns a `./`/`../`-leading href with no fragment
- *  (design/linking.md's Topology "cross-file navigation" form) into a real `Link`, with the exact
- *  block-relative start offset of its `[...](...)` syntax stashed as a `position` prop per
- *  occurrence — reused here, not re-resolved. The webapp's `Inline.tsx` has no server round trip of
- *  its own to learn a link's target; it only ever recognizes a same-shape `#...id/<Kind>:<id>`
- *  fragment already sitting in the href text (design/linking.md's node-ID addressing), so a bare
- *  href needs one baked in before the client can make it navigable at all. Scoped to exactly the
- *  href shape `astParser.ts`'s matching extraction branch captures (`./`/`../`-leading, no existing
- *  `#id/` anchor) — anything else (already anchored, `aperas://`, a bare id) is left untouched,
- *  either already navigable or out of scope here. */
-function bakeResolvedLinkIds(text: string, links: ApeironNode[] | undefined): string {
-  if (!links || links.length === 0) return text;
-  const insertions: Array<{ at: number; text: string }> = [];
-  for (const link of links) {
-    const l = link as unknown as Link;
-    const targetId = (l.target as unknown as TreeNode | undefined)?.id;
-    if (!targetId) continue;
-    for (const position of getProps(l as unknown as HasProps, 'position').map(Number)) {
-      const match = /^\[([^\]]+)\]\(([^)]+)\)/.exec(text.slice(position));
-      if (!match) continue;
-      const href = match[2];
-      // A `./`/`../` path only, and not one that already carries an `#id/` anchor (`path#id/<ID>`): that
-      // is navigable as it stands, and appending a second would hand the reader a doubled anchor to
-      // copy. Any other fragment (`path#slug`) is still baked, as before.
-      if (!(href.startsWith('./') || href.startsWith('../'))) continue;
-      if (href.includes('#id/')) continue;
-      const hrefStart = position + match[0].indexOf('(') + 1;
-      insertions.push({ at: hrefStart + href.length, text: `#id/${targetId}` });
-    }
-  }
-  if (insertions.length === 0) return text;
-  insertions.sort((a, b) => b.at - a.at);
-  let out = text;
-  for (const { at, text: ins } of insertions) out = out.slice(0, at) + ins + out.slice(at);
-  return out;
-}
-
 /** One `TreeNode`'s line plus whatever it reveals beneath it — the three own-line tiers plus
  *  breadcrumb-passthrough child pruning (§5). `parentQualifiesForPreview` is true for the starting
  *  node and for any node reached as the plain listed child of a genuinely-unfolded parent; false
@@ -1731,22 +1744,19 @@ function buildNodeItem(
     // which `extractAbstract`'s ingest-time truncation never touches (that's real authored content
     // `kg:project` must reproduce exactly, not a derived preview). An `ArtifactNode`/`FolderNode`
     // instead reads its own frontmatter `description` (discussion/core.md's 2026-09-20 redesign) —
-    // `.text` there is retired to a private rename-detection fingerprint, never shown to a reader —
-    // baked against `node.links` the same way, since `description`'s own links are now genuinely
-    // the container's own, not a copy with nothing to bake against.
+    // `.text` there is retired to a private rename-detection fingerprint, never shown to a reader.
     if (showAbstract) {
       const kind = nodeKindFromId(id);
       // Falls back to `.text` when `description` isn't set yet — every already-tracked artifact/
       // folder gets one on its next ingest (`ingestFromDisk`/`buildFolderTree` both seed it from the
       // old `extractAbstract` value when no explicit frontmatter `description:` exists), but this
       // keeps a not-yet-reingested or migration-failed node showing *something* rather than nothing
-      // in the meantime — its own links won't be baked in that fallback case, same as before this
-      // redesign, not a regression.
+      // in the meantime.
       const abstractSource = kind === 'ArtifactNode' || kind === 'FolderNode'
         ? (getProp(node as unknown as HasProps, 'description') ?? (node.text as unknown as string | undefined))
         : (node.text as unknown as string | undefined);
       if (abstractSource !== undefined) {
-        fullText = bakeResolvedLinkIds(abstractSource, node.links as ApeironNode[] | undefined);
+        fullText = abstractSource;
       }
       abstract = isTextlessList
         ? `(no text of its own — see kg:unfold ${id})`
@@ -1807,9 +1817,7 @@ function buildLinkItem(
   const targetAbstractSource = targetKind === 'ArtifactNode' || targetKind === 'FolderNode'
     ? (getProp(targetNode as unknown as HasProps, 'description') ?? (targetNode.text as unknown as string | undefined))
     : (targetNode.text as unknown as string | undefined);
-  const targetFullText = targetAbstractSource !== undefined
-    ? bakeResolvedLinkIds(targetAbstractSource, targetNode.links as ApeironNode[] | undefined)
-    : undefined;
+  const targetFullText = targetAbstractSource;
   const targetAbstract = targetFullText !== undefined
     ? truncateForPreviewWithHint(targetFullText, targetId)
     : undefined;

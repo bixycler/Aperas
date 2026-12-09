@@ -24,11 +24,11 @@ describe('the Aperas schema', () => {
 
   test('the field order of each kind is the order of the Format lists', () => {
     assert.deepEqual(order('BaseNode'), ['links', 'props', 'tombstonedAt', 'holder']);
-    // `path` stays in the schema for now, so it stands after `children` in the two kinds that hold it; the Format lists neither.
-    assert.deepEqual(order('TreeNode'), ['links', 'props', 'tombstonedAt', 'holder', 'title', 'text', 'parent', 'children']);
-    assert.deepEqual(order('BlockNode'), ['links', 'props', 'tombstonedAt', 'holder', 'title', 'text', 'parent', 'type', 'children']);
-    assert.deepEqual(order('ArtifactNode'), ['links', 'props', 'tombstonedAt', 'holder', 'title', 'text', 'parent', 'children', 'path', 'fileHash', 'lastTrackedAt', 'ingestedHash', 'lastIngestedAt', 'projectedHash']);
-    assert.deepEqual(order('FolderNode'), ['links', 'props', 'tombstonedAt', 'holder', 'title', 'text', 'parent', 'path', 'children', 'projectedHash']);
+    // An artifact and a folder store no `path`: it is derived from the parent chain.
+    assert.deepEqual(order('TreeNode'), ['links', 'props', 'tombstonedAt', 'holder', 'title', 'text', 'parent', 'formerParent', 'children']);
+    assert.deepEqual(order('BlockNode'), ['links', 'props', 'tombstonedAt', 'holder', 'title', 'text', 'parent', 'formerParent', 'type', 'children']);
+    assert.deepEqual(order('ArtifactNode'), ['links', 'props', 'tombstonedAt', 'holder', 'title', 'text', 'parent', 'formerParent', 'children', 'fileHash', 'lastTrackedAt', 'ingestedHash', 'lastIngestedAt', 'projectedHash']);
+    assert.deepEqual(order('FolderNode'), ['links', 'props', 'tombstonedAt', 'holder', 'title', 'text', 'parent', 'formerParent', 'root', 'children', 'projectedHash']);
     assert.deepEqual(order('Link'), ['target', 'props']);
     assert.deepEqual(order('StringProp'), ['key', 'value']);
     assert.deepEqual(order('Profile'), ['handle', 'name', 'kind', 'preferences']);
@@ -40,10 +40,10 @@ describe('the Aperas schema', () => {
   });
 
   test('TreeNode holds title, text, children and parent; BlockNode adds only type; an artifact has no type', () => {
-    assert.deepEqual(kind('TreeNode').fields.filter((f) => f.origin === 'TreeNode').map((f) => f.name), ['title', 'text', 'parent', 'children']);
+    assert.deepEqual(kind('TreeNode').fields.filter((f) => f.origin === 'TreeNode').map((f) => f.name), ['title', 'text', 'parent', 'formerParent', 'children']);
     assert.deepEqual(kind('BlockNode').fields.filter((f) => f.origin === 'BlockNode').map((f) => f.name), ['type']);
-    assert.deepEqual(kind('ArtifactNode').fields.filter((f) => f.origin === 'ArtifactNode').map((f) => f.name), ['path', 'fileHash', 'lastTrackedAt', 'ingestedHash', 'lastIngestedAt', 'projectedHash']);
-    assert.deepEqual(kind('FolderNode').fields.filter((f) => f.origin === 'FolderNode').map((f) => f.name), ['path', 'projectedHash']);
+    assert.deepEqual(kind('ArtifactNode').fields.filter((f) => f.origin === 'ArtifactNode').map((f) => f.name), ['fileHash', 'lastTrackedAt', 'ingestedHash', 'lastIngestedAt', 'projectedHash']);
+    assert.deepEqual(kind('FolderNode').fields.filter((f) => f.origin === 'FolderNode').map((f) => f.name), ['root', 'projectedHash']);
     assert.equal(field('ArtifactNode', 'type'), undefined);
     assert.equal(field('FolderNode', 'type'), undefined);
     assert.equal(schema.kinds.flatMap((k) => k.fields).filter((f) => f.name === 'type').every((f) => f.origin === 'BlockNode'), true);
@@ -66,8 +66,8 @@ describe('the Aperas schema', () => {
     }
     assert.deepEqual(shape('BlockNode', 'type'), ['literal', 'one']);
     for (const k of ['TreeNode', 'BlockNode', 'ArtifactNode', 'FolderNode']) assert.deepEqual(shape(k, 'children'), ['reference', 'ordered']);
-    assert.deepEqual(shape('ArtifactNode', 'path'), ['literal', 'one']);
-    assert.deepEqual(shape('FolderNode', 'path'), ['literal', 'one']);
+    assert.equal(field('ArtifactNode', 'path'), undefined);
+    assert.equal(field('FolderNode', 'path'), undefined);
     assert.deepEqual(shape('Link', 'target'), ['reference', 'one']);
     assert.deepEqual(shape('Link', 'props'), ['embed', 'set']);
     assert.equal(field('Link', 'props').embeds, 'StringProp');
@@ -85,6 +85,7 @@ describe('the Aperas schema', () => {
   test('the optional fields named in the plan are optional, and the cardinalities are the four of the meta-model', () => {
     for (const name of ['fileHash', 'lastTrackedAt', 'ingestedHash', 'lastIngestedAt', 'projectedHash']) assert.deepEqual(shape('ArtifactNode', name), ['literal', 'optional'], `ArtifactNode.${name}`);
     assert.deepEqual(shape('FolderNode', 'projectedHash'), ['literal', 'optional']);
+    assert.deepEqual(shape('FolderNode', 'root'), ['literal', 'optional']);
     for (const name of ['name', 'kind']) assert.deepEqual(shape('Profile', name), ['literal', 'optional'], `Profile.${name}`);
     assert.deepEqual([...new Set(schema.kinds.flatMap((k) => k.fields).map((f) => f.cardinality))].sort(), ['one', 'optional', 'ordered', 'set']);
   });
@@ -106,10 +107,11 @@ describe('the Aperas schema', () => {
     assert.equal(schema.kinds.flatMap((k) => k.fields).filter((f) => f.partitioning).every((f) => f.name === 'children'), true);
   });
 
-  test('the five roles', () => {
+  test('the six roles', () => {
     assert.deepEqual(schema.roles, {
       containment: 'children',
       tombstone: 'tombstonedAt',
+      formerContainer: 'formerParent',
       dropWithTarget: ['unfolds'],
       sweep: { roots: ['ArtifactNode', 'FolderNode'], follow: ['children', 'links', 'target'] },
     });

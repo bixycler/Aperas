@@ -118,6 +118,21 @@ def count_documents(base, rels):
     return n
 
 
+APERAS_CLI = os.path.join(MONOREPO, "packages", "cli", "src", "aperas.ts")
+
+
+def migrate_shape(out):
+    """`aperas migrate --apply` on the scratch project `out` (the step that brings the mirrors to the stored shape of this code), then a second run: -> (status, text, seconds, again), `again` being whether the second run said there was nothing to do."""
+    t = time.time()
+    env_cwd = {"APERAS_CWD": out}
+    try:
+        r = subprocess.run([TSX, APERAS_CLI, "migrate", "--apply"], cwd=out, env=child_env(env_cwd), capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=STEP_TIMEOUT, stdin=subprocess.DEVNULL)
+        r2 = subprocess.run([TSX, APERAS_CLI, "migrate", "--apply"], cwd=out, env=child_env(env_cwd), capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=STEP_TIMEOUT, stdin=subprocess.DEVNULL)
+    except subprocess.TimeoutExpired:
+        return -1, "timed out after %d s" % STEP_TIMEOUT, time.time() - t, False
+    return r.returncode, r.stdout + r.stderr, time.time() - t, r2.returncode == 0 and "Nothing to do" in r2.stdout
+
+
 def number_after(label, text):
     m = re.search(re.escape(label) + r"\s*(\d+)", text)
     return int(m.group(1)) if m else None
@@ -275,6 +290,10 @@ def main(argv):
     # 7 and 8. the load with the new engine in the layout of the project graphs, and the dump
     dump = tempfile.mkdtemp(prefix="cutover-dump-")
     try:
+        # The load refuses a stored `path` and a mirror with no stamp; neither script changes them (that is `aperas migrate`), which runs here, twice.
+        m_status, m_text, m_secs, m_again = migrate_shape(out)
+        m_clean = "warning(s) at the load" not in m_text   # a mirror the load repairs is a finding of the rehearsal, as a warning of the load was at step 7
+        table.add("6b aperas migrate", m_status == 0 and m_again and m_clean, m_secs, "apply exit %s, %s, second run %s" % (m_status, "no warning at the load" if m_clean else "THE LOAD WARNED", "nothing to do" if m_again else "NOT a no-op"), [] if m_status == 0 and m_again and m_clean else [m_text.strip()[-600:]])
         status, text, secs = run([TSX, LOADDUMP, out, dump, "--project"], cwd=MONOREPO)
         report = None
         try:

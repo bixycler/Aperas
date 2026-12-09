@@ -16,6 +16,7 @@ import { join, resolve } from 'node:path';
 import { dumpMirror } from '@aperas/core/shell/mirrorDump';
 import { loadMirror, type LoadResult } from '@aperas/core/shell/mirrorLoad';
 import { REAL_GRAPH, assertNotRealMirror, writeScratchConfig } from '../support/fixture.ts';
+import { migrateScratchProject } from '../support/corpus.ts';
 import { newEngine, testMapping } from '../support/mirrorFixture.ts';
 
 const MIGRATE = resolve(import.meta.dirname, '../../../../../scripts/migrate-mirror.py');
@@ -33,6 +34,10 @@ describe('corpus: the new load and dump on a migrated copy of the real mirror', 
     root = mkdtempSync(join(tmpdir(), 'aperas-mirror-corpus-'));
     assertNotRealMirror(root);
     cpSync(source, join(root, 'Apeiron'), { recursive: true, dereference: true });
+    // The real project is in the layout of the project graphs: its threads graph and its views are beside the default mirror, so the copy takes them too.
+    for (const [from, to] of [[join(REAL_GRAPH, '..', '.threads', 'Apeiron'), join(root, '.threads', 'Apeiron')], [join(REAL_GRAPH, '..', '.views'), join(root, '.views')]] as const) {
+      if (existsSync(from)) cpSync(from, to, { recursive: true, dereference: true });
+    }
   });
   after(() => {
     rmSync(root, { recursive: true, force: true });
@@ -56,8 +61,10 @@ describe('corpus: the new load and dump on a migrated copy of the real mirror', 
       assert.equal(r.status, 0, `migrate-project-graphs.py exited ${r.status}: ${r.stdout}${r.stderr}`);
       return r.stdout;
     };
-    assert.match(run(), /MIGRATION: done/);
+    const first = run();
+    assert.match(first, existsSync(join(root, 'Apeiron', '.state', 'BlockNode.jsonld')) ? /MIGRATION: done/ : /MIGRATION: nothing to do/); // the real project has been moved already, so there is then nothing left to move
     assert.match(run(), /MIGRATION: nothing to do/);
+    migrateScratchProject(root); // `aperas migrate` brings the copy to the stored shape the load reads
   });
 
   describe('with the three graphs of the shell', () => {

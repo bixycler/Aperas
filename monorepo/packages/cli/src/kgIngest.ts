@@ -24,10 +24,10 @@
  */
 
 import { artifactsRootOf, type Db } from '@aperas/core/shell/db';
-import { expandArtifactPaths } from '@aperas/core/artifacts';
-import { graphPathArgument } from '@aperas/core/shell/address';
+import { expandArtifactPaths, isReadmeFilename } from '@aperas/core/artifacts';
+import { aliasedPath, graphPathArgument } from '@aperas/core/shell/address';
 import { runTrack, type TrackResult } from './kgTrack';
-import { ingestAllArtifacts, ingestArtifacts, trackArtifact, retryDanglingRefs } from '@aperas/core/shell/artifacts';
+import { ingestAllArtifacts, ingestArtifacts, trackArtifact, retryDanglingRefs, refuseUnderivablePath } from '@aperas/core/shell/artifacts';
 import { ingestFolderTree } from '@aperas/core/shell/folders';
 import { confirmRemoval } from './removalPrompt';
 import { ensureServiceRunning, request } from './service/serviceClient';
@@ -42,7 +42,10 @@ export function runIngest(store: Db, pathArgs: string[] = [], track: boolean = f
   // An argument that reaches another content mirror is refused before anything is read or written. Each path means a graph (the alias `.threads` selects the threads graph) and is read from the artifacts root of its own.
   const places = pathArgs.map((p) => graphPathArgument(store, p, `ingesting ${p}`));
   const graphsOfPaths = [...new Set(places.map((p) => p.graph))];
-  const pathsOf = (graph: string): string[] => places.filter((p) => p.graph === graph).map((p) => p.path);
+  // A README is the organic part of its folder (the folder step below takes its blocks), never an artifact of its own, as in `runTrack`: an explicit README path is reported and set aside.
+  const isReadme = (path: string): boolean => isReadmeFilename(path.split('/').pop() ?? path);
+  const skippedReadmes = places.filter((p) => isReadme(p.path)).map((p) => aliasedPath(store, p.graph, p.path));
+  const pathsOf = (graph: string): string[] => places.filter((p) => p.graph === graph && !isReadme(p.path)).map((p) => p.path);
   const trackResult: TrackResult | null = track ? runTrack(store, pathArgs, force) : null;
 
   // Every explicit path must be tracked *before* the folder tree gets rebuilt below — otherwise a
@@ -50,11 +53,14 @@ export function runIngest(store: Db, pathArgs: string[] = [], track: boolean = f
   // wikilinks (resolved during the content-ingestion step further down) to see a consistent tree.
   for (const graph of graphsOfPaths) {
     for (const path of expandArtifactPaths(pathsOf(graph), artifactsRootOf(store, graph))) {
-      if (store.maps.liveAtPath(path, { graph, kind: 'ArtifactNode' }) === undefined) trackArtifact(store, path, graph);
+      if (store.maps.liveAtPath(path, { graph, kind: 'ArtifactNode' }) === undefined) {
+        refuseUnderivablePath(store, graph, path); // a node of that name whose chain does not reach the root is refused, not tracked again as a duplicate
+        trackArtifact(store, path, graph);
+      }
     }
   }
 
-  const { folderCount, sweep, pendingRemovals } = ingestFolderTree(store, force);
+  const { folderCount, sweep, pendingRemovals, droppedGivenIds: droppedInFolders } = ingestFolderTree(store, force);
 
   const ingestedAll: Array<Awaited<ReturnType<typeof ingestArtifacts>>['ingested'][number]> = [];
   const failedAll: Array<Awaited<ReturnType<typeof ingestArtifacts>>['failed'][number]> = [];
@@ -79,7 +85,7 @@ export function runIngest(store: Db, pathArgs: string[] = [], track: boolean = f
   // requested artifact are both already settled, so it sees the fullest possible picture.
   const { reingested: retriedDanglingRefs, failed: retryFailed } = retryDanglingRefs(store, force);
 
-  return { trackResult, ingested: ingestedAll, untracked, failed: [...failedAll, ...retryFailed], folderCount, renamed: sweep.renamed, removed: sweep.removed, pendingFolderRemovals: pendingRemovals, retriedDanglingRefs };
+  return { trackResult, droppedGivenIds: droppedInFolders, ingested: ingestedAll, untracked, failed: [...failedAll, ...retryFailed], folderCount, skippedReadmes, renamed: sweep.renamed, removed: sweep.removed, pendingFolderRemovals: pendingRemovals, retriedDanglingRefs };
 }
 
 type IngestResponse = Awaited<ReturnType<typeof runIngest>>;
@@ -92,12 +98,14 @@ function printCommitted(ingested: Array<IngestResponse['ingested'][number]>, res
       const recon = r.reconciliation;
       const reconSummary = recon ? ` (reconciled: ${recon.matched} matched, ${recon.moved} moved, ${recon.changed} changed, ${recon.added} added, ${recon.removed} removed)` : '';
       console.log(`[aperas ingest] Ingested '${r.path}' fractal tree (${r.blockCount} blocks)${reconSummary}.`);
+      for (const d of r.droppedGivenIds ?? []) console.log(`[aperas ingest]   The anchor of '${d.title}' [${d.type}] names ${d.id}, which it does not keep: ${d.reason}. The block gets a new id.`);
       const links = r.linkResolution;
       if (links.resolved + links.dangling > 0) {
         console.log(`[aperas ingest]   Links: ${links.resolved} resolved, ${links.dangling} dangling, ${links.changed} changed.`);
       }
     }
   }
+  for (const d of result.droppedGivenIds) console.log(`[aperas ingest]   The anchor of '${d.title}' [${d.type}] in '${d.path}' names ${d.id}, which it does not keep: ${d.reason}. The block gets a new id.`);
   console.log(`[aperas ingest] Rebuilt FolderNode structural tree (${result.folderCount} folder(s), ${result.renamed} renamed, ${result.removed} removed).`);
   if (result.retriedDanglingRefs.length > 0) {
     console.log(`[aperas ingest] Re-resolved links in ${result.retriedDanglingRefs.length} artifact(s) whose own text didn't change but a target they reference just did: ${result.retriedDanglingRefs.join(', ')}.`);
@@ -132,10 +140,10 @@ export async function main(): Promise<void> {
   await ensureServiceRunning();
   let result = await request<IngestResponse>({ op: 'ingest', paths, flush, reload, track, force });
 
+  for (const p of result.skippedReadmes) {
+    console.warn(`[aperas ingest] '${p}' is a README — it's absorbed into its FolderNode, not tracked as an ordinary artifact. Skipping.`);
+  }
   if (result.trackResult) {
-    for (const p of result.trackResult.skippedReadmes) {
-      console.warn(`[aperas ingest] '${p}' is a README — it's absorbed into its FolderNode, not tracked as an ordinary artifact. Skipping.`);
-    }
     const extra = result.trackResult.renamed !== undefined ? `, ${result.trackResult.renamed} renamed, ${result.trackResult.removed} removed` : '';
     console.log(`[aperas ingest] Tracked ${result.trackResult.trackedCount} artifact(s), skipped ${result.trackResult.skippedCount} unchanged${extra}.`);
   }

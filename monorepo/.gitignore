@@ -24,3 +24,6 @@ dist-ssr
 *.njsproj
 *.sln
 *.sw?
+
+# The built copy of the service (npm run refresh:built): made, not versioned.
+.built/

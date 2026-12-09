@@ -153,7 +153,7 @@ describe('project', () => {
     test('once the placeholder is promoted the artifact projects, and its block shows in the render', () => {
       runInsert(fx.store, { path: idOf(fx, 'proj_demo/b.md/B/Ghost') });
       const r = rendered(runProject(fx.store, 'proj_demo/b.md', true));
-      assert.ok(r.markdown.includes('\nGhost <a name=\'id/'), r.markdown);
+      assert.ok(r.markdown.includes('\n## Ghost <a name=\'id/'), r.markdown);
     });
   });
 

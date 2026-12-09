@@ -36,12 +36,23 @@ export interface OldFormOptions {
 
 /** The documents of the threads graph in the form after the migration (stored paths without the prefix, the root folder), by kind. */
 export function newFormThreads(options: OldFormOptions = {}): Record<'ArtifactNode' | 'FolderNode' | 'BlockNode', Doc[]> {
-  const doc = (kind: string, id: string, fields: Doc): Doc => inFormat(kind, id, fields);
+  // The documents of the older form carry the stored `path`, which the schema no longer declares: it is put back where the Format listed it (after `children` of an artifact, after `parent` of a folder, after `title` of a root folder, which has no parent).
+  const doc = (kind: string, id: string, fields: Doc): Doc => {
+    const { path, ...rest } = fields;
+    const base = inFormat(kind, id, rest);
+    if (path === undefined) return base;
+    const after = kind === 'ArtifactNode' ? 'children' : 'parent' in base ? 'parent' : 'title';
+    const out: Doc = {};
+    let placed = false;
+    for (const [k, v] of Object.entries(base)) { out[k] = v; if (k === after) { out.path = path; placed = true; } }
+    if (!placed) out.path = path;
+    return out;
+  };
   const file = (id: string, title: string, children: string[], path: string, parent: string, text: string): Doc =>
     doc('ArtifactNode', id, { title, parent, children, path, fileHash: sha(text), ingestedHash: sha(text), ...STAMPS });
   const artifacts = [file(A_THREAD, 'coder.md', [B_THREAD], 'coder.md', F_THREADS, CODER_MD), file(A_GRAPHER, 'grapher.md', [B(10)], 'grapher.md', F_THREADS, GRAPHER_MD)];
   const rootChildren = [A_THREAD, A_GRAPHER];
-  const folders = [doc('FolderNode', F_THREADS, { title: 'Artifacts', path: '.', children: rootChildren })];
+  const folders = [doc('FolderNode', F_THREADS, { title: 'Artifacts', path: '.', root: true, children: rootChildren })];
   const blocks = [
     doc('BlockNode', B_THREAD, { title: '# Coder thread', parent: A_THREAD, type: 'heading', children: [B(1)] }),
     doc('BlockNode', B(1), { title: '## Topic', parent: B_THREAD, type: 'heading', children: [B(2)] }),
@@ -65,7 +76,7 @@ export function oldFormThreads(options: OldFormOptions = {}): Record<'ArtifactNo
   const n = newFormThreads(options);
   const artifacts = n.ArtifactNode.map((a) => ({ ...a, path: `.threads/${a.path}` }));
   const folders = n.FolderNode.map((f) => (f['@id'] === F_THREADS
-    ? inFormat('FolderNode', F_THREADS, { holder: true, title: '.threads', parent: F_ROOT, path: '.threads', children: f.children })
+    ? { '@id': F_THREADS, '@type': 'FolderNode', holder: true, title: '.threads', parent: F_ROOT, path: '.threads', children: f.children }
     : { ...f, path: `.threads/${f.path}` }));
   return { ArtifactNode: artifacts, FolderNode: folders, BlockNode: n.BlockNode };
 }

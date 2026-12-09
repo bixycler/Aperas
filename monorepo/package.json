@@ -1,7 +1,7 @@
 {
   "name": "aperas-monorepo",
   "private": true,
-  "version": "0.3.0",
+  "version": "0.4.0",
   "license": "Unlicense",
   "type": "module",
   "workspaces": [
@@ -12,7 +12,9 @@
     "build:web": "npm --workspace @aperas/web run build",
     "aperas": "tsx packages/cli/src/aperas.ts",
     "build:aperas": "node packages/cli/build.mjs",
+    "refresh:built": "node packages/cli/refreshBuilt.mjs",
     "verify": "node packages/cli/src/tests/run.mjs",
+    "verify:processes": "node packages/cli/src/tests/run.mjs --suite processes",
     "svc:sample": "python3 packages/cli/diagnostics/svc_sampler.py",
     "svc:sample:test": "python3 -m unittest packages/cli/diagnostics/test_svc_sampler.py"
   },

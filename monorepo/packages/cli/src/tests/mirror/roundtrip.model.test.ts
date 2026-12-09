@@ -60,7 +60,6 @@ function randomMirror(seed: number): Record<string, string> {
     const f = common(n);
     if (n.kind === 'BlockNode') f.type = g.pick(['paragraph', 'heading', 'code']);
     else {
-      f.path = `p/${g.int(1000)}.md`;
       if (n.kind === 'ArtifactNode') { for (const k of ['fileHash', 'lastTrackedAt', 'ingestedHash', 'lastIngestedAt', 'projectedHash']) if (g.chance(0.5)) f[k] = g.pick(TEXTS); }
       else if (g.chance(0.5)) f.projectedHash = g.pick(TEXTS);
     }

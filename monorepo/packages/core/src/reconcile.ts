@@ -173,6 +173,44 @@ function carryForwardFields(oldNode: any, newNode: any): void {
   }
 }
 
+/**
+ * The blocks of the fresh parse that carry an id of their own (`givenId`, kept by the shell: `shell/givenIds.ts`, which has set their `blockId` to it) paired with the live block of the old tree that has that id, wherever it sits. A pair is a match
+ * by identity: the anchor wins over the text, and a pair whose text differs is a changed block, not a removal and an addition. Both sides of a pair leave every pool of the text matching below, so that no other block can take the old id.
+ */
+export interface IdPairs {
+  /** New node -> the old node whose id it keeps. */
+  oldOf: Map<any, any>;
+  /** The old nodes that a new node keeps the id of. */
+  claimedOld: Set<any>;
+}
+
+/** Pairs, in document order of the fresh parse, each block with a kept id with the live old block of that id; an old block is paired once (the first), and a block of the old tree that is tombstoned is never paired. */
+export function pairByGivenIds(oldRoot: any, newRoot: any): IdPairs {
+  const oldById = new Map<string, any>();
+  const indexOld = (node: any): void => {
+    for (const child of node.children ?? []) {
+      if (!child.tombstonedAt) oldById.set(child.blockId, child);
+      indexOld(child);
+    }
+  };
+  indexOld(oldRoot);
+  const pairs: IdPairs = { oldOf: new Map(), claimedOld: new Set() };
+  const walk = (node: any): void => {
+    for (const child of node.children ?? []) {
+      if (child.givenId !== undefined) {
+        const old = oldById.get(child.blockId);
+        if (old !== undefined && !pairs.claimedOld.has(old)) {
+          pairs.oldOf.set(child, old);
+          pairs.claimedOld.add(old);
+        }
+      }
+      walk(child);
+    }
+  };
+  walk(newRoot);
+  return pairs;
+}
+
 export interface ChildDiff {
   matched: Array<{ oldIndex: number; newIndex: number }>;
   removedOld: number[];
@@ -191,7 +229,7 @@ export interface ChildDiff {
  * define. Indices refer to positions within oldChildren/newChildren; no recursion happens here
  * — the caller recurses into each matched pair's own children.
  */
-export function diffChildren(oldChildren: any[], newChildren: any[]): ChildDiff {
+export function diffChildren(oldChildren: any[], newChildren: any[], pairs?: IdPairs): ChildDiff {
   // A tombstoned old child is excluded from every matching pool below (Stage A's leaves and
   // heading buckets, Stage B's containers) — never a candidate live new content can land on.
   // Without this, fresh content can silently bind to an already-dead id without reviving it
@@ -199,16 +237,33 @@ export function diffChildren(oldChildren: any[], newChildren: any[]): ChildDiff 
   // tombstoned, so the content becomes invisible even though the reconcile summary reports a
   // clean match. A dead slot is simply never reused; new content always gets a fresh id instead.
   const isLiveOld = (i: number) => !oldChildren[i]?.tombstonedAt;
-  const oldLeafIdx = oldChildren.map((_, i) => i).filter((i) => LEAF_TYPES.has(oldChildren[i].type) && isLiveOld(i));
-  const newLeafIdx = newChildren.map((_, i) => i).filter((i) => LEAF_TYPES.has(newChildren[i].type));
+
+  // Stage 0: a block with a kept id is matched to the old block of that id, ahead of every match by text (the anchor wins). Both sides then stay out of the pools of the stages below. A block whose partner is not a child of the same parent
+  // stays out of the pools too, so that nothing else takes the id: it is a removal and an addition here, and `detectCrossParentMoves` pairs them.
+  const matched: Array<{ oldIndex: number; newIndex: number }> = [];
+  const matchedOld = new Set<number>();
+  const matchedNew = new Set<number>();
+  if (pairs !== undefined && pairs.oldOf.size > 0) {
+    newChildren.forEach((child, newIndex) => {
+      const partner = pairs.oldOf.get(child);
+      if (partner === undefined) return;
+      const oldIndex = oldChildren.indexOf(partner);
+      if (oldIndex < 0 || !isLiveOld(oldIndex)) return;
+      matched.push({ oldIndex, newIndex });
+      matchedOld.add(oldIndex);
+      matchedNew.add(newIndex);
+    });
+  }
+  const outOfPoolOld = (i: number): boolean => matchedOld.has(i) || pairs?.claimedOld.has(oldChildren[i]) === true;
+  const outOfPoolNew = (i: number): boolean => matchedNew.has(i) || pairs?.oldOf.has(newChildren[i]) === true;
+
+  const oldLeafIdx = oldChildren.map((_, i) => i).filter((i) => LEAF_TYPES.has(oldChildren[i].type) && isLiveOld(i) && !outOfPoolOld(i));
+  const newLeafIdx = newChildren.map((_, i) => i).filter((i) => LEAF_TYPES.has(newChildren[i].type) && !outOfPoolNew(i));
   const oldLeafKeys = oldLeafIdx.map((i) => leafKey(oldChildren[i]));
   const newLeafKeys = newLeafIdx.map((i) => leafKey(newChildren[i]));
 
   const leafBlocks = matchKeyed(oldLeafKeys, newLeafKeys);
 
-  const matched: Array<{ oldIndex: number; newIndex: number }> = [];
-  const matchedOld = new Set<number>();
-  const matchedNew = new Set<number>();
   const anchors: Array<{ oldIndex: number; newIndex: number }> = [];
   for (const block of leafBlocks) {
     for (let k = 0; k < block.length; k++) {
@@ -237,7 +292,8 @@ export function diffChildren(oldChildren: any[], newChildren: any[]): ChildDiff 
   for (const i of oldLeafIdx) {
     // `oldLeafIdx` already excludes tombstoned candidates (see above); `matchedOld` excludes
     // whatever Stage A's exact-key pass already claimed.
-    if (oldChildren[i].type !== 'heading' || matchedOld.has(i)) continue;
+    // A placeholder (a heading made by a link path, with its marks) is matched by its title or taken over by its id, never by its place: it was not written at a place in the document.
+    if (oldChildren[i].type !== 'heading' || oldChildren[i].holder || matchedOld.has(i)) continue;
     const depth = headingDepth(oldChildren[i].title);
     const bucket = oldHeadingByDepth.get(depth);
     if (bucket) bucket.push(i); else oldHeadingByDepth.set(depth, [i]);
@@ -268,8 +324,8 @@ export function diffChildren(oldChildren: any[], newChildren: any[]): ChildDiff 
   // Stage B: partition both index ranges into segments delimited by the anchors (in new-tree
   // order, since that's the order the reconciled tree follows), then align containers within
   // each segment pair by type and relative position.
-  const oldContainerIdx = oldChildren.map((_, i) => i).filter((i) => CONTAINER_TYPES.has(oldChildren[i].type) && isLiveOld(i));
-  const newContainerIdx = newChildren.map((_, i) => i).filter((i) => CONTAINER_TYPES.has(newChildren[i].type));
+  const oldContainerIdx = oldChildren.map((_, i) => i).filter((i) => CONTAINER_TYPES.has(oldChildren[i].type) && isLiveOld(i) && !outOfPoolOld(i));
+  const newContainerIdx = newChildren.map((_, i) => i).filter((i) => CONTAINER_TYPES.has(newChildren[i].type) && !outOfPoolNew(i));
 
   const segments: Array<{ oldRange: [number, number]; newRange: [number, number] }> = [];
   let oldCursor = 0;
@@ -365,22 +421,37 @@ export interface ReconciliationResult {
 }
 
 /** Recursively collects an old subtree (already fully ingested, oldNode ⊇ persisted fields) into tombstone records. */
-function tombstoneSubtree(oldNode: any, now: string, out: any[]): void {
-  out.push({
-    blockId: oldNode.blockId,
-    type: oldNode.type,
-    title: oldNode.title,
-    ...(oldNode.text ? { text: oldNode.text } : {}),
-    children: [], // detached from the tree, but `children` is a required List, not Optional
-    tombstonedAt: now,
-  });
+function tombstoneSubtree(oldNode: any, now: string, out: any[], alive: Set<string>, seen: Set<string>): void {
+  // A node that the final tree holds by its id (a block with a kept id that moved out of this subtree) is not removed, and a node reached twice (through its old parent and as a removal of its own) is recorded once.
+  if (!alive.has(oldNode.blockId) && !seen.has(oldNode.blockId)) {
+    seen.add(oldNode.blockId);
+    out.push({
+      blockId: oldNode.blockId,
+      type: oldNode.type,
+      title: oldNode.title,
+      ...(oldNode.text ? { text: oldNode.text } : {}),
+      children: [], // detached from the tree, but `children` is a required List, not Optional
+      tombstonedAt: now,
+    });
+  }
   for (const child of oldNode.children ?? []) {
-    tombstoneSubtree(child, now, out);
+    tombstoneSubtree(child, now, out, alive, seen);
   }
 }
 
-function countNodes(node: any): number {
-  return 1 + (node.children ?? []).reduce((sum: number, c: any) => sum + countNodes(c), 0);
+/** The ids of every block of a tree (the root excluded). */
+function idsOfTree(root: any, into: Set<string> = new Set()): Set<string> {
+  for (const child of root.children ?? []) {
+    into.add(child.blockId);
+    idsOfTree(child, into);
+  }
+  return into;
+}
+
+/** The nodes of a subtree that are added by it: a block with a kept id is not counted, nor what is under it, since it is a move and its own children are reconciled (and counted) as a pair of their own. */
+function countAdded(node: any, pairs: IdPairs): number {
+  if (pairs.oldOf.has(node)) return 0;
+  return 1 + (node.children ?? []).reduce((sum: number, c: any) => sum + countAdded(c, pairs), 0);
 }
 
 interface ReconcileContext {
@@ -391,6 +462,10 @@ interface ReconcileContext {
   /** New nodes unmatched at their own parent level — candidates for "added", unless a
    *  cross-parent move match later claims one. */
   addedCandidates: any[];
+  /** The blocks with a kept id and the old blocks that hold them (`pairByGivenIds`). */
+  pairs: IdPairs;
+  /** The new nodes already reconciled with an old one, so that a pair that the match by id found at its own parent is not reconciled again as a move. */
+  reconciled: Set<any>;
 }
 
 /**
@@ -427,7 +502,9 @@ function propsChanged(oldNode: any, newNode: any): boolean {
  *  can differ; a non-heading leaf can only ever differ in props, its text being its own match
  *  key) so either one alone is enough to report `changed` rather than `matched`. */
 function pairChanged(oldNode: any, newNode: any): boolean {
-  return headingChanged(oldNode, newNode) || propsChanged(oldNode, newNode);
+  // A pair matched by its id can differ in its text or its type, which a pair matched by its text cannot (the text is the key).
+  const differs = oldNode.type !== newNode.type || (oldNode.type !== 'heading' && leafKey(oldNode) !== leafKey(newNode));
+  return differs || headingChanged(oldNode, newNode) || propsChanged(oldNode, newNode);
 }
 
 /**
@@ -438,9 +515,10 @@ function pairChanged(oldNode: any, newNode: any): boolean {
  * (see reconcileTree's move-detection pass below).
  */
 function reconcileNode(oldNode: any, newNode: any, ctx: ReconcileContext): void {
+  ctx.reconciled.add(newNode);
   carryForwardFields(oldNode, newNode);
 
-  const diff = diffChildren(oldNode.children ?? [], newNode.children ?? []);
+  const diff = diffChildren(oldNode.children ?? [], newNode.children ?? [], ctx.pairs);
 
   // Same-parent reordering: Stage B's type-grouped container zipping can produce inversions
   // (e.g. a list and a blockquote swapping places within a segment) even though every element
@@ -520,7 +598,17 @@ function spliceHolders(newChildren: any[], oldChildren: any[], diff: ChildDiff):
  * reconciled too, one level, via the same Stage A/B diff (not a further move-search beneath it,
  * to keep this bounded).
  */
-function detectCrossParentMoves(ctx: ReconcileContext, now: string): any[] {
+function detectCrossParentMoves(ctx: ReconcileContext, now: string, newRoot: any): any[] {
+  // First the blocks with a kept id whose old block is not a sibling (a block moved to another section, or out of a subtree that is removed, or into one that is added): the id decides, whatever the text. Reconciling a pair can leave
+  // children of its own unmatched, which join the candidates, and can reconcile another pair, which is then skipped.
+  for (const [newNode, oldNode] of ctx.pairs.oldOf) {
+    if (ctx.reconciled.has(newNode)) continue;
+    reconcileNode(oldNode, newNode, ctx);
+    ctx.stats.moved++;
+  }
+  ctx.removedCandidates = ctx.removedCandidates.filter((n) => !ctx.pairs.claimedOld.has(n));
+  ctx.addedCandidates = ctx.addedCandidates.filter((n) => !ctx.pairs.oldOf.has(n));
+
   const removedLeaves = ctx.removedCandidates.filter((n) => LEAF_TYPES.has(n.type));
   const addedLeaves = ctx.addedCandidates.filter((n) => LEAF_TYPES.has(n.type));
   const removedKeys = removedLeaves.map(leafKey);
@@ -535,7 +623,7 @@ function detectCrossParentMoves(ctx: ReconcileContext, now: string): any[] {
       const newNode = addedLeaves[block.bStart + k];
       carryForwardFields(oldNode, newNode);
       if ((oldNode.children?.length ?? 0) > 0 && (newNode.children?.length ?? 0) > 0) {
-        const subDiff = diffChildren(oldNode.children, newNode.children);
+        const subDiff = diffChildren(oldNode.children, newNode.children, ctx.pairs);
         for (const { oldIndex, newIndex } of subDiff.matched) {
           const oldChild = oldNode.children[oldIndex];
           const newChild = newNode.children[newIndex];
@@ -564,11 +652,13 @@ function detectCrossParentMoves(ctx: ReconcileContext, now: string): any[] {
   ctx.addedCandidates = ctx.addedCandidates.filter((n) => !movedNew.has(n));
 
   const tombstones: any[] = [];
+  const alive = idsOfTree(newRoot);
+  const seen = new Set<string>();
   for (const node of ctx.removedCandidates) {
-    tombstoneSubtree(node, now, tombstones);
+    tombstoneSubtree(node, now, tombstones, alive, seen);
   }
-  ctx.stats.removed += ctx.removedCandidates.reduce((sum, n) => sum + countNodes(n), 0);
-  ctx.stats.added += ctx.addedCandidates.reduce((sum, n) => sum + countNodes(n), 0);
+  ctx.stats.removed += tombstones.length;
+  ctx.stats.added += ctx.addedCandidates.reduce((sum, n) => sum + countAdded(n, ctx.pairs), 0);
   return tombstones;
 }
 
@@ -584,9 +674,11 @@ export function reconcileTree(oldRoot: any, newRoot: any, now: string = new Date
     stats: { matched: 0, moved: 0, changed: 0, added: 0, removed: 0 },
     removedCandidates: [],
     addedCandidates: [],
+    pairs: pairByGivenIds(oldRoot, newRoot),
+    reconciled: new Set(),
   };
   reconcileNode(oldRoot, newRoot, ctx);
-  const tombstones = detectCrossParentMoves(ctx, now);
+  const tombstones = detectCrossParentMoves(ctx, now, newRoot);
   return { finalTree: newRoot, tombstones, stats: ctx.stats };
 }
 

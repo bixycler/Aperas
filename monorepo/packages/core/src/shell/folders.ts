@@ -6,13 +6,15 @@
  * write onto `FolderNode.hydrateFromParsed` (`node.ts`).
  */
 
-import { artifactsRootOf, liveDocumentIdsOfKind, type Db } from './db';
+import { artifactsRootOf, liveDocumentIdsOfKind, nodeExists, type Db } from './db';
 import { wrap, wrapOrCreate, applyTombstone, tombstoneNode, collectLinkTargetsByBlock, collectOldWikilinksByBlock } from './node';
 import type { FolderNode, BlockNode } from './node';
 import { nodeKindFromId } from './nodeIds';
 import { buildFolderTree, collectFolderPaths, countFolders, type FolderReaders, type ParsedFolderNode } from '../folders';
 import type { PendingLinkCodes } from '../artifacts';
-import { resolveBlockLinks } from './artifacts';
+import { resolveBlockLinks, convertParsedTree, convertTextLinks, derivedPathOrNull } from './artifacts';
+import { aliasedPath } from './address';
+import { resolveGivenIds, type DroppedGivenId } from './givenIds';
 import { matchLeftoverByAbstract } from '../reconcile';
 import type { PropEntry } from '../props';
 
@@ -29,7 +31,7 @@ export function getFolderRecord(store: Db, folderPath: string): FolderRecord | n
   const id = store.maps.liveAtPath(folderPath, { kind: 'FolderNode' });
   if (id === undefined) return null;
   const node = wrap(store, id) as unknown as FolderNode;
-  return { folderId: node.key, path: node.path as string, title: node.title as string, ...(node.text !== undefined ? { text: node.text as string } : {}) };
+  return { folderId: node.key, path: folderPath, title: node.title as string, ...(node.text !== undefined ? { text: node.text as string } : {}) };
 }
 
 export interface FolderSweepStats {
@@ -42,17 +44,18 @@ export interface FolderSweepStats {
  *  unchanged here. A matched rename reuses the existing `folderId` (via `buildFolderTree`'s own
  *  `FolderReaders`, answered from the one map by path, same rename rule as the original); a tombstone sets one field
  *  directly rather than replacing the whole document. */
-export function ingestFolderTree(store: Db, force: boolean = false): { folderCount: number; sweep: FolderSweepStats; pendingRemovals: string[] } {
+export function ingestFolderTree(store: Db, force: boolean = false): { folderCount: number; sweep: FolderSweepStats; pendingRemovals: string[]; droppedGivenIds: Array<DroppedGivenId & { path: string }> } {
   // The folder step is one unit: a refusal in it takes the folders it made with it (the write layer's `guard`). The steps of a command that were complete before it (a file tracked) stay.
   return store.write.guard(() => ingestFolders(store, force));
 }
 
-function ingestFolders(store: Db, force: boolean): { folderCount: number; sweep: FolderSweepStats; pendingRemovals: string[] } {
+function ingestFolders(store: Db, force: boolean): { folderCount: number; sweep: FolderSweepStats; pendingRemovals: string[]; droppedGivenIds: Array<DroppedGivenId & { path: string }> } {
   const artifactsDir = artifactsRootOf(store);
 
   const liveFolderIds = liveDocumentIdsOfKind(store, 'FolderNode', [store.defaultGraph]);
   const folderAt = (path: string): string | undefined => store.maps.liveAtPath(path, { kind: 'FolderNode' });
   const keyOf = (id: string | undefined): string | undefined => (id === undefined ? undefined : id.slice(id.indexOf(':') + 1));
+  const droppedGivenIds: Array<DroppedGivenId & { path: string }> = [];
   const readers: FolderReaders = {
     folderKeyAt: (path) => keyOf(folderAt(path)),
     artifactKeyAt: (path) => keyOf(store.maps.liveAtPath(path, { kind: 'ArtifactNode' })),
@@ -71,9 +74,14 @@ function ingestFolders(store: Db, force: boolean): { folderCount: number; sweep:
         .map((c) => (c as unknown as BlockNode).toReconcileShape());
       return { props: node.props as unknown as PropEntry[] | undefined, readmeChildren };
     },
+    resolveIds: (root, folderKey, path) => {
+      for (const d of resolveGivenIds(store, root, `FolderNode:${folderKey}`)) droppedGivenIds.push({ ...d, path });
+    },
+    convertTree: (root, path, lang) => { convertParsedTree(store, root, aliasedPath(store, store.defaultGraph, path), lang); },
+    convertText: (text, path) => convertTextLinks(store, text, aliasedPath(store, store.defaultGraph, path)).text,
   };
   // The paths of the live folders, each once: a path held by two live nodes is one entry, the holder the map answers.
-  const livePaths = [...new Set(liveFolderIds.map((id) => (wrap(store, id) as unknown as FolderNode).path as string))];
+  const livePaths = [...new Set(liveFolderIds.map((id) => derivedPathOrNull(store, id)).filter((p): p is string => p !== null))];
 
   // Snapshot of every live folder's *own* current wikilinks (its `description`'s, from a prior
   // ingest), taken before the tree write below touches anything — same "capture before mutation"
@@ -128,7 +136,7 @@ function ingestFolders(store: Db, force: boolean): { folderCount: number; sweep:
 
   for (const { old: oldId, new: newNode } of matched as Array<{ old: string; new: ParsedFolderNode }>) {
     const oldNode = wrap(store, oldId) as unknown as FolderNode;
-    console.log(`[ApeironNgn Folders] Detected rename '${oldNode.path}' -> '${newNode.path}'`);
+    console.log(`[ApeironNgn Folders] Detected rename '${derivedPathOrNull(store, oldId) ?? oldId}' -> '${newNode.path}'`);
     newNode.folderId = oldNode.key;
     sweep.renamed++;
   }
@@ -138,24 +146,37 @@ function ingestFolders(store: Db, force: boolean): { folderCount: number; sweep:
   // than applied when `!force`, its path reported via `pendingRemovals` instead. Renames/additions
   // above are unaffected; only this specific removal step is gated.
   for (const id of stillRemoved as string[]) {
-    const node = wrap(store, id) as unknown as FolderNode;
+    const removedPath = derivedPathOrNull(store, id) ?? id;
     if (!force) {
-      console.log(`[ApeironNgn Folders] '${node.path}' would be tombstoned as removed — held back pending confirmation (re-run with --force to apply).`);
-      pendingRemovals.push(node.path as string);
+      console.log(`[ApeironNgn Folders] '${removedPath}' would be tombstoned as removed — held back pending confirmation (re-run with --force to apply).`);
+      pendingRemovals.push(removedPath);
       continue;
     }
-    console.log(`[ApeironNgn Folders] Tombstoning removed folder '${node.path}'`);
+    console.log(`[ApeironNgn Folders] Tombstoning removed folder '${removedPath}'`);
     tombstoneNode(store, id, new Date().toISOString());
     sweep.removed++;
   }
 
+  // The tree below is written from the disk walk, which does not list what is gone from the disk: a removal that is held back leaves the node alive, so the node is put back under the container it had (a node with no container has no derived path,
+  // and the sweep of the next run could no longer find it).
+  const containers = new Map<string, string>();
+  for (const id of [...liveFolderIds, ...liveDocumentIdsOfKind(store, 'ArtifactNode', [store.defaultGraph])]) {
+    const parent = (wrap(store, id) as unknown as FolderNode).parent;
+    if (parent !== undefined) containers.set(id, parent.id);
+  }
   console.log(`[ApeironNgn Folders] Ingesting folder tree (${folderCount} folder(s))...`);
-  (wrapOrCreate(store, `FolderNode:${tree.folderId}`, { path: tree.path }) as unknown as FolderNode).hydrateFromParsed(tree);
+  (wrapOrCreate(store, `FolderNode:${tree.folderId}`, {}) as unknown as FolderNode).hydrateFromParsed(tree);
+  for (const [id, container] of containers) {
+    const node = wrap(store, id) as unknown as FolderNode;
+    if (node.parent !== undefined || node.tombstonedAt !== undefined || !nodeExists(store, container)) continue;
+    const host = wrap(store, container) as unknown as FolderNode;
+    if (host.tombstonedAt === undefined) host.appendChild(id);
+  }
 
   const linkResolution = resolveBlockLinks(store, pendingDescriptionLinks, oldLinkTargets, oldWikilinksByBlock, undefined, 'skip');
   if (linkResolution.resolved > 0 || linkResolution.dangling > 0) {
     console.log(`[ApeironNgn Folders]   description links: ${linkResolution.resolved} resolved, ${linkResolution.dangling} dangling, ${linkResolution.changed} changed.`);
   }
 
-  return { folderCount, sweep, pendingRemovals };
+  return { folderCount, sweep, pendingRemovals, droppedGivenIds };
 }

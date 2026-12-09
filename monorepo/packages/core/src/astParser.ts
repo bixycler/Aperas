@@ -43,6 +43,9 @@ export interface ParsedBlockNode {
   text?: string;
   children: ParsedBlockNode[];
   props?: PropEntry[];
+  /** The id named by the block's own id anchor (`<a name='id/<ID>' class='aperas-anchor aperas-id'></a>`: a heading's trailing anchor, or the anchor of a list item or paragraph after its lead-in colon, outside code), as written
+   *  (`BlockNode:<key>`), beside the scratch `blockId`. The parse only reads it; whether the block keeps that id is the shell's rule (`shell/givenIds.ts`), which on keeping sets `blockId` to its key. Absent when the block has no id anchor. */
+  givenId?: string;
   /** Raw `[[code]]` occurrences found in this block's own `text` — ephemeral, resolved into real
    *  `BlockNode.links` entries by `artifacts.ts` (which has DB access this pure parser doesn't);
    *  never written to the DB itself. See Aperas-markdown-fractal-mapping-design.md §4 and
@@ -133,13 +136,20 @@ function relativeOffset(containerNode: any, descendantNode: any, markdown: strin
   return (descendantNode.position?.start?.offset ?? 0) - trimmedStart;
 }
 
+/** A fenced code block inside a list item keeps, on every line after its first, the columns of the container it sits in (the slice starts at the fence, so the first line has none).
+ *  The text of the block is the code as written, so those columns go: up to `columns` leading spaces off each later line, as CommonMark takes them off the content of a list item. */
+function withoutContainerIndent(text: string, columns: number): string {
+  if (columns <= 0 || !text.includes('\n')) return text;
+  const [first, ...rest] = text.split('\n');
+  return [first, ...rest.map((line) => line.slice(Math.min(columns, line.length - line.trimStart().length)))].join('\n');
+}
+
 const LINK_URL_RE = /^\[\[(.+)\]\]$/;
 
 /** See `shell/resolveCreate.ts`'s identical constants — duplicated here rather than imported
  *  since this module is engine-agnostic (no `shell` dependency), and both files need the exact
  *  same two literal prefixes to recognize the same syntax. */
-const APERAS_TREE_PREFIX = 'aperas://tree/';
-const APERAS_ID_PREFIX = 'aperas://id/';
+const APERAS_SCHEME = 'aperas://';
 
 /** One trailing `<a name='...' class='aperas-anchor aperas-(tree|id)'></a>` on a heading's own raw
  *  line (AperasKG/artifacts/design/linking.md's Anchors section) — single-quoted attribute values
@@ -198,6 +208,28 @@ export function extractAnchorNames(text: string): string[] {
   return anchorMatchesOutsideCode(text).map((m) => m[1]);
 }
 
+const ID_ANCHOR_NAME_RE = /^id\/([A-Za-z]+:[0-9A-Za-z]+)$/;
+
+/** The id of the first id anchor (`id/<ID>`) of `names`, in the order given, or `undefined`. */
+function givenIdOfNames(names: readonly string[]): string | undefined {
+  for (const name of names) {
+    const m = ID_ANCHOR_NAME_RE.exec(name);
+    if (m) return m[1];
+  }
+  return undefined;
+}
+
+/** The id that the anchor of an inline text names (a list item's or a paragraph's own text), outside a code span; `undefined` when the text has no id anchor. */
+export function givenIdOfText(text: string): string | undefined {
+  return givenIdOfNames(extractAnchorNames(text));
+}
+
+/** Takes the given ids out of a parsed tree, as text piped to `insert` and `update` has it: an anchor in piped text never gives an id, so a copy never steals the id of the original. */
+export function dropGivenIds(root: ParsedBlockNode): void {
+  delete root.givenId;
+  for (const child of root.children ?? []) dropGivenIds(child);
+}
+
 /** The write-side counterpart to `extractAnchorNames`: removes every inline anchor tag from
  *  `text`, consuming one run of trailing whitespace along with each tag rather than leaving it
  *  behind — an inline anchor is always spliced in as `<original space> <tag> <rest>` (design/
@@ -230,10 +262,17 @@ export function stripInlineAnchors(text: string): string {
   for (const m of matches) {
     result += text.slice(cursor, m.index);
     let end = m.index! + m[0].length;
-    while (end < text.length && /\s/.test(text[end])) end++;
+    // The splice (`project.ts` `spliceIdAnchor`) writes one space and the tag in front of the text that followed the colon, and
+    // that text keeps its own whitespace. So the single space before the tag goes with it and the whitespace after it stays;
+    // only a tag with no space before it (hand-written, or at the start of the text) takes the run after it.
+    if (result.endsWith(' ')) result = result.slice(0, -1);
+    else while (end < text.length && /\s/.test(text[end])) end++;
     cursor = end;
   }
   result += text.slice(cursor);
+  // An anchor at the very end (a lead-in colon with nothing after it) is spliced in as
+  // `<space> <tag>`: the space before it goes too, or the text reads back as `**Reads**: `.
+  if (cursor >= text.length) result = result.replace(/\s+$/, '');
   return result;
 }
 
@@ -252,16 +291,19 @@ export function headingDepth(title: string | undefined): number {
  *  the concatenated markup of whichever were tagged `aperas-tree` — an `aperas-id` anchor (or a
  *  bare `aperas-anchor` with no recognized subtype) is matched and discarded, not returned, per
  *  `HEADING_TREE_ANCHOR_PROP`'s own doc comment. */
-function stripTrailingHeadingAnchors(rawLine: string): { title: string; treeAnchorMarkup?: string } {
+function stripTrailingHeadingAnchors(rawLine: string): { title: string; treeAnchorMarkup?: string; givenId?: string } {
   let line = rawLine;
   const treeAnchors: string[] = [];
+  const names: string[] = [];
   for (;;) {
     const match = TRAILING_HEADING_ANCHOR_RE.exec(line);
     if (!match) break;
     if (match[2] === 'tree') treeAnchors.unshift(`<a name='${match[1]}' class='aperas-anchor aperas-tree'></a>`);
+    names.unshift(match[1]);
     line = line.slice(0, match.index).replace(/\s+$/, '');
   }
-  return { title: line, treeAnchorMarkup: treeAnchors.length ? treeAnchors.join('') : undefined };
+  const givenId = givenIdOfNames(names);
+  return { title: line, treeAnchorMarkup: treeAnchors.length ? treeAnchors.join('') : undefined, ...(givenId !== undefined ? { givenId } : {}) };
 }
 
 /** A document's own written language, read from its frontmatter (`extractLangFromFrontmatter`
@@ -425,6 +467,19 @@ export function findLeadInSpliceOffset(text: string, lang: DocLang): number | nu
   return findLeadInColonOffset(paragraphNode, lang);
 }
 
+/** Tells whether the destination of a link is an internal reference, and gives its code (and `requiresAnchorMatch` where it is a fragment form): the one rule `collectLinkCodes` and the conversion of links to the stored form (`linkConvert.ts`) share. */
+export function internalLinkOf(url: string): { code: string; requiresAnchorMatch?: true } | null {
+  const match = LINK_URL_RE.exec(url);
+  if (match) return { code: match[1] };
+  // Every `aperas://<graph id>/…` destination goes on as it is written (`tree`, `id`, the id of the default graph, `threads.<projectId>`): which graph and path it names is the resolver's to say, not the parser's.
+  if (url.startsWith(APERAS_SCHEME) && url.length > APERAS_SCHEME.length) return { code: url };
+  // A bare `#fragment` (same-document) or `path#fragment` (cross-file) link — excludes any other `scheme://` (an ordinary external URL that happens to carry a fragment) up front. It still can't be trusted as an internal reference until the resolver checks for a matching anchor (see `LinkOccurrence.requiresAnchorMatch`).
+  if (url.includes('#') && !url.includes('://')) return { code: url, requiresAnchorMatch: true };
+  // A bare relative path with no fragment — cross-file navigation to the whole target artifact/folder; unambiguous once canonicalized, no anchor-matching gate.
+  if (url === '.' || url === '..' || url.startsWith('./') || url.startsWith('../')) return { code: url };
+  return null;
+}
+
 /** A `link` node's visible text, flattened from its children's `value`s — see `LinkOccurrence.text`. */
 function linkLabel(linkNode: any): string {
   const parts: string[] = [];
@@ -468,29 +523,8 @@ function collectLinkCodes(containerNode: any, markdown: string): LinkOccurrence[
   const walk = (mdastNode: any): void => {
     if (mdastNode.type === 'inlineCode' || mdastNode.type === 'code') return;
     if (mdastNode.type === 'link') {
-      const url: string = mdastNode.url ?? '';
-      const match = LINK_URL_RE.exec(url);
-      const position = () => relativeOffset(containerNode, mdastNode, markdown);
-      const text = linkLabel(mdastNode);
-      if (match) {
-        out.push({ code: match[1], position: position(), text });
-      } else if (url.startsWith(APERAS_TREE_PREFIX) || url.startsWith(APERAS_ID_PREFIX)) {
-        out.push({ code: url, position: position(), text });
-      } else if (url.includes('#') && !url.includes('://')) {
-        // A bare `#fragment` (same-document) or `path#fragment` (cross-file) link — excludes any
-        // other `scheme://` (an ordinary external URL that happens to carry a fragment, e.g.
-        // `https://example.com/page#section`) up front, rather than letting every such link reach
-        // the resolver only to fail. See `LinkOccurrence.requiresAnchorMatch`'s own doc comment for
-        // why what's left still can't be trusted as an internal reference until the resolver checks
-        // for a matching anchor.
-        out.push({ code: url, position: position(), requiresAnchorMatch: true, text });
-      } else if (url.startsWith('./') || url.startsWith('../')) {
-        // A bare relative path with no fragment — cross-file navigation to the whole target
-        // artifact/folder (design/linking.md's Topology: splitting "which file" from "which block
-        // within it," the latter being the `#fragment` branch above). Unambiguous once
-        // canonicalized, unlike a fragment match — no anchor-matching gate needed.
-        out.push({ code: url, position: position(), text });
-      }
+      const internal = internalLinkOf(mdastNode.url ?? '');
+      if (internal) out.push({ ...internal, position: relativeOffset(containerNode, mdastNode, markdown), text: linkLabel(mdastNode) });
       return;
     }
     for (const child of mdastNode.children ?? []) walk(child);
@@ -635,18 +669,20 @@ function convertAstNode(node: any, markdown: string, lang: DocLang): ParsedBlock
     return null;
   }
 
-  const rawText = rawSlice(node, markdown);
+  const rawText = node.type === 'code' ? withoutContainerIndent(rawSlice(node, markdown), (node.position?.start?.column ?? 1) - 1) : rawSlice(node, markdown);
   const blockId = generateNodeId();
 
   let title = blockId; // fallback title when nothing below finds a heading title or a lead-in term
   let text = rawText;
   let linkCodes: LinkOccurrence[] = [];
   let headingTreeAnchor: string | undefined;
+  let givenId: string | undefined;
 
   if (node.type === 'heading') {
     const stripped = stripTrailingHeadingAnchors(rawText);
     title = stripped.title;
     headingTreeAnchor = stripped.treeAnchorMarkup;
+    givenId = stripped.givenId;
     text = '';
     // The heading's own title line is deliberately never scanned for links (Aperas-apeironngn-
     // design.md §4 Step 8): a heading functions as an anchor/target in its own right (other
@@ -722,8 +758,11 @@ function convertAstNode(node: any, markdown: string, lang: DocLang): ParsedBlock
     // (design/linking.md's Anchors section: the anchor is never meant to be real content). A
     // heading never reaches here with one in the first place — `stripTrailingHeadingAnchors`
     // already removed its own trailing anchor into `treeAnchor` before `text` is ever assigned.
+    // The id anchor of a list item or a paragraph is read from the text before it is stripped; a heading's was read from its title line above, and the leading paragraph that a heading takes keeps no anchor of its own.
+    if (node.type === 'listItem' || node.type === 'paragraph') givenId = givenIdOfText(text);
     block.text = stripInlineAnchors(text);
   }
+  if (givenId !== undefined) block.givenId = givenId;
 
   if (linkCodes.length > 0) {
     block.linkCodes = linkCodes;

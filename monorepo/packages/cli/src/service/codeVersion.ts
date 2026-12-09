@@ -4,6 +4,8 @@
  * a real gotcha hit repeatedly this session: Node doesn't hot-reload, so a source fix has no effect
  * on an already-running service until it's restarted, and nothing said so.
  *
+ * The fingerprint counts the files the service can load: `packages/cli/src` and `packages/core/src`, without `packages/cli/src/tests`.
+ *
  * Deliberately not a content hash — reading every `.ts` file's full bytes on every `ensureServiceRunning`
  * call (i.e. on every single `kg:xxx` invocation) would be wasteful for something checked this often.
  * `size:mtimeMs` per file is enough to detect "something under here changed since the service last
@@ -17,6 +19,7 @@ import { readdirSync, statSync, existsSync } from 'node:fs';
 import { join, resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
+import { readBuildInfo } from '../cliVersion';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -31,17 +34,25 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
  *  rather than `readdirSync`-throwing on a path that doesn't exist. There's nothing to detect as
  *  "stale" in that world anyway: a published build's code *is* whatever version was installed,
  *  never edited out from under a running process the way dev source can be. */
-function getSourceDirs(): string[] {
-  const packagesDir = resolve(__dirname, '..', '..', '..');
+function getSourceDirs(packagesDir: string): string[] {
   const dirs = [resolve(packagesDir, 'cli', 'src'), resolve(packagesDir, 'core', 'src')];
   return dirs.filter(existsSync);
 }
 
-function collectTsFiles(dir: string, out: string[]): void {
+/** The packages directory of this checkout: `service` -> `src` -> `cli` -> `packages`. */
+const PACKAGES_DIR = resolve(__dirname, '..', '..', '..');
+
+/** The tests of the CLI, `packages/cli/src/tests`: a service never loads a file there, so a test edited, added or touched does not make the running service stale. */
+function testsDirOf(packagesDir: string): string {
+  return resolve(packagesDir, 'cli', 'src', 'tests');
+}
+
+function collectTsFiles(dir: string, out: string[], skip: string): void {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
     if (entry.name === 'node_modules' || entry.name.startsWith('.')) continue;
     const full = join(dir, entry.name);
-    if (entry.isDirectory()) collectTsFiles(full, out);
+    if (full === skip) continue;
+    if (entry.isDirectory()) collectTsFiles(full, out, skip);
     else if (entry.name.endsWith('.ts')) out.push(full);
   }
 }
@@ -49,12 +60,15 @@ function collectTsFiles(dir: string, out: string[]): void {
 /** `'built'` when no dev source tree was found (see `getSourceDirs()`) — a fixed, never-stale
  *  fingerprint, since every process (service and client alike) reading a nonexistent source tree
  *  computes the same constant. */
-export function computeCodeFingerprint(): string {
-  const sourceDirs = getSourceDirs();
+export function computeCodeFingerprint(packagesDir: string = PACKAGES_DIR): string {
+  // A built copy of the service (a `build.json` beside the running bundle) is `built` whatever lies in the directories around it: a source edit reaches it only through a refresh.
+  if (packagesDir === PACKAGES_DIR && readBuildInfo() !== null) return 'built';
+  const sourceDirs = getSourceDirs(packagesDir);
   if (sourceDirs.length === 0) return 'built';
 
   const files: string[] = [];
-  for (const dir of sourceDirs) collectTsFiles(dir, files);
+  const skip = testsDirOf(packagesDir);
+  for (const dir of sourceDirs) collectTsFiles(dir, files, skip);
   files.sort();
   const hash = createHash('sha1');
   for (const file of files) {

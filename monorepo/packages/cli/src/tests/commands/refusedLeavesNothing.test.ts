@@ -3,7 +3,7 @@
 // followed by a reload shows the same (the leftover of a refused `insert` was persisted by the next flush). One describe per command that creates records before a step that can refuse.
 import { describe, test, before, after, mock } from 'node:test';
 import assert from 'node:assert/strict';
-import { rmSync } from 'node:fs';
+import { mkdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { newDb } from '@aperas/core/shell/db';
 import type { Db } from '@aperas/core/shell/db';
@@ -108,7 +108,8 @@ describe('a refused command leaves nothing behind', () => {
   describe('ingest', () => {
     test('a refusal in the folder step takes the folder it made with it; the file the command tracked before it stays tracked, as a complete step', () => {
       writeArtifact(fx, 'cmd_demo/fresh/f.md', '# F\n\n## G\n\nG text.\n');
-      runTrack(fx.store, ['cmd_demo/fresh/f.md']);
+      runTrack(fx.store, ['cmd_demo/fresh/f.md']); // the track makes the folder `fresh` with the file; a directory made after it is the folder the folder step has to make
+      mkdirSync(join(fx.artifactsRoot, 'cmd_demo', 'fresh', 'sub'), { recursive: true });
       const before = mark(fx.store);
       const fault = refuseWrite(fx.store, 'insertItem', (_g, _host, _field, item) => String(item).startsWith('FolderNode:'));
       try {

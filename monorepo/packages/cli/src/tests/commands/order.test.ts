@@ -10,7 +10,7 @@ import { describe, test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { compareIds } from '@aperas/core/apeironNgn/order';
 import { checkLinkIntegrity } from '@aperas/core/shell/linkIntegrity';
-import { createNode, linksInOrder, resolveTreeView, wrap, type ArtifactNode, type BlockNode, type Link, type Profile, type TreeNode, type TreeView, type ApeironNode } from '@aperas/core/shell/node';
+import { createNode, linksInOrder, resolveTreeView, wrap, type ArtifactNode, type FolderNode, type BlockNode, type Link, type Profile, type TreeNode, type TreeView, type ApeironNode } from '@aperas/core/shell/node';
 import { runBacklinks } from '../../kgBacklinks';
 import { runProfileCreate, runProfileCreateView, runProfileList, runProfileListView } from '../../kgProfile';
 import { runIngest } from '../../kgIngest';
@@ -306,9 +306,9 @@ describe('orders of the shell', () => {
 
       before(() => {
         for (const n of artifacts) {
-          const art = createNode(fx.store, artId(n), { path: path(n) }) as unknown as ArtifactNode;
+          const art = createNode(fx.store, artId(n), { }) as unknown as ArtifactNode;
           art.title = `t${n}.md`;
-          art.path = path(n);
+          (wrap(fx.store, idOf(fx, 'ord_demo')) as unknown as FolderNode).appendChild(artId(n)); // a chain to the root: the path of the artifact is derived from it
           const b = createNode(fx.store, blockId(n), { under: artId(n) }) as unknown as BlockNode;
           b.type = 'paragraph';
           b.title = `block ${n}`;

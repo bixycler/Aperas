@@ -174,17 +174,19 @@ describe('aperas init', () => {
     assert.equal(existsSync(join(dir, 'artifacts', '.threads')), false, 'nothing is written under artifacts/ for the threads');
     assert.equal(existsSync(join(dir, '.views')), false, 'the views graph is made by the service at its first flush, not by init');
     assert.equal(existsSync(join(dir, 'Apeiron', '.state')), false, 'and no state directory of the content mirror: the service makes it for its lock');
-    assert.deepEqual(readdirSync(join(dir, '.threads', 'Apeiron')).sort(), ['ArtifactNode.jsonld', 'BlockNode.jsonld', 'FolderNode.jsonld']);
+    assert.deepEqual(readdirSync(join(dir, '.threads', 'Apeiron')).sort(), ['ArtifactNode.jsonld', 'BlockNode.jsonld', 'FolderNode.jsonld', 'aperas.graph.json']);
     // the threads graph holds them with the paths of its own, under a root folder of its own, and the main graph holds neither a document nor a folder
-    const threadDocs = JSON.parse(readFileSync(join(dir, '.threads', 'Apeiron', 'ArtifactNode.jsonld'), 'utf-8')) as Array<{ path: string }>;
-    assert.deepEqual(threadDocs.map((d) => d.path).sort(), ['coder.md', 'grapher.md']);
-    const threadFolders = JSON.parse(readFileSync(join(dir, '.threads', 'Apeiron', 'FolderNode.jsonld'), 'utf-8')) as Array<{ path: string; children: string[] }>;
+    const threadDocs = JSON.parse(readFileSync(join(dir, '.threads', 'Apeiron', 'ArtifactNode.jsonld'), 'utf-8')) as Array<{ title: string; path?: string }>;
+    assert.equal(threadDocs.some((d) => 'path' in d), false, 'a document stores no path');
+    assert.deepEqual(threadDocs.map((d) => d.title).sort(), ['coder.md', 'grapher.md']);
+    const threadFolders = JSON.parse(readFileSync(join(dir, '.threads', 'Apeiron', 'FolderNode.jsonld'), 'utf-8')) as Array<{ root?: boolean; path?: string; children: string[] }>;
     assert.equal(threadFolders.length, 1);
-    assert.equal(threadFolders[0]!.path, '.');
+    assert.equal(threadFolders[0]!.root, true, 'the root folder is marked, and stores no path');
+    assert.equal('path' in threadFolders[0]!, false);
     assert.equal(threadFolders[0]!.children.length, 2);
     for (const kind of ['ArtifactNode', 'BlockNode', 'Profile']) assert.equal(readFileSync(join(dir, 'Apeiron', `${kind}.jsonld`), 'utf-8'), '[]\n', `the main graph's ${kind} file is empty`);
-    const mainFolders = JSON.parse(readFileSync(join(dir, 'Apeiron', 'FolderNode.jsonld'), 'utf-8')) as Array<{ path: string; children: string[] }>;
-    assert.deepEqual(mainFolders.map((f) => [f.path, f.children]), [['.', []]], 'the main graph holds its root folder and nothing under it: no entry for the threads');
+    const mainFolders = JSON.parse(readFileSync(join(dir, 'Apeiron', 'FolderNode.jsonld'), 'utf-8')) as Array<{ root?: boolean; children: string[] }>;
+    assert.deepEqual(mainFolders.map((f) => [f.root, f.children]), [[true, []]], 'the main graph holds its root folder and nothing under it: no entry for the threads');
     try {
       const start = aperas(['service', 'start'], dir);
       assert.equal(start.status, 0, start.stdout + start.stderr);

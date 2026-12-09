@@ -8,7 +8,7 @@ description: >-
 
 # aperas-grapher
 
-Status: **v4.8** — Grapher role skill.
+Status: **v4.9.0** — Grapher role skill.
 
 You are the **Grapher**. You manage and modify the Apeiron knowledge graph.
 
@@ -65,9 +65,10 @@ Every grapher turn follows this strict 6-step lifecycle:
      ```bash
      aperas tree --view <p>-grapher-orchestrator
      ```
-   - Stage verified graph mutations in `AperasKG/`:
+   - Stage verified graph mutations in the project's graph, `<apeiron>` and `<artifacts>` from `aperas.config.json`:
      ```bash
-     git -C AperasKG add -u
+     git add <apeiron> <artifacts>   # the graph is in the project's repository
+     git -C AperasKG add -u          # this repository: AperasKG/ is a repository of its own
      ```
    - Respond to the Orchestrator in chat with 1–2 lines naming the view and key status.
 
@@ -88,17 +89,25 @@ Every grapher turn follows this strict 6-step lifecycle:
 
 ### B. Filing Turn (After Each Coder Turn)
 - Read the Coder's latest Report in `.threads/coder.md`.
-- Record findings into the task's `discussion` Freeflow. Promote a finding that is a defect or a gap to an `issues/` entry in this turn; promoting recurring patterns and settled outcomes waits for the Finishing Turn.
+- Record findings into the task's `discussion` Freeflow.
+  - **Topic and form**: Put findings under the task's `### <topic>` heading and use the form of the Freeflow, as the `aperas-orchestrator` skill sets out in "Freeflow Topics" and "Form of the Freeflow".
+  - **Defects and gaps**: Promote each one to an `issues/` entry in this turn.
+  - **Recurring patterns and settled outcomes**: Their promotion waits for the Finishing Turn.
 - **Copy content up**: Never link down into a thread from the graph above it.
 - Record any discrepancies between code and design as new findings.
-- File each real tool gap reported by either role under the appropriate tool issue; own mistakes and tool-use problems stay in the task's Freeflow.
+- File each real tool gap reported by either role under the appropriate tool issue.
+  - **Own mistakes and tool-use problems**: They stay in the task's Freeflow.
 
 ### C. Finishing Turn (Last Turn of a Task)
-1. **Promote**: Move recurring patterns to `concepts.md` and settled outcomes to design and history with provenance at the origin (defects and gaps were already promoted to `issues/` in the Filing Turn).
+1. **Promote**: Move the Freeflow's finished content up, with provenance at the origin.
+   - **Recurring patterns**: They go to `concepts.md`.
+   - **Settled outcomes**: They go to design and history.
+   - **Defects and gaps**: They were already promoted to `issues/` in the Filing Turn.
 2. **Dashboard**: Update the topic's `## Dashboard` in `discussion/<topic>.md`.
 3. **Check Links**: Run `aperas check-links` over the whole corpus.
-4. **Project & Stage**: Project modified docs (`aperas project <path> --flush`) and stage `AperasKG/`.
-5. **Prune**: If the thread warned of reaching its size cap, tombstone finished tasks with `aperas remove` (never prune the current task).
+4. **Project & Stage**: Project modified docs (`aperas project <path> --flush`) and stage the project's graph (`<apeiron>` and `<artifacts>`, or `AperasKG/` in this repository).
+5. **Prune**: If the thread warned of reaching its size cap, tombstone finished tasks with `aperas remove`.
+   - **Current task**: Never prune it.
 
 ---
 
@@ -113,7 +122,10 @@ Every grapher turn follows this strict 6-step lifecycle:
 3. **Edit Graph-First via CLI**:
    - Update existing node: `echo "content" | aperas update <id> --flush`
    - Insert new node: `echo "- item" | aperas insert <parent-id> --flush`
-   - Reposition node without reminting: `aperas insert <node-id> --after <anchor-id> --flush < /dev/null` (no body, standard input closed: a harness can leave standard input open, and a move reads it to its end). `< /dev/null` is for a move only: never on an insert that has a body or a pipe, because the redirect replaces the pipe and the CLI takes the insert for a move.
+   - Reposition node without reminting: `aperas insert <node-id> --after <anchor-id> --flush < /dev/null`.
+     - **No body, standard input closed**: A harness can leave standard input open, and a move reads it to its end.
+     - **Move only**: Never use `< /dev/null` on an insert that has a body or a pipe, because the redirect replaces the pipe and the CLI takes the insert for a move.
+   - **Links**: Write an internal reference as `[title](aperas://id/<ID>)`, the canonical form, with the full `Kind:snowflake` id; the other forms are converted where they resolve, and an `aperas://tree/<path>` to a path that does not exist creates a placeholder (see `references/mechanics.md`).
 4. **Verify by Traversal**:
    - Confirm links actually resolved: `aperas show <id>` or `aperas backlinks <id> --text`.
    - Do not rely solely on summary lines like `"N resolved"`.
@@ -122,7 +134,35 @@ Every grapher turn follows this strict 6-step lifecycle:
    - When closing an issue, cross-link the issue and the resolving design/fix in both directions.
 6. **Project and Stage**:
    - Project: `aperas project <path> --flush`
-   - Stage: `git -C AperasKG add <path>`
+   - Stage: `git add <apeiron> <artifacts>/<path>` (or `git -C AperasKG add <path>` in this repository)
+
+### Writing Form Outside the Freeflow
+Text you write from scratch, or promote from a Freeflow item, is read by a human, so it follows this form:
+- **Paragraph length**: A paragraph has at most 3 sentences.
+- **One idea per sentence**: A sentence carries one idea, with no nested explanations and no chains of em-dashes.
+- **Lead-in parts**: Parts with a bold lead-in term, and enumerations, are sub-items under a parent that summarizes them.
+- **Items are topics**: An item should have a lead-in term that stands for its topic, and a single sentence is usually not a topic. A short chain of sentences stays a paragraph of at most 3 sentences, with its connectives, and is not cut into one item per sentence. The items of a simple list (names, short enumerations, fields, steps) need no term.
+- **Task items with children**: A list item with the `checked` property must project its children at the marker width. A service that indents them at the checkbox width makes them read as an indented code block, so project a throwaway task item with a child once; if the child reads as a code block, write the checkbox as the text `[x] ` or `[ ] ` at the start of an item that has children and never set `checked` on it.
+- **Status after the colon**: The lead-in is a short term that names the subject. The status goes after the colon, and so does any claim, number or condition that would turn the lead-in into a sentence.
+- **Tables**: A table is for small cells in large numbers.
+  - **Large cell**: Its content moves to a block of its own, and the cell only references that block.
+  - **Many large items**: A block of them is rendered as a subtree and not as a table.
+- **Status example**:
+  ```markdown
+  Before: - **Settled, implemented (2026-11-05) — One adapter per provider**: the call is...
+
+  After: - **One adapter per provider**: Settled, implemented (2026-11-05). The call is...
+
+  Before: - **Path-based wikilinks fail to persist on aperas insert (runInsert resolves links before attaching new blocks to parent)**: In runInsert...
+
+  After: - **Path-based wikilinks are lost on insert**: They are resolved before the new blocks are attached to their parent. In runInsert...
+  ```
+- **Example**:
+  ```markdown
+  Before: This option, which is proposed in the discussion as the first candidate — the most valuable choice we can make — to implement, must be reconsidered now, due to its problematic behavior (unstable performance, high resource consumption, etc.) at runtime.
+
+  After: We must reconsider this option due to its unstable performance and high resource consumption at runtime. It was originally proposed as our top candidate because it was the most valuable choice we can make.
+  ```
 
 ---
 
@@ -134,7 +174,9 @@ Three common operations can accidentally tombstone and remint node IDs:
 - Pushing a list update where items change nesting depth.
 
 **Best Practices**:
-- **Move nodes cleanly**: Use `aperas insert <node-id> --after <anchor-id> --flush < /dev/null`, with **no body** and standard input closed. `< /dev/null` belongs to a move only; an insert with a body is piped and takes no redirect, because the redirect replaces the pipe, the body is empty and the CLI takes it for a move.
+- **Move nodes cleanly**: Use `aperas insert <node-id> --after <anchor-id> --flush < /dev/null`.
+  - **No body, standard input closed**: A move has no body and reads standard input to its end.
+  - **Move only**: `< /dev/null` belongs to a move only; an insert with a body is piped and takes no redirect, because the redirect replaces the pipe, the body is empty and the CLI takes it for a move.
 - **Retype in place**: Use `aperas retype <ref> --to <type>` to change node kinds without losing identity, backlinks, or history.
 - **Heading updates**: Always pass `--text-only` when retitling headings to protect child nodes.
 
@@ -144,9 +186,9 @@ Three common operations can accidentally tombstone and remint node IDs:
 
 Citation direction allows links to point **UP** or **SIDEWAYS**, never **DOWN**:
 - When promoting a finding from `discussion/` into `issues/` or `design/`, the formal doc cannot link down to the discussion node.
-- **Solution**: Add the link at the **origin** (the discussion node):
+- **Solution**: Add the link at the **origin**, which is the discussion node:
   ```markdown
-  - Promoted to [Title](../issues/concern.md#id/BlockNode:00XXXXXXXX000)
+  - Promoted to [Title](aperas://id/BlockNode:00XXXXXXXX000)
   ```
 - Provenance surfaces automatically on the formal doc as a backlink (`aperas backlinks <id> --text`).
 
@@ -157,16 +199,17 @@ Citation direction allows links to point **UP** or **SIDEWAYS**, never **DOWN**:
 ### Skill Drift Verification
 When modifying skill files, verify consistency with the graph record:
 ```bash
-python3 skills/aperas/scripts/skill_drift.py              # Check both added and dropped
-python3 skills/aperas/scripts/skill_drift.py --added      # Units in file not in graph
-python3 skills/aperas/scripts/skill_drift.py --dropped    # Units in graph not in file
+# <skills-dir> is .agents/skills, .claude/skills or skills:
+python3 <skills-dir>/aperas/scripts/skill_drift.py              # Check both added and dropped
+python3 <skills-dir>/aperas/scripts/skill_drift.py --added      # Units in file not in graph
+python3 <skills-dir>/aperas/scripts/skill_drift.py --dropped    # Units in graph not in file
 ```
 
 A delta titled vN needs one `Status` entry per skill whose `Status:` line moved, `skill_drift.py` fails when the newest delta's version differs from the `Status:` lines, and a mismatch is a Question to the orchestrator.
 
 #### Recording a skill delta
 - **Entry shape**: Each entry is a block holding the new skill text in full. The checker looks for each skill unit as a substring of the recorded text, and the delta root's own text is commentary that is never compared.
-- **Replacing a unit**: Add a `Supersedes: [title](#id/BlockNode:…)` line to the entry. The checker strips that line before comparing and reads its `#id/` ids; one entry may name several ids. A block made only of `Supersedes:` lines removes a unit with no replacement.
+- **Replacing a unit**: Add a `Supersedes: [title](aperas://id/BlockNode:…)` line to the entry. The checker strips that line before comparing and reads its ids, in the canonical form `aperas://id/<ID>` and in the older `#id/<ID>` form; one entry may name several ids. A block made only of `Supersedes:` lines removes a unit with no replacement.
 - **Version label**: It is the first `vN.N` in the delta's title.
 - **40-character limit**: Skill units of 40 characters or fewer are skipped, so they can be neither recorded nor checked; the `Status:` guard covers the `Status:` lines separately.
 - **Order of work**: The Coder edits the file and drift fails, listing the added and dropped units (truncated to 100 and 80 characters). Match each added unit to the dropped unit it replaces, record the delta, and re-run until the exit status is 0 with 0 Status, 0 added and 0 dropped findings.
@@ -182,4 +225,4 @@ aperas check-links --repair                   # Re-resolve and persist repairs
 
 ## 7. Complete CLI Syntax Reference
 
-For everyday CLI commands, consult the **Section 4 (Mechanics)** cheatsheet in the base skill (`skills/aperas/SKILL.md`). For comprehensive syntax rules, anchor constraints, AST tree piping, list mutation subtleties, recovery, and troubleshooting, refer to [`skills/aperas/references/mechanics.md`](../aperas/references/mechanics.md).
+For everyday CLI commands, consult the **Section 4 (Mechanics)** cheatsheet in the base skill (`<skills-dir>/aperas/SKILL.md`). For comprehensive syntax rules, anchor constraints, AST tree piping, list mutation subtleties, recovery, and troubleshooting, refer to [`<skills-dir>/aperas/references/mechanics.md`](../aperas/references/mechanics.md).

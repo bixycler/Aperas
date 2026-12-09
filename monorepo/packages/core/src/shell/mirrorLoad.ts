@@ -103,8 +103,20 @@ function idsIn(value: unknown, into: string[]): void {
   }
 }
 
+/** What a per-document transform is told of the document it is given. */
+export interface DocumentOrigin {
+  readonly graph: GraphName;
+  readonly kind: string;
+  readonly file: string;
+}
+
+/** The options of a load. `transform` is given each document as the file holds it, before anything else reads it, and gives the document to build (the same one, or a changed copy): the one raw read of `aperas migrate`, which takes a stored `path` out in memory. The default load has none and is strict. */
+export interface LoadOptions {
+  readonly transform?: (doc: Record<string, unknown>, origin: DocumentOrigin) => Record<string, unknown>;
+}
+
 /** Reads the files of a mapping into the engine. */
-export function loadMirror(engine: Engine, root: string, mapping: MirrorMapping): LoadResult {
+export function loadMirror(engine: Engine, root: string, mapping: MirrorMapping, options: LoadOptions = {}): LoadResult {
   checkMapping(mapping);
   checkMappingKinds(engine.schema, mapping);
   const warnings: string[] = [];
@@ -124,7 +136,8 @@ export function loadMirror(engine: Engine, root: string, mapping: MirrorMapping)
         return;
       }
       if (doc['@type'] !== fileKind) warnings.push(`${doc['@id']} is of the type ${doc['@type']} and stands in the file of ${fileKind} (${path})`);
-      sources.push({ graph, file: path, fileKind, doc, id: doc['@id'], kind: doc['@type'] });
+      const built = options.transform === undefined ? doc : options.transform(doc, { graph, kind: fileKind, file: path });
+      sources.push({ graph, file: path, fileKind, doc: built, id: doc['@id'], kind: doc['@type'] });
     });
   }
 

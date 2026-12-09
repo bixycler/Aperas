@@ -16,7 +16,7 @@ import { computeCodeFingerprint } from '../../service/codeVersion';
 import { readCliVersion } from '../../cliVersion';
 import { getLockPath, getRunDir, getSocketPath, getTokenPath, isProcessAlive, mirrorLockPath, readLock, realPairs, realRoot, type LockInfo } from '../../service/serviceLock';
 import { resolveProjectConfig } from '@aperas/core/graphConfig';
-import { PROTOCOL, sortedPairs } from '../../service/serviceProtocol';
+import { PROTOCOL, STORED_SHAPE, SERVICE_OPS, sortedPairs } from '../../service/serviceProtocol';
 
 const APERAS = join(import.meta.dirname, '..', '..', 'aperas.ts');
 
@@ -58,7 +58,7 @@ describe('aperas service status: the locks', () => {
   };
   const clearRunDir = (): void => { for (const p of [getLockPath(), getSocketPath(), getTokenPath()]) if (existsSync(p)) unlinkSync(p); };
   /** A lock of this code's shape that names the project given. */
-  const lockOf = (pid: number, identity: { projectId: string; pairs: { apeiron: string; artifacts: string }[] }): LockInfo => ({ pid, socketPath: getSocketPath(), startedAt: new Date(Date.now() - 65_000).toISOString(), status: 'ready', ...identity, httpPort: iso.port, version: readCliVersion(), protocol: PROTOCOL, codeFingerprint: computeCodeFingerprint() });
+  const lockOf = (pid: number, identity: { projectId: string; pairs: { apeiron: string; artifacts: string }[] }): LockInfo => ({ pid, socketPath: getSocketPath(), startedAt: new Date(Date.now() - 65_000).toISOString(), status: 'ready', ...identity, httpPort: iso.port, version: readCliVersion(), protocol: PROTOCOL, storedShape: STORED_SHAPE, ops: [...SERVICE_OPS], codeFingerprint: computeCodeFingerprint() });
   const mine = (): { projectId: string; pairs: { apeiron: string; artifacts: string }[] } => ({ projectId: SCRATCH_PROJECT_ID, pairs: realPairs(fx.pairs) });
 
   before(async () => {
@@ -77,7 +77,7 @@ describe('aperas service status: the locks', () => {
   test('a lock written by a scratch service: the text lists every field of it, and the JSON lock equals the file parsed', async () => {
     const pid = await startService(iso);
     const file = lockFile();
-    assert.deepEqual(Object.keys(file), ['pid', 'socketPath', 'startedAt', 'status', 'projectId', 'pairs', 'httpPort', 'version', 'protocol', 'codeFingerprint'], 'the fields of a lock written by this code');
+    assert.deepEqual(Object.keys(file), ['pid', 'socketPath', 'startedAt', 'status', 'projectId', 'pairs', 'httpPort', 'version', 'protocol', 'storedShape', 'ops', 'codeFingerprint', 'build'], 'the fields of a lock written by this code (build: null for a service of the source)');
     assert.equal(file.pid, pid);
     const text = cli();
     assert.equal(text.status, 0, text.stderr);

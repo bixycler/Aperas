@@ -47,6 +47,9 @@ export async function main(): Promise<void> {
     console.log(`  Discrepancies after: ${result.reportAfter.discrepancies.length}`);
     // Repair never touches these (it re-resolves only the blocks named in the discrepancies).
     console.log(`  Links whose target names no node (left as they are): ${result.reportAfter.unresolvedTargets.length}`);
+    console.log(`  References to a missing or tombstoned id (left as they are): ${result.reportAfter.deadIdTargets.length}`);
+    console.log(`  References not in the id form (left as they are): ${result.reportAfter.nonIdForms.length}`);
+    console.log(`  Placeholders that nothing has replaced: ${result.reportAfter.placeholders.length}`);
     return;
   }
 
@@ -60,7 +63,8 @@ export async function main(): Promise<void> {
   console.log(`[ApeironNgn check-links] Scanned ${report.totalLiveBlocks} live blocks (${report.blocksWithLinkText} with internal link text).`);
 
   const unresolved = report.unresolvedTargets;
-  if (report.discrepancies.length === 0 && unresolved.length === 0) {
+  const { deadIdTargets, nonIdForms, placeholders } = report;
+  if (report.discrepancies.length === 0 && unresolved.length === 0 && deadIdTargets.length === 0 && nonIdForms.length === 0 && placeholders.length === 0) {
     console.log(`[ApeironNgn check-links] Clean pass: 0 link integrity discrepancies found.`);
     return;
   }
@@ -72,6 +76,27 @@ export async function main(): Promise<void> {
       console.warn(`    Link: ${u.linkId}${u.linkText !== undefined ? ` "${u.linkText}"` : ''}`);
       console.warn(`    Target: ${u.targetId ?? '(none)'}`);
     }
+  }
+
+  if (deadIdTargets.length > 0) {
+    console.warn(`[ApeironNgn check-links] WARNING: Found ${deadIdTargets.length} reference(s) to an id that names no live node (--repair leaves these alone):`);
+    for (const d of deadIdTargets) {
+      console.warn(`  • Node ${d.blockId} (${d.artifactPath ?? 'unknown'})${d.field === 'description' ? ' description' : ''}: ${d.kind}${d.linkText !== undefined ? ` "${d.linkText}"` : ''}`);
+      console.warn(`    Target: aperas://id/${d.targetId}`);
+    }
+  }
+
+  if (nonIdForms.length > 0) {
+    console.warn(`[ApeironNgn check-links] WARNING: Found ${nonIdForms.length} reference(s) stored in a form other than aperas://id/<ID> (--repair leaves these alone):`);
+    for (const n of nonIdForms) {
+      console.warn(`  • Node ${n.blockId} (${n.artifactPath ?? 'unknown'})${n.field === 'description' ? ' description' : ''}${n.linkText !== undefined ? ` "${n.linkText}"` : ''}`);
+      console.warn(`    Written as: ${n.code}`);
+    }
+  }
+
+  if (placeholders.length > 0) {
+    console.warn(`[ApeironNgn check-links] WARNING: Found ${placeholders.length} placeholder(s) that nothing has replaced (--repair leaves these alone):`);
+    for (const p of placeholders) console.warn(`  • ${p.id} [${p.kind}] ${p.title}${p.artifactPath ? ` (${p.artifactPath})` : ''}`);
   }
 
   if (report.discrepancies.length === 0) return;

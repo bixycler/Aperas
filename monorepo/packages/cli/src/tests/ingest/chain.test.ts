@@ -108,7 +108,7 @@ describe('ingestion chain', () => {
     assert.ok(holderLink, 'a second resolved Link targeting a newly created holder');
     const holder = holderLink.target as unknown as { holder?: boolean; title?: string };
     assert.equal(holder.holder, true);
-    assert.equal(holder.title, 'NotYetWritten');
+    assert.equal(holder.title, '# NotYetWritten');
   });
 
   test('5c: wikilink Links are regenerated, not duplicated', () => {

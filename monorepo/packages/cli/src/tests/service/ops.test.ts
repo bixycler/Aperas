@@ -107,7 +107,7 @@ describe('service: every op of handle()', () => {
     test('resolve with createHolder mints the missing title as a holder and marks the store for a flush', async () => {
       const r = await call<{ lines: string[] }>({ op: 'resolve', paths: ['cmd_demo/gamma.md/Gamma/Later'], titles: ['Later'], createHolder: true, flush: true, reload: false });
       assert.ok(r.lines[r.lines.length - 1].endsWith('Later  (created holder)'), r.lines.join('\n'));
-      assert.ok(readMirrorFile(iso, 'BlockNode').includes('"Later"'), 'flush: true wrote the holder to the mirror');
+      assert.ok(readMirrorFile(iso, 'BlockNode').includes('"## Later"'), 'flush: true wrote the holder to the mirror');
     });
   });
 
@@ -420,6 +420,21 @@ describe('service: every op of handle()', () => {
       const r = await call<{ repairedArtifacts: unknown[]; reportAfter: { discrepancies: unknown[] } }>({ op: 'checkLinks', repair: true, reload: false, flush: true });
       assert.deepEqual([r.repairedArtifacts.length, r.reportAfter.discrepancies.length], [1, 0]);
       assert.notEqual(readMirrorFile(iso, 'BlockNode'), before, 'written at once');
+    });
+
+    test('a write that leaves a stored reference dead comes back with linkBreakage naming the id, once, and the sweep of the whole graph finds it', async () => {
+      const made = await call<{ lines: string[] }>({ op: 'insert', path: 'cmd_demo/gamma.md', markdown: '# Victim\n\nThe victim body.\n', flush: true, reload: false });
+      const victimId = idOfLine(made.lines[0]);
+      assert.match(victimId, /^BlockNode:/);
+      const citing = await call<{ lines: string[]; linkBreakage?: unknown }>({ op: 'insert', path: 'cmd_demo/gamma.md/Gamma', markdown: `Pointing at [the victim](aperas://id/${victimId}).\n`, flush: true, reload: false });
+      assert.equal(citing.linkBreakage, undefined, 'a live target is no breakage');
+      const citingId = idOfLine(citing.lines[0]);
+      const removed = await call<{ linkBreakage?: Array<{ blockId: string; code: string }> }>({ op: 'remove', path: victimId, flush: true, reload: false });
+      assert.deepEqual(removed.linkBreakage?.map((b) => [b.blockId, b.code]), [[citingId, `aperas://id/${victimId}`]]);
+      const swept = await call<{ deadIdTargets: Array<{ blockId: string; targetId: string }> }>({ op: 'checkLinks', repair: false, reload: false, flush: false });
+      assert.ok(swept.deadIdTargets.some((d) => d.blockId === citingId && d.targetId === victimId), JSON.stringify(swept.deadIdTargets));
+      const other = await call<{ linkBreakage?: unknown }>({ op: 'insert', path: 'cmd_demo/gamma.md/Gamma', markdown: 'An unrelated sentence.\n', flush: true, reload: false });
+      assert.equal(other.linkBreakage, undefined, 'a dead id that was there before the write is not reported again');
     });
   });
 

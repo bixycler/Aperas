@@ -11,6 +11,7 @@ import { dirname, resolve } from 'node:path';
 import { compareIds } from '@aperas/core/apeironNgn/order';
 import type { Engine, GraphName, Id, Value } from '@aperas/core/apeironNgn/interface';
 import type { FieldDef, KindDef } from '@aperas/core/apeironNgn/schema';
+import { stampIfUnstamped } from '../storedShape';
 import { checkMapping, checkMappingKinds, documentsText, type MirrorFile, type MirrorMapping } from './mirrorFiles';
 
 /** A document of the mirror, as JSON: `@id` and `@type` first, then the fields in the schema's order. */
@@ -91,7 +92,7 @@ export function dumpText(engine: Engine, graph: GraphName, kind: string): string
 /**
  * Writes every file of the mapping, whole, under `root` (a relative file is taken from it): the file for a graph and kind holds the records
  * of that kind in that graph, and a file with no record holds an empty array. The directory of a file is made when it is not there.
- * Nothing is read back and nothing is decided about when to write.
+ * Nothing is read back and nothing is decided about when to write. A directory written into that has no `storedShape` gets the current one.
  */
 export function dumpMirror(engine: Engine, root: string, mapping: MirrorMapping, select: (file: MirrorFile) => boolean = () => true): DumpedFile[] {
   checkMapping(mapping);
@@ -104,6 +105,7 @@ export function dumpMirror(engine: Engine, root: string, mapping: MirrorMapping,
     const path = resolve(root, file);
     mkdirSync(dirname(path), { recursive: true });
     writeFileSync(path, documentsText(documents));
+    stampIfUnstamped(dirname(path)); // a dump writes the shape of this code, and says so in the directory it writes (storedShape.ts)
     written.push({ graph, kind, path, documents: documents.length });
   }
   return written;

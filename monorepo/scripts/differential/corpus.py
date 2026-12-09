@@ -20,6 +20,7 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import harness  # noqa: E402
+import storedpath  # noqa: E402
 
 GHOST_ID = "FolderNode:00GH0ST000000"   # 13 characters of the Crockford alphabet, and no document
 
@@ -80,7 +81,8 @@ def add_ghost(apeiron):
     path = os.path.join(apeiron, "FolderNode.jsonld")
     with open(path, encoding="utf-8") as h:
         docs = json.load(h)
-    folders = [d for d in docs if d.get("path") == "cmd_demo"]
+    paths = storedpath.paths_of(docs)
+    folders = [d for d in docs if d["@type"] == "FolderNode" and paths.get(d["@id"]) == "cmd_demo"]
     if len(folders) != 1:
         raise harness.Failure("the corpus has %d folders at cmd_demo, not one" % len(folders))
     folders[0].setdefault("children", []).append(GHOST_ID)
@@ -104,6 +106,7 @@ def build(out, reference_code, port, workdir):
     os.makedirs(side.artifacts)
     os.makedirs(side.xdg_config)
     harness.place_config(side, workdir)   # none for the reference code; the config of a scratch project for code that reads its project (the snapshot being built has no config of its own)
+    harness.stamp_shape(side)   # the mirror built here is in the form the code stores
     world = harness.World(workdir)
     harness.assert_isolated(side, world)
     started = False
@@ -160,9 +163,9 @@ def ids_of(snapshot):
                 with open(f, encoding="utf-8") as h:
                     for d in json.load(h):
                         docs[d["@id"]] = d
-    for i, d in docs.items():
-        if d.get("path"):
-            by_path[d["path"]] = i
+    paths = storedpath.paths_of(docs.values())   # the stored path of a document of the older form, the path derived from the chain for one of the new form
+    for i, path in paths.items():
+        by_path[path] = i
     parent = {}
     for i, d in docs.items():
         for c in d.get("children", []):
@@ -173,7 +176,7 @@ def ids_of(snapshot):
         top = i
         while top in parent and docs[top]["@type"] != "ArtifactNode":
             top = parent[top]
-        path = docs[top].get("path") if top in docs and docs[top]["@type"] == "ArtifactNode" else None
+        path = paths.get(top) if top in docs and docs[top]["@type"] == "ArtifactNode" else None
         if path:
             by_title.setdefault((path, d["title"]), i)
     return by_path, by_title

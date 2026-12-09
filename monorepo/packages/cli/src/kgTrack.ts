@@ -14,11 +14,12 @@
 
 import { existsSync } from 'node:fs';
 import type { Db } from '@aperas/core/shell/db';
-import { trackAllArtifacts, trackArtifactsScoped } from '@aperas/core/shell/artifacts';
+import { trackAllArtifacts, trackArtifactsScoped, derivedPathOrNull } from '@aperas/core/shell/artifacts';
 import { isReadmeFilename, expandArtifactPaths, listArtifactFiles, computeFileHash } from '@aperas/core/artifacts';
 import { wrap, type ArtifactNode, type FolderNode } from '@aperas/core/shell/node';
 import { allIdsOfKind, artifactsRootOf, pathGraphs } from '@aperas/core/shell/db';
 import { aliasedPath, graphPathArgument } from '@aperas/core/shell/address';
+import { deriveFormerPath } from '@aperas/core/shell/derivedPath';
 import { confirmRemoval } from './removalPrompt';
 import { ensureServiceRunning, request } from './service/serviceClient';
 import { wantsHelp, printHelp } from './kgHelp';
@@ -97,6 +98,7 @@ export function runReverseTrack(store: Db): ReverseTrackResult {
 
   // The default graph and the threads graph, each against the artifacts root of its own; a path of the threads graph is reported as a reference to it reads it, with the alias `.threads`.
   for (const graph of pathGraphs(store)) {
+    const shownOrId = (path: string | null, id: string): string => (path === null ? `${id} (no derivable path)` : aliasedPath(store, graph, path));
     const shown = (path: string): string => aliasedPath(store, graph, path);
     for (const id of allIdsOfKind(store, 'ArtifactNode', [graph])) {
       const node = wrap(store, id) as unknown as ArtifactNode;
@@ -104,8 +106,9 @@ export function runReverseTrack(store: Db): ReverseTrackResult {
       const markdown = node.toMarkdown();
       if (markdown === null) continue; // nothing to project yet
       const hash = computeFileHash(markdown);
-      if (node.projectedHash === undefined) neverProjected.push({ path: shown(node.path as string), kind: 'ArtifactNode' });
-      else if (node.projectedHash !== hash) changed.push({ path: shown(node.path as string), kind: 'ArtifactNode' });
+      const at = derivedPathOrNull(store, id); // a node whose chain does not reach the root has no file to project to, and `project` refuses it: it is listed by its id, so that it does not vanish from the lists
+      if (node.projectedHash === undefined) neverProjected.push({ path: shownOrId(at, id), kind: 'ArtifactNode' });
+      else if (node.projectedHash !== hash) changed.push({ path: shownOrId(at, id), kind: 'ArtifactNode' });
     }
 
     for (const id of allIdsOfKind(store, 'FolderNode', [graph])) {
@@ -114,8 +117,9 @@ export function runReverseTrack(store: Db): ReverseTrackResult {
       const markdown = node.toReadme();
       if (!markdown) continue; // empty README — nothing meaningful to project
       const hash = computeFileHash(markdown);
-      if (node.projectedHash === undefined) neverProjected.push({ path: shown(node.path as string), kind: 'FolderNode' });
-      else if (node.projectedHash !== hash) changed.push({ path: shown(node.path as string), kind: 'FolderNode' });
+      const at = derivedPathOrNull(store, id);
+      if (node.projectedHash === undefined) neverProjected.push({ path: shownOrId(at, id), kind: 'FolderNode' });
+      else if (node.projectedHash !== hash) changed.push({ path: shownOrId(at, id), kind: 'FolderNode' });
     }
 
     const root = artifactsRootOf(store, graph);
@@ -123,7 +127,8 @@ export function runReverseTrack(store: Db): ReverseTrackResult {
     for (const id of allIdsOfKind(store, 'ArtifactNode', [graph])) {
       const node = wrap(store, id) as unknown as ArtifactNode;
       if (!node.tombstonedAt) continue;
-      if (node.path && diskFiles.has(node.path as string)) staleOnDisk.push(shown(node.path as string));
+      const path = deriveFormerPath(store, graph, id); // through `formerParent` and the kept titles; null where the chain is broken
+      if (path !== null && diskFiles.has(path)) staleOnDisk.push(shown(path));
     }
   }
 

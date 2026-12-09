@@ -43,10 +43,12 @@ and why WebAssembly was left is in the
 - **Work on Aperas from a checkout** (below): run the TypeScript source directly, run the tests, build
   the bundle.
 
-## Upgrading from 0.2.x
+## Upgrading from 0.2.x or 0.3.x
 
-The mirror's format changed in 0.3.0 and a graph written by 0.2.x or earlier must be migrated once,
-with the scripts in `monorepo/scripts/`; the steps are in [`CHANGELOG.md`](CHANGELOG.md).
+The mirror's format changed in 0.3.0, and the layout of a project and the stored form of links and paths
+changed in 0.4.0. A graph written by 0.2.x or 0.3.x must be migrated once, with the scripts in
+`monorepo/scripts/` and then `aperas migrate`, with the service stopped; the steps are in
+[`CHANGELOG.md`](CHANGELOG.md).
 
 ## Prerequisites
 
@@ -64,7 +66,7 @@ git clone git@github.com:bixycler/Aperas.git      # or https://github.com/bixycl
 cd Aperas/monorepo
 npm install
 npm run aperas -- --help
-npm run aperas -- --version      # aperas 0.3.0
+npm run aperas -- --version      # aperas 0.4.0
 ```
 
 `npm run aperas -- <verb> <args>` runs `packages/cli/src/aperas.ts` through `tsx`, so every edit to

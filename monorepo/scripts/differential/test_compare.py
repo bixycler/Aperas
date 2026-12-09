@@ -369,6 +369,7 @@ class ProjectGraphs(Base):
         for key in ("H11", "H12", "H13"):
             self.assertIn(key, explain.EXTRA)
             self.assertIn("migrate-project-graphs.py", explain.EXTRA[key][1])
+        self.assertIn("H14", explain.EXTRA)
 
     def test_a_path_that_loses_more_than_the_prefix_is_caught(self):
         def edit(files):
@@ -388,11 +389,19 @@ class ProjectGraphs(Base):
         self.assertEqual([d.field for d, _ in r.findings], ["children"])
         self.assertEqual(r.seen.get("H13"), None)
 
-    def test_a_path_of_the_content_graph_that_changes_is_not_claimed(self):
+    def test_a_stored_path_of_the_content_graph_is_not_compared_and_is_claimed_by_h14(self):
         def edit(files):
             find(files, IDS["A"])["path"] = "d/b.md"
         r = self.pair(edit)
-        self.assertEqual([d.field for d, _ in r.findings], ["path"])
+        self.assertEqual(r.findings, [])
+        self.assertEqual([(k, d.field) for d, k in r.claims if k == "H14"], [("H14", "path")])
+
+    def test_a_stored_path_that_the_new_side_does_not_hold_is_claimed_by_h14(self):
+        def edit(files):
+            del find(files, IDS["A"])["path"]
+        r = self.pair(edit)
+        self.assertEqual(r.findings, [])
+        self.assertIn("H14", {k for _, k in r.claims})
 
 
 class Table(unittest.TestCase):

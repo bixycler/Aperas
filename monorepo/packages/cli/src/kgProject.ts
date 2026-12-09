@@ -35,6 +35,8 @@ import { join, dirname } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { artifactsRootOf, type Db } from '@aperas/core/shell/db';
 import { aliasedPath, graphPathArgument } from '@aperas/core/shell/address';
+import { refuseUnderivablePath } from '@aperas/core/shell/artifacts';
+import { derivePathOfId } from '@aperas/core/shell/derivedPath';
 import { nodeKindFromId } from '@aperas/core/shell/nodeIds';
 import { wrap, hasHolderDescendant, deriveAbstractFromLiveChildren, type ArtifactNode, type FolderNode, type TreeNode } from '@aperas/core/shell/node';
 import { computeFileHash } from '@aperas/core/artifacts';
@@ -46,6 +48,7 @@ export function runProject(store: Db, pathArg: string, dryRun: boolean, force: b
   const { graph, path: graphPath } = graphPathArgument(store, pathArg, `projecting ${pathArg}`);
   const path = aliasedPath(store, graph, graphPath); // the path as a reference to the node reads it, for the words of an answer
   const id = store.maps.liveAtPath(graphPath, { graph });
+  if (id === undefined) refuseUnderivablePath(store, graph, graphPath); // a node that has no derivable path is refused with the reason, not reported as not ingested
   const kind = id ? nodeKindFromId(id) : null;
   if (kind !== 'ArtifactNode' && kind !== 'FolderNode') {
     throw new Error(`No ingested ArtifactNode or FolderNode found for '${path}'.`);
@@ -58,9 +61,7 @@ export function runProject(store: Db, pathArg: string, dryRun: boolean, force: b
     );
   }
 
-  // Artifact addressing writes back to the same path it was found at; folder addressing reads
-  // the FolderNode's own `path` field (its README's directory, `.` for the artifacts root) rather
-  // than reusing the lookup path verbatim.
+  // The node was found by its derived path, so that path is where it is written: an artifact to the file, a folder to the README of its directory (`.` for the artifacts root).
   let markdown: string | null;
   let targetFile: string;
   if (kind === 'ArtifactNode') {
@@ -70,7 +71,7 @@ export function runProject(store: Db, pathArg: string, dryRun: boolean, force: b
   } else {
     const folder = wrap(store, id!) as unknown as FolderNode;
     markdown = folder.toReadme();
-    const folderPath = folder.path as unknown as string;
+    const folderPath = derivePathOfId(store, id!);
     targetFile = join(artifactsRootOf(store, graph), folderPath === '.' ? '' : folderPath, 'README.md');
   }
 

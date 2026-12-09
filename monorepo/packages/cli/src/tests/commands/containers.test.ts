@@ -16,7 +16,7 @@ describe('containers a removal empties', () => {
   before(() => {
     fx = makeFixtureStore('ct_demo');
     host = `ArtifactNode:${generateNodeId()}`;
-    createNode(fx.store, host, { path: 'ct_demo/host.md' });
+    createNode(fx.store, host);
   });
   after(() => fx.cleanup());
 

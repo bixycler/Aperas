@@ -113,7 +113,7 @@ describe('the flush of each graph', () => {
     assert.deepEqual(readdirSync(join(fx.apeironRoot)).filter((n) => n.startsWith('.')), ['.state'], 'and the content mirror\'s directory holds no other hidden entry');
     assert.ok(text(threadsFile()).includes('Timed text of the thread.') || text(threadsFile()).includes('Third text of the thread.'));
     assert.ok(text(viewsFile()).includes(c.alphaArt));
-    assert.deepEqual(readdirSync(fx.threadsApeiron).sort(), ['.state', 'ArtifactNode.jsonld', 'BlockNode.jsonld', 'FolderNode.jsonld']);
-    assert.deepEqual(readdirSync(fx.viewsRoot).sort(), ['.state', 'TreeView.jsonld']);
+    assert.deepEqual(readdirSync(fx.threadsApeiron).sort(), ['.state', 'ArtifactNode.jsonld', 'BlockNode.jsonld', 'FolderNode.jsonld', 'aperas.graph.json']);
+    assert.deepEqual(readdirSync(fx.viewsRoot).sort(), ['.state', 'TreeView.jsonld', 'aperas.graph.json']);
   });
 });

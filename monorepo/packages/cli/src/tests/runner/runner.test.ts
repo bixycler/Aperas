@@ -3,10 +3,10 @@
 // the budget warning of the reporter, a suite run directly, `--help`, the header line and the suite name in the summary. Nothing here touches the real tests.
 import { describe, test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 
 const RUNNER = join(import.meta.dirname, '..', 'run.mjs');
 const SUITE_HELPER = join(import.meta.dirname, '..', 'support', 'suite.mjs');
@@ -221,5 +221,28 @@ describe('runner', () => {
     assert.match(run(dir, []).stdout, /^SUMMARY suite=commit ran=1 passed=1 failed=0/m);
     assert.match(run(dir, ['--suite', 'other']).stdout, /^SUMMARY suite=other ran=1 passed=1 failed=0/m);
     assert.match(run(dir, ['--group', 'g']).stdout, /^SUMMARY suite=group:g ran=1/m);
+  });
+  test('a service process that a test file leaves behind is stopped when the files are done, and one of another project is not', () => {
+    // a stand-in for a test service: a process whose command line names service.ts, in a scratch project under the temporary directory, that the test file starts detached and leaves running
+    const project = mkdtempSync(join(tmpdir(), 'runner-sweep-'));
+    const bystander = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)', 'service.ts'], { env: { ...process.env, APERAS_CWD: process.cwd() }, stdio: 'ignore' });
+    const pidFile = join(project, 'pid');
+    try {
+      const dir = tree({
+        'g/leave.test.ts': `import { test } from 'node:test';\nimport { spawn } from 'node:child_process';\nimport { writeFileSync } from 'node:fs';\n` +
+          `test('leaves a service', () => {\n  const c = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)', 'service.ts'], { env: { ...process.env, APERAS_CWD: ${JSON.stringify(project)} }, detached: true, stdio: 'ignore' });\n  c.unref();\n  writeFileSync(${JSON.stringify(pidFile)}, String(c.pid));\n});\n`,
+        'suites/commit.suite.mjs': suite('../g/leave.test.ts'),
+      });
+      const r = run(dir, []);
+      assert.equal(r.status, 0, r.stdout + r.stderr);
+      const pid = Number(readFileSync(pidFile, 'utf8'));
+      const alive = (p: number): boolean => { try { process.kill(p, 0); return true; } catch { return false; } };
+      assert.ok(r.stderr.includes(`test service process(es) left running by the test files were stopped: ${pid}`), r.stderr);
+      assert.equal(alive(pid), false, 'the process the test file left is gone');
+      assert.equal(alive(bystander.pid!), true, 'a service of a project outside the temporary directory is never touched');
+    } finally {
+      bystander.kill('SIGKILL');
+      rmSync(project, { recursive: true, force: true });
+    }
   });
 });

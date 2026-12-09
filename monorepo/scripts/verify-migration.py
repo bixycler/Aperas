@@ -12,6 +12,8 @@ migration, and whose working tree is the migrated mirror: run `migrate-mirror.py
 `--rules` names the rules that the migration was run with (default 1256, the general rules, as in `migrate-mirror.py`; 123456 for this project's own graph; see
 `migrate-mirror.py` and `planning/core.md`, Batch 9, step 6).
 
+An id the baseline defines twice, once as a tombstone and once live, is read as its live copy (the tombstoned copy is what `migrate-mirror.py` drops; the count is printed); any other id defined twice is a failure.
+
 Reads: `Apeiron/*.jsonld` and `Apeiron/.state/*.jsonld` of the clone, before = `git show HEAD:<file>`,
 after = the working tree; both directories are read together. Writes nothing in the clone and nothing
 anywhere but the terminal. Every difference is classified as one of the rules' that were run; anything else is
@@ -62,14 +64,23 @@ def git_show(rel):
     return subprocess.run(["git", "show", "HEAD:" + rel], cwd=clone, check=True, capture_output=True).stdout.decode("utf-8")
 
 
+dropped_duplicates = []   # ids of the baseline that were defined twice, once as a tombstone and once live: the tombstoned copy is not part of the baseline's documents (migrate-mirror.py drops it)
+
+
 def read(from_git):
     docs, where = {}, {}
     for rel in rels:
         raw = git_show(rel) if from_git else open(os.path.join(clone, rel), encoding="utf-8").read()
         for d in json.loads(raw):
-            assert d["@id"] not in docs, d["@id"]
-            docs[d["@id"]] = d
-            where[d["@id"]] = rel
+            i = d["@id"]
+            if i in docs and from_git and ("tombstonedAt" in docs[i]) != ("tombstonedAt" in d):
+                dropped_duplicates.append(i)
+                if "tombstonedAt" in docs[i]:
+                    docs[i], where[i] = d, rel
+                continue
+            assert i not in docs, i
+            docs[i] = d
+            where[i] = rel
     return docs, where
 
 
@@ -175,6 +186,8 @@ for i in tomb - (DELETE_SET if "3" in rules else set()):
         unexpected.append((i, "tombstone still holds structure"))
 
 print("documents before %d, after %d" % (len(B), len(A)))
+if dropped_duplicates:
+    print("  tombstoned duplicates of a live id, left out of the baseline: %d" % len(dropped_duplicates))
 for k in sorted(counts):
     print("  %-22s %d" % (k, counts[k]))
 print("UNEXPECTED differences: %d" % len(unexpected))
@@ -208,7 +221,7 @@ for i, d in A.items():
     refs = [("children", c) for c in d.get("children", [])]
     if "parent" in d:
         refs.append(("parent", d["parent"]))
-    if "root" in d:
+    if isinstance(d.get("root"), str):   # the `root` of a view is an id; the `root` of a folder is the marker `true`
         refs.append(("root", d["root"]))
     refs += [("unfolds", u) for u in d.get("unfolds", [])]
     refs += [("target", l["target"]) for l in d.get("links", [])]

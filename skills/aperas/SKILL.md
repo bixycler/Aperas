@@ -7,7 +7,7 @@ description: >-
 
 # aperas
 
-Status: **v4.8** — Base skill for all Aperas roles.
+Status: **v4.9.0** — Base skill for all Aperas roles.
 
 Aperas is an evidence-based knowledge-graph documentation system. This skill establishes the common mental model, traversal discipline, multi-agent protocol, and CLI mechanics used across all roles (`aperas-orchestrator`, `aperas-grapher`, `aperas-coder`).
 
@@ -18,8 +18,8 @@ Aperas is an evidence-based knowledge-graph documentation system. This skill est
 - [1. Philosophy](#1-philosophy) — Foundational principles (Apeiron as source, substance maturity, provenance)
 - [2. Orientation](#2-orientation) — Initial gates, view triage, entering the corpus, traversal directions
 - [3. Discipline](#3-discipline) — Three roles, 9-step task loop, thread structure, zooming, citation gradients
-- [4. Mechanics](#4-mechanics) — Command cheatsheet, two-repo pathing, verification gates (see references/mechanics.md for full guide)
-- [5. Reference](#5-reference) — Canonical specifications and open tool gaps
+- [4. Mechanics](#4-mechanics) — Command cheatsheet, where the graph is found, the service rule, verification gates (see references/mechanics.md for full guide)
+- [5. Reference](#5-reference) — Canonical specifications, the references shipped with the skills and open tool gaps
 
 ---
 
@@ -31,7 +31,7 @@ Aperas is an evidence-based knowledge-graph documentation system. This skill est
 - A projected markdown file is never where a change is made, and never where a question is answered.
 - Modifying a projection mistakes the shadow for the source. Reading it gives text stripped of links, backlinks, and graph position.
 - Projections on disk can be **unprojected or stale**. Graph truth lives only in Apeiron.
-- **Native harness artifacts are for human communication only**: Harness-native artifacts (e.g. Antigravity artifacts) exist solely for presenting proposals, alternatives, or visual designs to the human user. They are never a substrate for task planning, execution tracking, or agent coordination; all task state, implementation tracking, and working memory live exclusively in Apeiron and thread files.
+- **Native harness artifacts are for human communication only**: Harness-native artifacts (an Antigravity `other` artifact, a Claude Code doc or artifact) exist solely for presenting proposals, alternatives, or visual designs to the human user; the `aperas-orchestrator` skill says which tool to use and where they are kept. They are never a substrate for task planning, execution tracking, or agent coordination; all task state, implementation tracking, and working memory live exclusively in Apeiron and thread files.
 
 ### A claim and its provenance are one object
 - A claim without a link to its source/evidence is incomplete.
@@ -48,6 +48,19 @@ Aperas is an evidence-based knowledge-graph documentation system. This skill est
 ---
 
 ## 2. Orientation
+
+### The Multi-Agent Check
+The task loop assumes separate contexts for the three roles, so check first whether you can dispatch subagents.
+- **When you can**: Go on with the loop below.
+- **When you cannot** (as in the Antigravity IDE): Stop and ask the user for a decision. Never carry the whole loop alone in one context.
+
+### The Caller of the CLI
+Every recipe writes the command as `aperas <verb>`, and the default caller is the global bare `aperas`.
+- **A project with an executable `./aperas` in its root**: It has a local install, and `./aperas` is the caller of that project instead. The recipes are the same and only the command name differs.
+- **Everywhere else**: The bare `aperas` applies, and so it does in this repository, where it is the built copy of the service (the `aperas-src` command runs the checkout's source; see *Working on the Aperas checkout* in [`references/mechanics.md`](references/mechanics.md)).
+- **The caller's directory**: A command starts from the caller's directory (`APERAS_CWD` when set, else the working directory) and walks up to the nearest `aperas.config.json`, which is the project. The wrapper and the shims keep the directory they were called from, and no recipe sets `APERAS_APEIRON_ROOT` or `APERAS_ARTIFACTS_ROOT`.
+- **A wrong caller**: The service refuses a client of another project (the handshake), so the worst a wrong caller does is show a staleness note.
+- **`<skills-dir>`**: The directory that holds the installed skills (`.agents/skills`, `.claude/skills` or `skills`). The recipes below write the script paths under it.
 
 ### Mandatory Initial Gate
 > [!CRITICAL]
@@ -81,12 +94,12 @@ Choose an entry strategy based on your starting point:
 - **Bottom-Up (Pinpoint, then zoom out)**:
   - Grep a concrete symbol, filename, or error string in the raw store:
     ```bash
-    grep -n -C3 '<identifier>' AperasKG/Apeiron/BlockNode.jsonld
+    grep -n -C3 '<identifier>' <apeiron>/BlockNode.jsonld
     ```
-    `-C3` context is essential to capture the `@id` line and surrounding fields (which vary in position).
+    `<apeiron>` is the `apeiron` path of the first record of `graphs` in `aperas.config.json` (the config's own directory is the base of the path); where there is no config entry to read, the standard layout is `AperasKG/Apeiron`. `-C3` context is essential to capture the `@id` line and surrounding fields (which vary in position).
     > [!WARNING]
-    > **Grep on symlinks (`git grep` and `grep -r` skip `AperasKG`)**:
-    > `git grep` and standard `grep -r` (lowercase `-r`) do **not** follow symlinks and will silently skip `AperasKG` when run from the code repo root! Always use `grep -R` (uppercase `-R`) to follow symlinks when searching across repos, or target `AperasKG/Apeiron/BlockNode.jsonld` directly. When running commands from `monorepo/`, target `../AperasKG/Apeiron/BlockNode.jsonld`.
+    > **Grep on symlinks (`git grep` and `grep -r` skip a symlinked graph)**:
+    > `git grep` and standard `grep -r` (lowercase `-r`) do **not** follow symlinks. In this repository `AperasKG` is a symlink to `../AperasKG`, so they silently skip it when run from the code repo root. Always use `grep -R` (uppercase `-R`) to follow symlinks when searching across repos, or target `<apeiron>/BlockNode.jsonld` directly (here `AperasKG/Apeiron/BlockNode.jsonld`, and `../AperasKG/Apeiron/BlockNode.jsonld` from `monorepo/`).
   - Unfold the matching candidate node: `aperas unfold <id>`.
   - Climb upward via its forward links until you reach `design`.
 - **Finding Drift**: Drift is the discrepancy where top-down design and bottom-up code/findings meet. Run both directions to confirm alignment.
@@ -130,7 +143,7 @@ Every graph traversal moves along three distinct axes:
 4. **Coder Survey**: Orchestrator asks Coder to map code behavior (no code edits). Coder reports in `.threads/coder.md`.
 5. **Grapher Files Survey**: Grapher records Coder findings into graph, promoting defects and gaps to `issues/` in the same Filing Turn.
 6. **Coder Change**: Coder applies fix and runs tests, reporting diff and results.
-7. **Orchestrator Verification**: Orchestrator checks the diff and test output directly, reading source, diffs and tests as needed to assess the result (`npm run verify` for code/engine changes, which runs the `commit` suite; for skill-only tasks, strictly run `python3 skills/aperas/scripts/skill_drift.py` and `aperas check-links` as two separate commands, expecting drift to fail here naming the edited units until the Grapher records the delta at Step 8 — never run `npm run verify` on skill tasks).
+7. **Orchestrator Verification**: Orchestrator checks the diff and test output directly, reading source, diffs and tests as needed to assess the result (`npm run verify` for code/engine changes, which runs the `commit` suite; for skill-only tasks, strictly run `python3 <skills-dir>/aperas/scripts/skill_drift.py` and `aperas check-links` as two separate commands, expecting drift to fail here naming the edited units until the Grapher records the delta at Step 8 — never run `npm run verify` on skill tasks).
 8. **Grapher Files Result**: Grapher records the result, promotes defects and gaps to `issues/`, marks issues resolved.
 9. **Finishing Turn**: Repeat steps 6–8 as needed, then Grapher executes the finishing turn (recurring patterns to `concepts.md`, settled outcomes to design and history).
 
@@ -138,8 +151,8 @@ Every graph traversal moves along three distinct axes:
 
 > [!IMPORTANT]
 > **`.threads/` is a graph path, not a local directory**:
-> `.threads/` is a graph node path rooted under `artifacts/.threads/` in `AperasKG/`. Projections under `artifacts/.threads/` are Git-ignored in `AperasKG`.
-> There is no `.threads/` directory in the `Aperas/` code repository. Never run `ls .threads/` or `cat .threads/...`. Access threads strictly through graph commands (`aperas tree .threads/grapher.md`, `aperas show .threads/grapher.md`).
+> `.threads/` is a graph node path in the project's threads graph. Its mirror is `.threads/Apeiron/` and its projections are `.threads/artifacts/`, both in the project root and Git-ignored (the entries `aperas init` writes to `.gitignore`).
+> Never run `ls .threads/` or `cat .threads/...` for a thread. Access threads strictly through graph commands (`aperas tree .threads/grapher.md`, `aperas show .threads/grapher.md`).
 
 A thread represents the complete working memory of a subagent across turns. When starting a fresh thread or continuing an existing one, use this tree structure:
 
@@ -149,13 +162,13 @@ A thread represents the complete working memory of a subagent across turns. When
 ### <task>                                   ← H3: set by the orchestrator
 #### Turn <n>                                ← H4: one exchange with the orchestrator
 - **Ask**: <what is wanted, in a sentence>   ← orchestrator; root of <p>-orchestrator-grapher
-  - [<argument>](../design/x.md#id/BlockNode:…) — why it matters here
+  - [<argument>](aperas://id/BlockNode:<ID>) — why it matters here
 - **Work**: <the approach, in a line>        ← subagent; subturns nested under it
   - **Transcript**: <harness>: <path>         ← first subturn: the path of your own transcript
   - <subturn 1: batch progress and exact tool results>
   - <subturn 2: files inspected, lines, failure output>
 - **Report**: <the outcome, in a sentence>   ← subagent; root of <p>-grapher-orchestrator
-  - [<changed or found node>](…) — what changed, or what it shows
+  - [<changed or found node>](aperas://id/BlockNode:<ID>) — what changed, or what it shows
   - **Question — <topic>**: <whatever the Ask left unsettled>
   - **Question — <other topic>**: <a second one, if the Ask left more than one open>
   - **Friction — <topic>**: <a mistake of your own, a tool-use problem, or a tool gap: a workaround built, a call that failed or hung>
@@ -182,7 +195,7 @@ echo "#### Turn 1" | aperas insert <task-heading-id> --flush
 # 5. Insert initial **Ask** with Freeflow citation under the turn heading:
 cat << 'EOF' | aperas insert <turn-heading-id> --flush
 - **Ask**: <what is wanted, in a sentence>
-  - [<Freeflow decision>](../discussion/<topic>.md#id/BlockNode:<ID>) — why it matters here
+  - [<Freeflow decision>](aperas://id/BlockNode:<ID>) — why it matters here
 EOF
 
 # 6. Repeat for .threads/coder.md when opening coder turns.
@@ -193,10 +206,14 @@ EOF
 - **Every turn has subturns**: At least one per batch of tool calls. Record the essence of each tool result (failing line numbers, node IDs, counts, filenames) — not just "ran tests".
 - **Record your transcript first**: The first subturn of every Work is `**Transcript**: <harness>: <path>`, the path of your own transcript file, so a later agent can look up a detail your Report left out. If you cannot find the path, record `**Transcript**: <harness>: not found` with what you tried, once, so nobody searches again. A later agent that needs a detail searches that file with `grep` or `jq` for the detail and never reads the whole file: a transcript is large and can overflow the context.
   - **Claude Code**: Run `echo "TRANSCRIPT_$(date +%s%N)"` in one tool call, then in the next call run `grep -lF <the printed marker> ~/.claude/projects/*/"$CLAUDE_CODE_SESSION_ID"/subagents/*.jsonl`; the one file it names is yours, because only your transcript holds your marker. `CLAUDE_CODE_SESSION_ID` names the session that dispatched you, not you, and the file name `agent-<id>.jsonl` is not in any environment variable, so the marker is how you find it. The newest file by modification time is not reliable with several subagents running. The main session's transcript is `~/.claude/projects/*/"$CLAUDE_CODE_SESSION_ID".jsonl`.
-  - **Antigravity**: No method is recorded yet; try what the harness offers once and record the result.
+  - **Antigravity**: Read `App Data Directory` (`<appDataDir>`) and `Conversation ID` (`<conversation-id>`) from the injected `<user_information>` block and record `<appDataDir>/brain/<conversation-id>/.system_generated/logs/transcript.jsonl` (or `<appDataDir>/conversations/<conversation-id>.db` if the JSONL log is not yet materialized on disk).
 - **Record friction**: Record any trouble the turn meets (your own mistakes, tool-use problems, tool gaps, workarounds, retries, failed calls) under `**Friction — <topic>**` lead-ins. A Report with more than one Question or Friction entry gives each its own topic, because identical lead-ins collide on slug generation.
 - **Ask back instead of guessing**: Not only against the Ask, but for **anything unsure during execution** — unexpected code behaviors, conflicting requirements or evidence, missing schemas/dependencies, architectural trade-offs, or unexpected tool failures — the subagent **must stop and ask back** via a `**Question — <topic>**` in its Report rather than making speculative assumptions. Guessing wastes full round trips and creates technical debt.
-- **One minute is the limit on anything that does not answer, for every role**: No agent waits, polls or retries more than one minute in total on a command, service or process that is not answering. After that minute it stops trying harder and reports to its upline: a subagent records the trouble as a `**Friction — <topic>**` entry and ends its turn with a `**Question — <topic>**` to the orchestrator; the orchestrator reports to the user, and may keep waiting only after telling the user. The orientation is to not try hard on something that seems stuck and to bubble it up. A subagent that finds the service down ends its turn and does not restart it, because the orchestrator owns the service; a restart or kill of the service is for the user to approve.
+- **One minute is the limit on anything that does not answer, for every role**: No agent waits, polls or retries more than one minute in total on a command, service or process that is not answering. After that minute it stops trying harder and reports to its upline: a subagent records the trouble as a `**Friction — <topic>**` entry and ends its turn with a `**Question — <topic>**` to the orchestrator; the orchestrator reports to the user, and may keep waiting only after telling the user. The orientation is to not try hard on something that seems stuck and to bubble it up. A subagent that finds the service down ends its turn and does not start or restart it, because the orchestrator owns the service (the graded rule is *The service rule* in Mechanics).
+- **A wait you start has a time limit**: Every wait a command, test or background process begins ends at a stated limit, never open.
+  - **Bound**: End every wait with `timeout` or a counter, with the limit set from the expected duration plus a margin. A test known to be long may have a longer limit, never an open one.
+  - **Check by pid**: Test the process by its pid (`kill -0 <pid>`) or with `wait`. Never use `pgrep -f` with a pattern that also appears in the waiting command, because it matches its own shell and never ends.
+  - **At the limit**: Stop waiting and report to the upline, as the one-minute rule says.
 
 ### Hand-Off Views & Zooming
 
@@ -241,7 +258,7 @@ threads (least abstract — Git-ignored)
 ### Stage Each Verified Step
 - After each verified mutation, stage changes immediately with `git add`:
   - Code changes in the code repo.
-  - Graph mutations in `AperasKG/`.
+  - Graph mutations in the project's graph, `<apeiron>` and `<artifacts>` from `aperas.config.json`: `git add <apeiron> <artifacts>` when the graph is in the project's repository, and in this repository `git -C AperasKG add -u`, since `AperasKG/` is a repository of its own.
 - **Important Rationale**: Staging creates a running checkpoint for **your own recovery when an operation goes wrong (usually!)**. If a subsequent command misreconciles or corrupts state, `git restore` / `git diff` against the staged index recovers cleanly.
 - **Staging only, never commit** (`git commit` is reserved for the user).
 
@@ -261,7 +278,9 @@ High-level cheatsheet for daily CLI use. For the exhaustive reference manual —
 | **Zoom View** | `aperas zoom <id> --view <name> --flush` | Re-roots view onto current Ask or Report |
 | **Update Node** | `echo "text" \| aperas update <id> [--text-only]`| `--text-only` preserves kids; bare tombstones |
 | **Insert / Reposition**| `aperas insert <par> [--after <sib>]` | Bullet `- ` inserts; no body and `< /dev/null` moves node; never `< /dev/null` on an insert with a body or pipe (it replaces the pipe, so the CLI takes it for a move) |
-| **Sweep / Service** | `aperas check-links` / `service restart` | Sweeps internal links; restarts daemon |
+| **Sweep / Service** | `aperas check-links` / `service status` | Sweeps internal links; reads the service without touching it (a restart is the user's to approve) |
+| **Link** | `[title](aperas://id/<ID>)` | The stored form of an internal reference, with `<ID>` the full `Kind:snowflake` id (`BlockNode:00E5…`); write it through `insert` and `update` and read it with `show --text` |
+| **Version** | `aperas --version` | Prints the version of the CLI and does not touch the service |
 
 ### Common Command Patterns
 ```bash
@@ -275,29 +294,41 @@ aperas insert <id> --after <sib> --flush < /dev/null         # Move node, no bod
 aperas check-links [--repair]                                # Sweep / repair link integrity
 ```
 
-### Path Resolution & Two-Repo Architecture
-- Two sibling repos: `Aperas/` (code/skills; symlink `Aperas/AperasKG -> ../AperasKG`) and `AperasKG/` (graph `Apeiron/`, markdown `artifacts/`).
-- Resolution Rule: CLI paths resolve relative to `artifacts/` in `AperasKG/`, never against `$CWD` or code root (`aperas project discussion/foo.md` is correct; resolving `.threads/` against `$CWD` fails).
+### Where the Graph Is Found & Path Resolution
+- **The project**: `aperas.config.json`, found by the walk-up from the caller's directory, names the project (`projectId`) and its graphs (`graphs`, each `{ "apeiron": ..., "artifacts": ... }`, paths relative to the config). The threads graph (`.threads/`) and the views graph (`.views/`) of the project are kept apart from them.
+- **This repository**: Its config names one graph, `AperasKG/Apeiron` and `AperasKG/artifacts`, through the symlink `Aperas/AperasKG -> ../AperasKG` (the graph is a repository of its own, beside the checkout).
+- **Resolution Rule**: CLI paths resolve relative to the `artifacts/` of the project's graph, never against `$CWD` or the code root (`aperas project discussion/foo.md` is correct). A path of the threads graph starts at `.threads/`.
+- **No graph**: A command that needs a graph and finds no config refuses and says where it looked; `aperas init` in the project directory writes the config, an empty graph and the empty Coder and Grapher threads.
+
+### The Service Rule
+The service is the orchestrator's, and its authority is graded by what it finds.
+- **Stopped by its idle timer** (state `stopped`, no process): Start it at once with `aperas service start`, without asking. A subagent never does: it ends its turn.
+- **Busy or not answering**: Read it with `aperas service status` and report it to the user; wait for the user's answer. The lock reads `starting` until the service answers and `ready` after, and the exit status of `status` says which (ready 0; starting or busy 1; stopped 3).
+- **Hung** (`busy` or `starting` without an answer for 15 continuous minutes, measured by repeated `aperas service status`): When the user has not answered by then, stop it with `aperas service stop`, or kill it by pid after checking that the command line of that pid is the service's, and report the protective shutdown.
+- **A service that answers**: Never kill it. A restart or kill of one is for the user to approve.
+- **`pkill -f`**: Never. It matches any process whose command line holds the pattern.
 
 ### Verification Scope — Code vs. Skills
 - **Code/Engine changes** (run from `monorepo/`):
   - After an edit, run the tests of what you changed with `npm run verify -- --group <area>` and `npm run verify -- --suite essential` (a budget of 5 seconds).
-  - Before handing a code change back, and at Step 7, run `npm run verify`, which runs the `commit` suite (a budget of 60 seconds); the reporter prints a warning once a run is past its suite's budget.
-  - If the `commit` suite passes its budget, stop and report to the user: the suite has outgrown its budget and needs a split. Do not keep waiting.
+  - Before handing a code change back, and at Step 7, run `npm run verify`, which runs the `commit` suite and then the `processes` suite, each against its own budget (60 and 30 seconds); the reporter prints a warning once a run is past its suite's budget. `npm run verify:processes` runs the second alone.
+  - If a suite passes its budget, stop and report to the user: the suite has outgrown its budget and needs a split. Do not keep waiting.
   - `npm run verify -- --suite demand` runs the corpus checks on a copy of the real mirror; it takes more than a minute, has no budget and prints no warning, so run it only when the user asks for it.
   - A new test is a standalone `<name>.test.ts` file in a group directory under `monorepo/packages/cli/src/tests/`, named in a suite under `suites/`.
+  - The real service runs from the built copy, so a verified change reaches it by `npm run refresh:built` (a build that fails changes nothing) and then a restart that the user approves; the workflow is in *Working on the Aperas checkout* of `references/mechanics.md`.
 - **Skill-only changes**: Strictly **NEVER** run `npm run verify`! Running full test suites on skill edits causes unnecessary hangs, compute waste, and test timeouts. Verify by running the two checks as separate commands:
   ```bash
-  python3 skills/aperas/scripts/skill_drift.py   # expected to fail at Step 7, naming the edited units; passes after the Grapher's Step 8 records the delta
+  python3 <skills-dir>/aperas/scripts/skill_drift.py   # <skills-dir> is .agents/skills, .claude/skills or skills; expected to fail at Step 7, naming the edited units; passes after the Grapher's Step 8 records the delta
   aperas check-links
   ```
 ---
 
 ## 5. Reference
 
-- `AperasKG/artifacts/design/linking.md` — Canonical spec for addressing, anchors, and wikilink syntax.
-- `AperasKG/artifacts/design/documentation.md` — Concern taxonomy and Freeflow document structures.
-- `AperasKG/artifacts/design/aperas-skill.md` — The four-level architecture, citation directions, and promotion lifecycle.
+These are the design documents of the Aperas project's own graph (`AperasKG/artifacts/design/` of the repository that develops Aperas, which a project that merely installs Aperas does not hold):
+- `design/linking.md` — Canonical spec for addressing, anchors, and link syntax.
+- `design/documentation.md` — Concern taxonomy and Freeflow document structures.
+- `design/aperas-skill.md` — The four-level architecture, citation directions, and promotion lifecycle.
 - `archive/Aperas-design.md` — Founding philosophy: Apeiron / Aperas / Peras.
 
 ### Open Tool Gaps

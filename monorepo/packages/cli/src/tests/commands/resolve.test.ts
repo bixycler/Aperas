@@ -7,6 +7,7 @@ import { describe, test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { generateNodeId } from '@aperas/core/snowflake';
 import { createNode } from '@aperas/core/shell/node';
+import { attachArtifact } from '@aperas/core/shell/artifacts';
 import { runPath } from '../../kgPath';
 import { runResolve } from '../../kgResolve';
 import { runTree } from '../../kgTree';
@@ -178,9 +179,9 @@ describe('path commands', () => {
         const live = `ArtifactNode:${generateNodeId()}`;
         const dead = `ArtifactNode:${generateNodeId()}`;
         for (const id of order === 'live first' ? [live, dead] : [dead, live]) {
-          const node = createNode(fx.store, id, { path }) as unknown as { title: string; path: string; tombstonedAt?: string };
-          node.title = 'held';
-          node.path = path;
+          const node = createNode(fx.store, id) as unknown as { title: string; tombstonedAt?: string };
+          node.title = path.split('/').pop()!; // the path is derived from the titles, so the node is under the folder `held` with the title of its file
+          attachArtifact(fx.store, id, path, fx.store.defaultGraph);
           if (id === dead) node.tombstonedAt = AT;
         }
         const found = fx.store.maps.liveAtPath(path);

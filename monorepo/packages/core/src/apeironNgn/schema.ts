@@ -53,6 +53,8 @@ export interface RolesSpec {
   readonly containment?: string;
   /** The tombstone marker: an optional literal field wherever it is declared. */
   readonly tombstone?: string;
+  /** The field a tombstone keeps the id of its former container in: an optional literal field wherever it is declared. The engine does not write it; the write layer does, when it tombstones a node that a container lists. */
+  readonly formerContainer?: string;
   /** The reference fields whose value is dropped when its target is removed. */
   readonly dropWithTarget?: readonly string[];
   /** The sweep: the kinds it starts from, and the reference or embed fields it follows. */
@@ -88,6 +90,7 @@ export interface KindDef {
 export interface RolesDef {
   readonly containment?: string;
   readonly tombstone?: string;
+  readonly formerContainer?: string;
   readonly dropWithTarget: readonly string[];
   readonly sweep?: { readonly roots: readonly string[]; readonly follow: readonly string[] };
 }
@@ -233,6 +236,12 @@ export function closeSchema(spec: SchemaSpec): Schema {
       if (f.storage !== 'literal' || f.cardinality !== 'optional') refuse(`the tombstone marker ${r.tombstone} must be an optional literal field wherever it is declared (${f.origin})`);
     }
   }
+  if (r.formerContainer !== undefined) {
+    if (r.tombstone === undefined) refuse('the former-container role needs a tombstone marker');
+    for (const f of declared('the former-container role', r.formerContainer)) {
+      if (f.storage !== 'literal' || f.cardinality !== 'optional') refuse(`the former-container field ${r.formerContainer} must be an optional literal field wherever it is declared (${f.origin})`);
+    }
+  }
   const dropWithTarget = [...(r.dropWithTarget ?? [])];
   noDuplicates('the dropped-with-target role', dropWithTarget);
   for (const name of dropWithTarget) {
@@ -256,6 +265,6 @@ export function closeSchema(spec: SchemaSpec): Schema {
   }
 
   const kinds: KindDef[] = spec.kinds.map((k) => ({ name: k.name, ...(k.extends !== undefined ? { parent: k.extends } : {}), fields: flat.get(k.name)!.map((f) => ({ ...f })) }));
-  const roles: RolesDef = { ...(r.containment !== undefined ? { containment: r.containment } : {}), ...(r.tombstone !== undefined ? { tombstone: r.tombstone } : {}), dropWithTarget, ...(sweep ? { sweep } : {}) };
+  const roles: RolesDef = { ...(r.containment !== undefined ? { containment: r.containment } : {}), ...(r.tombstone !== undefined ? { tombstone: r.tombstone } : {}), ...(r.formerContainer !== undefined ? { formerContainer: r.formerContainer } : {}), dropWithTarget, ...(sweep ? { sweep } : {}) };
   return deepFreeze({ kinds, roles });
 }

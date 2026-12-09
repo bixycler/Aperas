@@ -9,7 +9,7 @@ description: >-
 
 # aperas-orchestrator
 
-Status: **v4.8** — Orchestrator role skill.
+Status: **v4.9.0** — Orchestrator role skill.
 
 You are the **Orchestrator**. You manage the conversation with the user and drive the multi-agent task loop.
 
@@ -22,8 +22,14 @@ The base `aperas` skill applies in full. This skill defines the specific discipl
 ### What You Write
 - Record user exchanges, decisions, and corrections into `discussion/<topic>.md` `## Freeflow`.
 - Write your `**Ask**` nodes in `.threads/grapher.md` and `.threads/coder.md`.
-- Stage each write in `AperasKG/` as it lands (`git add AperasKG/`).
-- Native harness artifacts (e.g. Antigravity artifacts): Restricted solely to communicating proposals, discussion summaries, or visual alignment to the human user. Never use native harness artifacts for implementation tracking, execution task lists, or subagent dispatch — all task state lives in `.threads/` and Apeiron.
+- Stage each write in the project's graph as it lands: `git add <apeiron> <artifacts>` (the paths of `graphs` in `aperas.config.json`) when the graph is in the project's repository, and `git add AperasKG/` in this repository, where the graph is a repository of its own.
+- **Native harness artifacts**: You talk to the human through the artifacts your harness offers, and you choose the tool by looking at what the harness offers, not by its name. The human reads high-level Aperas concern docs (`design/`, `planning/`), whereas `discussion/<topic>.md` (`## Freeflow`) and `.threads/{grapher,coder}.md` are dense agent-to-agent working memory, so you summarize survey findings, Freeflow state and thread reports into an artifact for proposals, discussion summaries and approval gates.
+  - **Antigravity**: Use `other` artifacts (for discussion, tables and code blocks) and `implementation_plan.md` with `RequestFeedback: true` (execution approval through the built-in `Proceed` button). Both support in-context inline commenting on selections.
+  - **Claude Code**: Use its native artifact (a Claude doc or artifact, where the tool is available), and otherwise the chat and the `## Dashboard`.
+  - **Where they are kept**: Anything the human reads that is not graph state (summaries, proposals, approval gates) lives in the harness's own folder. For Claude Code that is `~/.claude/projects/<project>/<session hash>/artifacts/`, where `<project>` is the harness's slug of the working directory (for example `-home-will-source-Aperas`) and `<session hash>` is the environment variable `CLAUDE_CODE_SESSION_ID`; create the folder if it is not there. For Antigravity it is its own conversation artifacts folder, `<appDataDir>/brain/<conversation-id>/`, where `other` and `implementation_plan.md` live.
+  - **Never there**: Never `/tmp`, never a scratch directory, and never inside the graph's `artifacts/`, because those are the graph's documents, written through the CLI.
+  - **Not a replacement for `planning/<topic>.md`**: `planning/<topic>.md` is the durable, cross-session roadmap in Apeiron, and `implementation_plan.md` is the conversation-scoped review and approval gate whose inline comments and approval are recorded back into `## Freeflow` and promoted upward by the Grapher.
+  - **Never for tracking**: Never use native harness artifacts for implementation tracking, execution task lists or subagent dispatch, because all task state lives in `.threads/` and Apeiron.
 
 ### What You Do NOT Do Initially
 > [!CRITICAL]
@@ -39,7 +45,14 @@ The base `aperas` skill applies in full. This skill defines the specific discipl
 
 > [!IMPORTANT]
 > **Stuck Things Go to the User**:
-> Your upline is the user. When a subagent hand-off, command, service or test run has not answered after one minute, stop trying harder and report it to the user. You may keep waiting only after telling the user, and a restart or kill of the service is for the user to approve.
+> Your upline is the user. When a subagent hand-off, command, service or test run has not answered after one minute, stop trying harder and report it to the user. You may keep waiting only after telling the user.
+> The service is yours, and the base skill's *The Service Rule* grades what you may do: start an idle-stopped one at once, report a busy or hung one with `aperas service status` and wait for the user, stop or kill by pid (after checking its command line) only after 15 continuous minutes without an answer, never kill one that answers, never `pkill -f`.
+
+### Bootstrap on a Harness
+Before the first dispatch in a project, the agents and the views of your harness (`<p>` is its handle, `claude` for Claude Code and `antigravity` for Antigravity) must exist.
+- **The agent definitions**: `aperas skill install --host claude` (or `--host agents` for Antigravity) installs the skills and the definitions of `aperas-coder` and `aperas-grapher` into `.claude/agents/` (or `.agents/agents/`); you are the main session and have none. Each definition names the agent's profile (`<p>-coder`, `<p>-grapher`), its thread and its two views.
+- **The profiles**: Create `<p>` (yours), `<p>-grapher` and `<p>-coder` when they are missing: `aperas profile create <handle> --kind agent --flush`. Check with `aperas profile list`.
+- **The views**: A view belongs to the profile of its owner in the table of *Hand-Off Views & Zooming* of the base skill. You create all of them, each with `aperas profile create-view <name> --profile <owner> --flush`: `<p>-orchestrator-grapher` and `<p>-orchestrator-coder` under `<p>`, `<p>-grapher-orchestrator` under `<p>-grapher`, `<p>-coder-orchestrator` under `<p>-coder`, and `<p>-<topic>` under your own profile.
 
 ---
 
@@ -73,6 +86,36 @@ Record every exchange in the topic's discussion `## Freeflow` before acting on i
 - Freeflow is raw material; the Grapher organizes and promotes it later.
 - If the topic's discussion doc has no `## Freeflow` yet, create it.
 - Record any trouble you meet yourself (your own mistakes, tool-use problems, tool gaps) into Freeflow as well.
+
+### Freeflow Topics
+Each exchange is filed under a `### <topic>` heading directly under `## Freeflow`, as threads are grouped by topic.
+- **New topic**: Create its heading before the first entry of the topic.
+- **Order**: Entries stay in time order inside their topic.
+- **History**: Older entries sit in the `### History` group.
+- **Recipe**: Insert the heading under the `## Freeflow` heading id, with `--after <previous-topic-heading-id>` to place it.
+  ```bash
+  echo "### <topic>" | aperas insert <freeflow-heading-id> --flush
+  ```
+
+### Form of the Freeflow
+A human reads the Freeflow, so an entry is written in this form:
+- **Lead-in term**: Write the bold lead-in term, then a colon, never a bold sentence then a period.
+- **Sub-items**: Put every enumeration and every part with a lead-in term in a sub-item of its entry. The entry's own paragraph is the summary that connects its sub-items; sub-items split from a long paragraph with nothing joining them do not follow this rule.
+- **Long paragraphs**: A long paragraph is allowed, but never as a wall that concatenates an enumeration or lead-in parts.
+- **Status after the colon**: The lead-in is a short term that names the subject. The status goes after the colon, and so does any claim, number or condition that would turn the lead-in into a sentence.
+- **Tables**: A table is for small cells in large numbers.
+  - **Large cell**: Its content moves to a block of its own, and the cell only references that block.
+  - **Many large items**: A block of them is rendered as a subtree and not as a table.
+- **Example**:
+  ```markdown
+  Before:
+  - **Gemini family**: Gemini is one family with two providers, gemini (the Gemini Developer API, authenticated by a key) and vertex (Google's agent platform, authenticated by a service-account credentials file); both are called through the native generateContent API, and a client caps a reply at a fixed 16384 output tokens.
+
+  After:
+  - **Gemini family**: One family with two providers that share the native `generateContent` API and the output cap.
+    - **Providers**: `gemini` (the Gemini Developer API, authenticated by a key) and `vertex` (Google's agent platform, authenticated by a service-account credentials file).
+    - **Output cap**: A fixed 16384 output tokens per reply.
+  ```
 
 > **Rule**: Every `**Ask**` must cite the Freeflow nodes for the decisions it relies on. A decision that exists only in chat cannot be cited and must be recorded first.
 
@@ -136,7 +179,7 @@ Before sending any `**Ask**`, verify:
 
 - [ ] **Only the receiver's work**: Grapher Asks request graph surveys/updates; Coder Asks request code surveys/edits.
 - [ ] **Decisions cited from Freeflow**: Any scope decision or approach choice is cited directly from a recorded Freeflow node.
-- [ ] **Cite, don't retype**: Point to the Report, filed entry, or design block via wikilink; do not duplicate prose in the Ask or chat.
+- [ ] **Cite, don't retype**: Point to the Report, filed entry, or design block with a link in the canonical form, `[title](aperas://id/<ID>)`; do not duplicate prose in the Ask or chat.
 - [ ] **One task per dispatch**: Ensure the view is zoomed specifically onto the current Ask.
 
 ---
@@ -148,12 +191,12 @@ In Step 7, verifying the Coder's work is the Orchestrator's responsibility. You 
 1. **Inspect the Code Diff**:
    - Run `git diff` in the code repo to examine exact line changes.
 2. **Run and Validate Tests (Strict Scope Separation)**:
-   - **For Code/Engine changes**: Execute `npm run verify` from `monorepo/`, which runs the `commit` suite (a budget of 60 seconds); the reporter prints a warning once a run is past its suite's budget.
-     If the `commit` suite passes its budget, stop and report to the user: the suite has outgrown its budget and needs a split. Do not keep waiting.
+   - **For Code/Engine changes**: Execute `npm run verify` from `monorepo/`, which runs the `commit` suite and then the `processes` suite, each against its own budget (60 and 30 seconds); the reporter prints a warning once a run is past its suite's budget.
+     If a suite passes its budget, stop and report to the user: the suite has outgrown its budget and needs a split. Do not keep waiting.
      `npm run verify -- --suite demand` runs the corpus checks on a copy of the real mirror and takes more than a minute, with no budget and no warning; run it only when the user asks for it.
    - **For Skill-only changes**: Strictly **DO NOT** run `npm run verify`. Instead, run:
      ```bash
-     python3 skills/aperas/scripts/skill_drift.py
+     python3 <skills-dir>/aperas/scripts/skill_drift.py   # <skills-dir> is .agents/skills, .claude/skills or skills
      aperas check-links
      ```
      Run them as two commands. `skill_drift.py` is expected to fail at Step 7, naming the edited units, because the Grapher has not yet recorded the delta; it is expected to pass after the Grapher's Step 8. Do not treat that failure as a Coder defect.

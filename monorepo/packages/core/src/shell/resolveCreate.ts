@@ -37,9 +37,11 @@ import { graphPathOfAddress, threadsAliasRest } from './address';
 import { graphOfId, nodeExists, type Db } from './db';
 import type { GraphName } from '@aperas/core/apeironNgn/interface';
 import { wrap, createNode } from './node';
+import { derivePathOfId } from './derivedPath';
 import type { TreeNode, BlockNode, ArtifactNode, FolderNode } from './node';
 import { tokenize, pathToNameTokens, type Token } from '../nodeRef';
 import { generateNodeId } from '../snowflake';
+import { headingDepth } from '../astParser';
 
 const FULL_NODE_ID_RE = /^(BlockNode|ArtifactNode|FolderNode):/;
 /** See `resolve.ts`'s identical constant — also requires a valid snowflake right after `Kind:`,
@@ -104,8 +106,8 @@ function resolveTokens(store: Db, graph: GraphName, tokens: Token[], opts: Creat
 /** The root folder of a graph, the folder with the path `.` that has none yet. */
 export function makeRootFolder(store: Db, graph: GraphName): string {
   const id = `FolderNode:${generateNodeId()}`;
-  const root = createNode(store, id, { path: '.', graph }) as unknown as FolderNode;
-  root.path = '.';
+  const root = createNode(store, id, { graph }) as unknown as FolderNode;
+  root.root = true;
   root.title = 'Artifacts';
   return id;
 }
@@ -148,13 +150,11 @@ function descend(store: Db, startId: string, tokens: Token[], opts: CreateOpts, 
         // (merged with its document content — no separate root block in between anymore), so one
         // hop is always enough here.
         if (kindOf(currentId) !== 'BlockNode') {
-          const landed = wrap(store, currentId) as unknown as { path?: string };
-          return resolveFromFolderPath(store, graphOfId(store, currentId) ?? store.defaultGraph, landed.path as string, tokens.slice(i + 1), opts, trace);
+          return resolveFromFolderPath(store, graphOfId(store, currentId) ?? store.defaultGraph, derivePathOfId(store, currentId), tokens.slice(i + 1), opts, trace);
         }
         continue;
       }
-      const node = wrap(store, currentId) as unknown as { path?: string };
-      const path = node.path as string;
+      const path = derivePathOfId(store, currentId);
       const segments = path === '.' ? [] : path.split('/');
       if (segments.length === 0) {
         throw new Error(`'..' from '${path}' — already at the artifacts root.`);
@@ -186,8 +186,6 @@ function descend(store: Db, startId: string, tokens: Token[], opts: CreateOpts, 
       // never drawn from `--titles` — a folder/file's title is just its own filesystem name, same
       // as `trackFromDisk`/`buildFolderTree` would give it once real. `.md`-suffix decides which
       // kind this segment becomes, same rule the old `createImaginedPrefix` used.
-      const parentPath = (wrap(store, currentId) as unknown as FolderNode).path as string;
-      const newPath = parentPath === '.' ? token.text : `${parentPath}/${token.text}`;
       const isArtifact = token.text.toLowerCase().endsWith('.md');
       if (!isArtifact && !hasLaterMdSegment(tokens, i + 1)) {
         throw new Error(
@@ -196,9 +194,8 @@ function descend(store: Db, startId: string, tokens: Token[], opts: CreateOpts, 
         );
       }
       const newId = isArtifact ? `ArtifactNode:${generateNodeId()}` : `FolderNode:${generateNodeId()}`;
-      const created = createNode(store, newId, { path: newPath, graph: graphOfId(store, currentId) ?? store.defaultGraph }) as unknown as ArtifactNode | FolderNode;
-      created.path = newPath;
-      created.title = token.text;
+      const created = createNode(store, newId, { graph: graphOfId(store, currentId) ?? store.defaultGraph }) as unknown as ArtifactNode | FolderNode;
+          created.title = token.text;
       created.holder = true;
       (wrap(store, currentId) as unknown as FolderNode).appendChild(newId);
       currentId = newId;
@@ -216,7 +213,14 @@ function descend(store: Db, startId: string, tokens: Token[], opts: CreateOpts, 
     const newId = `BlockNode:${generateNodeId()}`;
     const holder = createNode(store, newId, { under: currentId }) as unknown as BlockNode;
     holder.type = 'heading';
-    holder.title = wantTitle;
+    // The title is written as a heading line is, with its marks and the depth that the segment gives (its leading dashes, or one deeper than the heading above, 1 under a document), so that the heading of a file that takes the placeholder over can match
+    // it and `update` by its id finds the depth it expects (design/core.md, A heading placeholder from a link path). A title that already carries marks is kept as given.
+    const above = kind === 'BlockNode' ? headingDepth((node as unknown as BlockNode).title as string | undefined) : 0;
+    // A segment of the slug form (`---never-written`, the slug of `## never written`) carries its depth in its leading dashes: one for each mark and one for the space after them.
+    const slugForm = /^(-{2,})([^-].*)$/.exec(wantTitle);
+    holder.title = /^#+\s/.test(wantTitle) ? wantTitle
+      : slugForm ? `${'#'.repeat(Math.min(slugForm[1].length - 1, 6))} ${slugForm[2]}`
+      : `${'#'.repeat(Math.min(above + 1, 6))} ${wantTitle}`;
     holder.children = [];
     holder.holder = true;
 

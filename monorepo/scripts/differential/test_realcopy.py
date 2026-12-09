@@ -256,14 +256,14 @@ class Settle(unittest.TestCase):
         self.assertEqual(request["op"], "ping")
         self.assertEqual(request["client"], {"apeironRoot": os.path.realpath(self.side.apeiron), "artifactsRoot": os.path.realpath(self.side.artifacts), "protocol": harness.REFERENCE_PROTOCOL})
 
-    def test_the_ping_of_the_new_side_carries_its_project_id_its_real_pairs_and_protocol_2(self):
+    def test_the_ping_of_the_new_side_carries_its_project_id_its_real_pairs_and_protocol_3(self):
         self.side = harness.Side("new", harness.MONOREPO, os.path.join(self.dir, "n"), 2801, 509, "g")
         os.makedirs(self.side.run_dir)
         got = self.serve()
         self.assertTrue(harness.answers_ping(self.side))
-        self.assertEqual(json.loads(got[0])["client"], {"projectId": harness.PROJECT_ID, "pairs": self.side.pairs(), "protocol": 2})
+        self.assertEqual(json.loads(got[0])["client"], {"projectId": harness.PROJECT_ID, "pairs": self.side.pairs(), "protocol": 3, **harness.code_shape_and_ops(harness.MONOREPO)})
         self.assertEqual([p["apeiron"] for p in self.side.pairs()], [os.path.realpath(d) for d in (self.side.apeiron, self.side.threads_apeiron, self.side.views)], "the content mirror, the threads graph and the views graph")
-        self.assertEqual(harness.PROTOCOL, 2)
+        self.assertEqual(harness.PROTOCOL, 3)
 
     def test_no_socket_a_refusal_and_a_silent_service_are_not_answering(self):
         self.assertFalse(harness.answers_ping(self.side, timeout=0.3))

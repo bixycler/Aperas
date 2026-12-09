@@ -90,12 +90,36 @@ export function createWriteLayer(engine: Engine, maps: Lookups, touch: Touch = (
         for (const host of engine.subjectsOf(g, containment, id)) {
           engine.removeItem(g, host, containment, id);
           touch(g);
+          maps.listChanged(id);
         }
       }
     }
     engine.removeNode(graph, id);
     touch(undefined);
     maps.removed(graph, id);
+  };
+  /** The container each of `ids` is listed in, for the ones that are live now, and only when the schema has a former-container role; read before the tombstone, because the tombstone takes the node out of its container. */
+  const formerContainers = (graph: GraphName, ids: readonly Id[]): Array<[Id, Id]> => {
+    const field = engine.schema.roles.formerContainer;
+    const marker = engine.schema.roles.tombstone;
+    const out: Array<[Id, Id]> = [];
+    if (field === undefined || marker === undefined || containment === undefined) return out;
+    for (const id of ids) {
+      const rec = engine.record(graph, id);
+      if (rec === undefined || rec.fields.some((f) => f.name === marker)) continue; // no record, or a tombstone already: its former container stays as it is
+      if (!engine.schema.kinds.find((k) => k.name === rec.kind)?.fields.some((f) => f.name === field)) continue; // a kind that does not declare it keeps none
+      for (const g of graphs.includes(graph) ? graphs : [graph, ...graphs]) {
+        const host = engine.subjectsOf(g, containment, id)[0];
+        if (host !== undefined) { out.push([id, host]); break; }
+      }
+    }
+    return out;
+  };
+  /** Writes the former container of each node that `formerContainers` read, now that the nodes are tombstones. */
+  const keepFormer = (graph: GraphName, former: Array<[Id, Id]>): void => {
+    const field = engine.schema.roles.formerContainer;
+    if (field === undefined) return;
+    for (const [id, host] of former) engine.addPair(graph, id, field, host);
   };
   return {
     createNode(id, node) {
@@ -138,6 +162,7 @@ export function createWriteLayer(engine: Engine, maps: Lookups, touch: Touch = (
       engine.insertItem(graph, host, field, item, at);
       touch(graph);
       touchItem(item);
+      maps.listChanged(item);
     },
     moveItem(graph, host, field, item, to) {
       engine.moveItem(graph, host, field, item, to);
@@ -147,15 +172,20 @@ export function createWriteLayer(engine: Engine, maps: Lookups, touch: Touch = (
       engine.removeItem(graph, host, field, item);
       touch(graph);
       touchItem(item);
+      maps.listChanged(item);
     },
     tombstone(graph, id, at) {
+      const former = formerContainers(graph, [id]);
       engine.tombstone(graph, id, at);
+      keepFormer(graph, former);
       touch(undefined);
       maps.tombstoned(graph, id);
     },
     tombstoneSubtree(graph, id, at) {
       const members = subtreeIds(engine, graph, id);
+      const former = formerContainers(graph, members); // before the write: the first member leaves its container and releases its children, so the containers of the rest are gone after it
       engine.tombstoneSubtree(graph, id, at);
+      keepFormer(graph, former);
       touch(undefined);
       for (const member of members) maps.tombstoned(graph, member);
     },

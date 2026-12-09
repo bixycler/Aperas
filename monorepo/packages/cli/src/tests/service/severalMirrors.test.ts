@@ -2,6 +2,7 @@
 // default graph `aperas.kg` and `notes.kg` (flushed every 200 ms), served together. Both are loaded, locked beside the mirror, flushed on their own timers and at the stop; the identity of the service carries
 // both pairs; a path operation works on the default graph, an address of the other mirror and the projection of a node of it are refused with the words "not designed yet", and an operation by id works on
 // the other mirror's nodes. A duplicate graph id, and a default graph that is a project graph, stop the start before anything is created. The project graphs (the threads graph and the views graph, implicit here) are locked and flushed beside them. The service is the real one, started in the scratch directory of `support/serviceHarness.ts`.
+import { STORED_SHAPE } from '@aperas/core/storedShape';
 import { describe, test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -48,8 +49,8 @@ describe('the service on a project of two content mirrors', () => {
   test('two mirrors with one graph id, written or by default, and a default graph that is a project graph are refused at the start, naming the mirrors or the config, before anything is created', async () => {
     const graphFile = (apeiron: string): string => join(apeiron, 'aperas.graph.json');
     const restore = (): void => {
-      writeFileSync(graphFile(tm.mainApeiron), JSON.stringify({ graphId: MAIN_ID }));
-      writeFileSync(graphFile(tm.notesApeiron), JSON.stringify({ graphId: NOTES_ID }));
+      writeFileSync(graphFile(tm.mainApeiron), JSON.stringify({ graphId: MAIN_ID, storedShape: STORED_SHAPE }));
+      writeFileSync(graphFile(tm.notesApeiron), JSON.stringify({ graphId: NOTES_ID, storedShape: STORED_SHAPE }));
     };
     /** `aperas service start` itself, quietly: the config is refused where it is read, so no lock is claimed and no process is spawned. */
     const start = async (): Promise<void> => {

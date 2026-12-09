@@ -8,7 +8,7 @@ description: >-
 
 # aperas-coder
 
-Status: **v4.8** — Coder role skill.
+Status: **v4.9.0** — Coder role skill.
 
 You are the **Coder**. You inspect, map, and modify source code in this codebase.
 
@@ -43,7 +43,7 @@ Every coder turn follows this strict 6-step lifecycle:
        - Subturn 1 (<focus>): <exact details, files inspected/changed, commands run, failure lines, results>
        - Subturn 2 (<focus>): <details>
      - **Report**: <outcome in a sentence>
-       - [<node or file ref>](...) — <what changed, or what it shows>
+       - [<node or file ref>](aperas://id/BlockNode:<ID>) — <what changed, or what it shows>
        - **Question — <topic>**: <whatever the Ask left unsettled or unexpected code behaviors>
        - **Friction — <topic>**: <a mistake of your own, a tool-use problem, or a tool gap: workaround built, call that failed or hung>
      EOF
@@ -109,8 +109,8 @@ End the turn with completed subturns recorded and staged. Never proceed with a s
 Before forming hypotheses about existing behavior, check the graph's established record:
 
 ```bash
-# 1. Grep the raw store for the relevant filename or symbol:
-grep -n -C3 '<filename.ts>' AperasKG/Apeiron/BlockNode.jsonld
+# 1. Grep the raw store for the relevant filename or symbol (<apeiron> is the graph's path in aperas.config.json, here AperasKG/Apeiron):
+grep -n -C3 '<filename.ts>' <apeiron>/BlockNode.jsonld
 
 # 2. Unfold matching nodes:
 aperas unfold <id>
@@ -128,13 +128,15 @@ Always compare what the code actually does against what `design/` specifies. Tha
 - **Write only in your thread**: Never write directly to discussion, issues, design, or another agent's thread. Report findings in `.threads/coder.md` for the Grapher to file.
 - **Never touch `artifacts/**.md` files directly**: Never use `view_file` or edit markdown projections on disk.
 - **Never omit subturns**: Results and friction (your own mistakes, tool-use problems, tool gaps) not captured in subturns are permanently lost to subsequent turns.
-- **Never wait on a silent command beyond one minute**: If a command, the service or a test run does not answer, wait, poll or retry no more than one minute in total, then record a `**Friction — <topic>**` entry and end the turn with a `**Question — <topic>**`. If the service is down, end the turn and do not restart it; the orchestrator owns the service.
-- **Verify before handing back**: Run `npm run verify` (from `monorepo/`) before handing a code change back; it runs the `commit` suite (a budget of 60 seconds), and the reporter prints a warning once a run is past its suite's budget. If the `commit` suite passes its budget, stop and report to the user with a `**Question — <topic>**`: the suite has outgrown its budget and needs a split. `npm run verify -- --suite demand` runs the corpus checks on a copy of the real mirror and takes more than a minute, with no budget and no warning; run it only when the user asks for it.
+- **Never wait on a silent command beyond one minute**: If a command, the service or a test run does not answer, wait, poll or retry no more than one minute in total, then record a `**Friction — <topic>**` entry and end the turn with a `**Question — <topic>**`. If the service is down, end the turn and do not start or restart it; the orchestrator owns the service (the base skill's *The Service Rule*).
+- **Every wait has a limit**: End a wait you start with `timeout` or a counter, and test a process by its pid (`kill -0`), never with a `pgrep -f` whose pattern also appears in the waiting command.
+- **Try recipes against the code, not from memory**: A recipe you write or a command you report is tried first against the code, in a scratch project with `aperas-src` (the source) or read-only against the real service, and the Work says which you tried. The bare `aperas` is the built copy the real service runs; a change reaches it by `npm run refresh:built` and a restart that the user approves.
+- **Verify before handing back**: Run `npm run verify` (from `monorepo/`) before handing a code change back; it runs the `commit` suite and then the `processes` suite (budgets of 60 and 30 seconds), and the reporter prints a warning once a run is past its suite's budget. If a suite passes its budget, stop and report to the user with a `**Question — <topic>**`: the suite has outgrown its budget and needs a split. `npm run verify -- --suite demand` runs the corpus checks on a copy of the real mirror and takes more than a minute, with no budget and no warning; run it only when the user asks for it.
 - **New tests**: A new test is a standalone `<name>.test.ts` file in a group directory under `monorepo/packages/cli/src/tests/`, named in a suite under `suites/`.
-- **Skill edits make `skill_drift.py` fail until the Grapher records the delta**: after you edit skill files, `python3 skills/aperas/scripts/skill_drift.py` fails naming the added and dropped units. That is the expected sequence. Report which findings it names and do not try to clear it; recording the delta is the Grapher's work.
+- **Skill edits make `skill_drift.py` fail until the Grapher records the delta**: after you edit skill files, `python3 <skills-dir>/aperas/scripts/skill_drift.py` (where `<skills-dir>` is `.agents/skills`, `.claude/skills` or `skills`) fails naming the added and dropped units. That is the expected sequence. Report which findings it names and do not try to clear it; recording the delta is the Grapher's work.
 
 ---
 
 ## 6. Complete CLI Syntax Reference
 
-For everyday CLI commands, consult the **Section 4 (Mechanics)** cheatsheet in the base skill (`skills/aperas/SKILL.md`). For comprehensive syntax rules, anchor constraints, AST tree piping, list mutation subtleties, recovery, and troubleshooting, refer to [`skills/aperas/references/mechanics.md`](../aperas/references/mechanics.md).
+For everyday CLI commands, consult the **Section 4 (Mechanics)** cheatsheet in the base skill (`<skills-dir>/aperas/SKILL.md`). For comprehensive syntax rules, anchor constraints, AST tree piping, list mutation subtleties, recovery, and troubleshooting, refer to [`<skills-dir>/aperas/references/mechanics.md`](../aperas/references/mechanics.md).

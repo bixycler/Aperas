@@ -21,7 +21,7 @@ The 31 entries of Layer 4 of the plan of the cutover are the differences between
 behaviour that the new engine does on purpose and the old one did not: for example, a removed node
 leaves the list of its container; an `insert` whose anchor is not a child of the parent is refused
 before anything is written; listings are sorted by id; the load of the mirror is whole or the service
-does not start; `aperas migrate-frontmatter` is gone. The entries are grouped as flips, order,
+does not start; `aperas migrate-frontmatter` is gone. The comparer also names H14: the stored `path` of an artifact or folder of the content graph is not compared (the new engine derives the path), and a difference in it is claimed by H14. The entries are grouped as flips, order,
 ingest, sweeps, a follow-up, a move and a refusal. The list lives in the project's graph; here each
 one is a matcher in `compare.py` (with its title) and a rule in `explain.py`, so that a run explains a
 difference by the entry that accounts for it and reports every other one.

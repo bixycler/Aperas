@@ -16,9 +16,9 @@ import { existsSync, mkdirSync, openSync, writeSync, closeSync, writeFileSync, r
 import { randomBytes } from 'node:crypto';
 import { resolve, join, dirname, basename } from 'node:path';
 import { resolveServiceSettings, STATE_DIRECTORY } from '@aperas/core/graphConfig';
-import { PROTOCOL, type GraphPair } from './serviceProtocol';
+import { PROTOCOL, SERVICE_OPS, STORED_SHAPE, type GraphPair } from './serviceProtocol';
 import { computeCodeFingerprint } from './codeVersion';
-import { readCliVersion } from '../cliVersion';
+import { readCliVersion, readBuildInfo, type BuildInfo } from '../cliVersion';
 
 export interface LockInfo {
   /** The service's own process once it is `ready`. While the lock is `starting` it is the process that claimed it, then (`recordStartingPid`) the process spawned to start the service: a waiter tells a service still starting from one that died by whether this pid lives. */
@@ -39,7 +39,12 @@ export interface LockInfo {
   /** The identity of the code: the version of the CLI, the protocol it speaks and the fingerprint of its source. A lock written by older code lacks them. */
   version: string;
   protocol: number;
+  /** The stored shape and the operations of that code (the handshake of piece 3 of Batch 19). A lock written by older code lacks them. */
+  storedShape: number;
+  ops: string[];
   codeFingerprint: string;
+  /** The build of the built copy the service runs (`build.json` beside the bundle, read at its start), which the fixed fingerprint `built` cannot say; null for a service of the source or of the release package. A lock written by older code lacks it. */
+  build?: BuildInfo | null;
 }
 
 /** The real path of a root (`realpathSync`): the two shims of this repository reach the one graph through two symlinks, and the handshake compares real paths so that it allows
@@ -105,8 +110,8 @@ export function readLock(): LockInfo | null {
 }
 
 /** The identity fields of a lock this code writes. */
-function codeIdentity(): Pick<LockInfo, 'version' | 'protocol' | 'codeFingerprint'> {
-  return { version: readCliVersion(), protocol: PROTOCOL, codeFingerprint: computeCodeFingerprint() };
+function codeIdentity(): Pick<LockInfo, 'version' | 'protocol' | 'storedShape' | 'ops' | 'codeFingerprint' | 'build'> {
+  return { version: readCliVersion(), protocol: PROTOCOL, storedShape: STORED_SHAPE, ops: [...SERVICE_OPS], codeFingerprint: computeCodeFingerprint(), build: readBuildInfo() };
 }
 
 /** Atomically claims the lock (exclusive create) — the only safe way to decide who starts the

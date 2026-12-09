@@ -75,7 +75,7 @@ describe('render commands', () => {
       const withHolders = parseTree(lines(runTree(fx.store, { pathArg: 'cmd_demo/gamma.md', ...plain })));
       const holders = withHolders.filter((e) => e.rest.includes('(holder)'));
       assert.equal(holders.length, 1, 'one holder, for NotYetWritten');
-      assert.ok(holders[0].rest.startsWith('NotYetWritten'), holders[0].rest);
+      assert.ok(holders[0].rest.startsWith('# NotYetWritten'), holders[0].rest);
       const without = parseTree(lines(runTree(fx.store, { pathArg: 'cmd_demo/gamma.md', noHolders: true, showTombstoned: false })));
       assert.equal(without.some((e) => e.id === holders[0].id), false, 'the holder is gone');
       assert.equal(without.length, withHolders.length - 1, 'and nothing else is');
@@ -87,6 +87,7 @@ describe('render commands', () => {
       const out = parseTree(lines(runTree(fx.store, { pathArg: 'cmd_demo/alpha.md', viewRef: 'default', ...plain })));
       const alphaLine = out.find((e) => e.id === c.alpha)!;
       assert.ok(alphaLine.rest.includes('║  To [beta]'), `the unfolded heading shows its text: ${alphaLine.line}`);
+      assert.ok(alphaLine.rest.includes(`[beta](aperas://id/${c.betaArt}) and [section](aperas://id/${c.betaSec}).`), `a stored link is shown as stored, with no #id/ baked into it: ${alphaLine.line}`);
       const secLine = out.find((e) => e.id === c.alphaSec)!;
       assert.equal(secLine.rest.includes('║'), true, 'a child of an unfolded node is listed with its abstract');
       const betaOut = parseTree(lines(runTree(fx.store, { pathArg: 'cmd_demo/beta.md', viewRef: 'default', ...plain })));
@@ -154,7 +155,7 @@ describe('render commands', () => {
       assert.equal(rec['@id'], c.alpha);
       assert.equal(rec['@type'], 'BlockNode');
       assert.equal(rec.title, '# Alpha');
-      assert.equal(rec.text, `To [beta]([[${c.betaArt.split(':')[1]}]]) and [section]([[${c.betaSec.split(':')[1]}]]).`);
+      assert.equal(rec.text, `To [beta](aperas://id/${c.betaArt}) and [section](aperas://id/${c.betaSec}).`);
       assert.equal(rec.type, 'heading');
       assert.equal(rec.parent, c.alphaArt);
       assert.deepEqual(rec.children, [c.alphaSec]);
@@ -164,16 +165,16 @@ describe('render commands', () => {
       assert.ok(links.every((l) => l['@type'] === 'Link'));
     });
 
-    test('prints an artifact with its path and its hashes, and a folder with its path', () => {
+    test('prints an artifact with its hashes and no stored path, and a folder with none', () => {
       const art = runShow(fx.store, 'cmd_demo/beta.md');
       assert.equal(art['@id'], c.betaArt);
       assert.equal(art['@type'], 'ArtifactNode');
-      assert.equal(art.path, 'cmd_demo/beta.md');
+      assert.equal('path' in art, false, 'the path is derived, not a field');
       assert.equal(typeof art.fileHash, 'string');
       assert.equal(art.ingestedHash, art.fileHash, 'ingested, so the two hashes agree');
       const folder = runShow(fx.store, 'cmd_demo');
       assert.equal(folder['@id'], c.folder);
-      assert.equal(folder.path, 'cmd_demo');
+      assert.equal('path' in folder, false);
     });
 
     test('every form of a reference prints the same record', () => {

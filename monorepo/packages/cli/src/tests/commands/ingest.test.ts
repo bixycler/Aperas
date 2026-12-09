@@ -13,8 +13,9 @@ import { DEFAULT_GRAPH_ID } from '@aperas/core/graphConfig';
 import { getProps } from '@aperas/core/props';
 import { allIdsOfKind, graphOfId, liveDocumentIdsOfKind } from '@aperas/core/shell/db';
 import { getFolderRecord, ingestFolderTree } from '@aperas/core/shell/folders';
-import { trackAllArtifacts, trackArtifact } from '@aperas/core/shell/artifacts';
+import { attachArtifact, derivedPathOrNull, trackAllArtifacts, trackArtifact } from '@aperas/core/shell/artifacts';
 import { createNode, wrap, type ArtifactNode, type BlockNode, type FolderNode, type Link } from '@aperas/core/shell/node';
+import { deriveFormerPath } from '@aperas/core/shell/derivedPath';
 import { generateNodeId } from '@aperas/core/snowflake';
 import { runIngest } from '../../kgIngest';
 import { runShow } from '../../kgShow';
@@ -73,7 +74,7 @@ describe('ingest and the map by path', () => {
       assert.equal(result.trackResult?.renamed, 1);
       assert.equal(artifactAt('ing_demo/b2.md'), b);
       assert.equal(artifactAt('ing_demo/b.md'), undefined);
-      assert.equal(stored(b).path, 'ing_demo/b2.md');
+      assert.equal(derivedPathOrNull(fx.store, b), 'ing_demo/b2.md');
       assert.equal(childrenOf(folderAt('ing_demo')!).filter((id) => id === b).length, 1, 'the folder lists the node once');
     });
   });
@@ -88,7 +89,7 @@ describe('ingest and the map by path', () => {
       trackAllArtifacts(fx.store, true);
       assert.equal(artifactAt('ing_demo/a.md'), undefined, 'tombstoned, so not in the map');
       assert.equal(typeof stored(old).tombstonedAt, 'string');
-      assert.equal(stored(old).path, 'ing_demo/a.md', 'a tombstone keeps its stored path');
+      assert.equal(deriveFormerPath(fx.store, fx.store.defaultGraph, old), 'ing_demo/a.md', 'a tombstone keeps the place it was removed from');
 
       writeArtifact(fx, 'ing_demo/a.md', '# A again\n\nA new text for the reused path.\n');
       const result = runIngest(fx.store, ['ing_demo/a.md'], true, false);
@@ -115,11 +116,11 @@ describe('ingest and the map by path', () => {
 
     test('a node with a record and a path but no title is not listed either, and no sweep holds it back for removal', () => {
       const id = `ArtifactNode:${generateNodeId()}`;
-      const half = createNode(fx.store, id, { path: 'ing_demo/half.md' }) as unknown as ArtifactNode;
-      half.path = 'ing_demo/half.md';
+      const half = createNode(fx.store, id) as unknown as ArtifactNode;
       assert.equal(liveDocumentIdsOfKind(fx.store, 'ArtifactNode').includes(id), false, 'a record without a title is not a document yet');
       assert.deepEqual(trackAllArtifacts(fx.store).pendingRemovals, []);
       half.title = 'half.md';
+      attachArtifact(fx.store, id, 'ing_demo/half.md', fx.store.defaultGraph);
       assert.equal(liveDocumentIdsOfKind(fx.store, 'ArtifactNode').includes(id), true, 'with a title it is');
       assert.deepEqual(trackAllArtifacts(fx.store).pendingRemovals, ['ing_demo/half.md'], 'and with its file missing it is held back');
     });
@@ -151,12 +152,12 @@ describe('ingest and the map by path', () => {
       assert.equal(result.sweep.renamed, 0);
       assert.equal(result.pendingRemovals.includes('ing_demo/twinB.md'), true);
       assert.equal(artifactAt('ing_demo/twinA.md'), a);
-      assert.equal(stored(a).path, 'ing_demo/twinA.md');
+      assert.equal(derivedPathOrNull(fx.store, a), 'ing_demo/twinA.md');
     });
   });
 
   describe('a thread artifact', () => {
-    test('is read from the projection of the threads graph, named by the alias .threads, and is created in the threads graph with a path of its own: found there, and not in the main graph', () => {
+    test('is read from the projection of the threads graph, named by the alias .threads, and is created in the threads graph with a path of its own, from the root of its graph: found there, and not in the main graph', () => {
       const projection = join(fx.root, '.threads', 'artifacts');
       mkdirSync(projection, { recursive: true });
       writeFileSync(join(projection, 't.md'), '# T\n\nA thread.\n');
@@ -167,7 +168,7 @@ describe('ingest and the map by path', () => {
       const t = fx.store.maps.liveAtPath('t.md', { graph: threads, kind: 'ArtifactNode' });
       assert.ok(t, 'the thread artifact is in the map of the threads graph');
       assert.equal(graphOfId(fx.store, t), threads);
-      assert.equal(stored(t).path, 't.md', 'its stored path is relative to the root of its own graph');
+      assert.equal(derivedPathOrNull(fx.store, t), 't.md', 'its path is relative to the root of its own graph');
       assert.equal(fx.store.maps.liveAtPath('t.md', { graph: DEFAULT_GRAPH_ID }), undefined);
       assert.equal(artifactAt('t.md'), undefined, 'and no path of the main graph');
       assert.equal(artifactAt('.threads/t.md'), undefined);
@@ -235,6 +236,28 @@ describe('ingest and the map by path', () => {
       assert.throws(() => runIngest(fx.store, ['ing_demo/present.md', 'ing_demo/missing.md'], false, false), /ENOENT/);
       const added = everyArtifactId().filter((id) => !before.includes(id));
       assert.deepEqual(added, [artifactAt('ing_demo/present.md')], 'only the file that exists has a record');
+    });
+  });
+  describe('a README given as a path', () => {
+    test('is reported, makes no ArtifactNode, and is not ingested; the artifacts beside it still are', () => {
+      writeArtifact(fx, 'ing_demo/README.md', '# Ing demo\n\nA readme.\n');
+      writeArtifact(fx, 'ing_demo/beside.md', '# Beside\n\nBeside it.\n');
+      const before = allIdsOfKind(fx.store, 'ArtifactNode');
+      const result = runIngest(fx.store, ['ing_demo/README.md', 'ing_demo/beside.md'], false, false);
+      assert.deepEqual(result.skippedReadmes, ['ing_demo/README.md']);
+      assert.deepEqual(result.failed, []);
+      assert.equal(artifactAt('ing_demo/README.md'), undefined, 'no artifact at the README path');
+      const added = allIdsOfKind(fx.store, 'ArtifactNode').filter((id) => !before.includes(id));
+      assert.deepEqual(added, [artifactAt('ing_demo/beside.md')]);
+    });
+
+    test('alone, it leaves the store untouched in artifacts and is not a full sweep', () => {
+      const before = allIdsOfKind(fx.store, 'ArtifactNode');
+      const result = runIngest(fx.store, ['ing_demo/README.md'], true, false);
+      assert.deepEqual(result.skippedReadmes, ['ing_demo/README.md']);
+      assert.deepEqual(result.trackResult?.skippedReadmes, ['ing_demo/README.md']);
+      assert.deepEqual(result.ingested, []);
+      assert.deepEqual(allIdsOfKind(fx.store, 'ArtifactNode'), before);
     });
   });
 });

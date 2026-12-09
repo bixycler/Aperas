@@ -1,6 +1,6 @@
 # Aperas CLI Mechanics Reference
 
-Status: **v4.8** — On-demand reference manual for advanced graph mutations, AST parsing rules, CLI syntax subtleties, and troubleshooting. Consulted by subagents when executing non-trivial graph operations.
+Status: **v4.9.0** — On-demand reference manual for advanced graph mutations, AST parsing rules, CLI syntax subtleties, and troubleshooting. Consulted by subagents when executing non-trivial graph operations.
 
 ---
 
@@ -18,6 +18,8 @@ Status: **v4.8** — On-demand reference manual for advanced graph mutations, AS
 - [Renaming Artifacts](#renaming-artifacts)
 - [Shell Quoting Gotcha](#shell-quoting-gotcha)
 - [Service State & Recovery](#service-state--recovery)
+- [Working on the Aperas Checkout](#working-on-the-aperas-checkout)
+- [Upgrading a Project's Stored Data](#upgrading-a-projects-stored-data)
 - [Raw Node State Inspection](#raw-node-state-inspection)
 - [`aperas unfold` — Bare vs. `--view`](#aperas-unfold--bare-vs---view)
 - [Tombstoned Nodes](#tombstoned-nodes)
@@ -29,14 +31,13 @@ Status: **v4.8** — On-demand reference manual for advanced graph mutations, AS
 ---
 
 ## Wikilink & Link Syntax
-The link resolver recognizes:
-- **Bare relative paths** (`./file.md` or `../folder/file.md`): Resolve directly to the whole target `ArtifactNode` or `FolderNode`. No fragment needed when citing an entire document or folder.
-- **Fragment links** (`path#id/BlockNode:<ID>` or `path#anchor`): Required when linking to a specific block or heading *within* an artifact.
-  - Direct node ID: `[Title](../folder/file.md#id/BlockNode:<ID>)` (unambiguous, preferred).
-  - Anchor match: `[Title](../folder/file.md#heading-title)` (matches `name='...' class='aperas-anchor'`).
-- **Scheme prefixes**: `[[code]]`, `aperas://tree/<path>`, or `aperas://id/<ID>`.
-
-*Note*: An internal block link without `#id/...` or `#anchor` resolves to the whole document, not the specific block. Always verify block-level links with `aperas backlinks BlockNode:<ID> --text` on the target block.
+The stored form of every internal reference is `[title](aperas://id/<ID>)`, with `<ID>` the full `Kind:snowflake` id of the target, for example `[the rule](aperas://id/BlockNode:00E5KCY8T8002)` or `[the document](aperas://id/ArtifactNode:00E5KCY580000)`.
+- **Write the canonical form**: Put `aperas://id/<ID>` in the text you pipe to `insert` and `update`, and read links in the same form from `show --text`, `tree` and `unfold`. No agent computes a relative path or an anchor.
+- **The compatible form is for browsing a projected file**: `aperas project` writes `[title](../folder/file.md#id/BlockNode:<ID>)` into the Markdown on disk from the target's current location, so that a browser can follow it. It is never the form to write or to copy back from a projected file.
+- **Other input forms are converted**: `insert`, `update` and `ingest` turn a relative path with an `#id/` fragment, a relative path to a whole document, and `aperas://tree/<path>` into the canonical form where they resolve, and the line `Links: N resolved, M dangling, K changed.` reports it. Do not rely on this: an anchor-only fragment (`file.md#heading`) is kept as written.
+- **A path to a node that does not exist is not dangling**: An `aperas://tree/<path>` whose segments do not exist creates a placeholder (holder) node chain at that path and links to it, and a document with a placeholder in its subtree refuses `aperas project`. Use the id of an existing node.
+- **A link to an id that names no node is refused**: The whole command is refused (`Refusing to store N link(s) that cannot point anywhere`) and nothing is stored.
+- **Verify**: `aperas backlinks <id> --text` on the target shows the link, and `aperas check-links` sweeps the stored links against the ids.
 
 ---
 
@@ -62,7 +63,7 @@ Markdown piped into `aperas insert <parent-id> [--after <anchor-id>]` parses int
 - **Multi-node piping**: You can pipe multiple top-level list items or paragraphs in a single command (e.g. piping `- **Work**: ...` and `- **Report**: ...` together). All piped root items are inserted as direct children under `<parent-id>`.
 - **Hierarchical nesting**: Nested sub-bullets beneath piped items parse into child BlockNodes cleanly attached to their parent items.
 - **Anchor positioning**: The `--after <anchor-id>` flag positions the inserted batch directly after the specified anchor child (e.g. inserting Work and Report after the turn's `**Ask**` node).
-- **Anchor constraint**: The anchor node must be a **direct child** of `<parent-id>`, not a descendant. Check tree structure first via `aperas tree` or `aperas show <parent-id>`. If an anchor is invalid, the insert fails after hydrating nodes into memory, leaving live orphans. Recover by running `aperas reload -- --discard`.
+- **Anchor constraint**: The anchor node must be a **direct child** of `<parent-id>`, not a descendant. Check tree structure first via `aperas tree` or `aperas show <parent-id>`. A refused insert (an anchor that is not a child, a link that points nowhere) leaves nothing behind: no node is created and the tree is as it was.
 
 ---
 
@@ -158,20 +159,46 @@ aperas retype <ref> --to <type>   # h1..h6, paragraph, listItem, code, blockquot
 A piped `echo "..."` silently drops nested double quotes in bash (`"foo "bar" baz"` becomes `foo bar baz`).
 - For content with quotes, write to a temporary file first and pipe via `cat`:
   ```bash
-  cat /tmp/content.md | aperas update <id> --flush
+  cat <temp-file>.md | aperas update <id> --flush
   ```
 
 ---
 
 ## Service State & Recovery
-- Flush and restart daemon from disk mirror:
-  ```bash
-  aperas service restart
-  ```
-- Discard uncommitted in-memory mutations and reload disk state:
-  ```bash
-  aperas reload -- --discard
-  ```
+Read the service before touching it; the rule for who may start, stop or kill it is *The Service Rule* in the base skill.
+```bash
+aperas --version                  # the version of the CLI; does not touch the service
+aperas service status             # one state word and its details; starts, stops and clears nothing
+aperas service status --json      # the same as one JSON object on one line
+```
+- **The state words**: `ready` (exit 0), `starting` (a process lives and its lock says it is starting; exit 1), `busy` (a process lives and does not answer; exit 1), `stopped` (no lock, or a stale lock, which is reported and left in place; exit 3) and `other` (the run directory's service serves another project than this command resolved; exit 1). The lock reads `starting` until the service has loaded the graphs and answers, and `ready` after that.
+- **Start**: `aperas service start` binds the service to the project of the caller's directory and is a no-op when one of the same project runs. It refuses, creating nothing, when no config is found or a mirror directory it names does not exist; run `aperas init` first.
+- **`--start-anyway`** (`start`, `restart` and `reload`): Without it the service refuses to start when the load did not read the mirror in full (an id carried by more than one document, or a document the engine refused), and its log names the files and ids. With it the service works on the unaffected parts and copies the documents it skipped to a side file next to their file (`<file>.rejected-<stamp>.json`). Use it only as the user decides.
+- **Restart**: `aperas service restart` stops and starts the service and re-resolves the project from the caller's directory; it is the way a source-code change or a project switch takes effect, and it is for the user to approve while a service answers.
+- **Refused commands leave nothing behind**: A command the engine refuses (a link to nothing, a bad anchor, a no-graph project) writes nothing, so there is nothing to clean up.
+- **Flush conflict**: When the disk diverged since the service last read it, a reload stays stuck until `aperas reload --discard` drops the pending local mutation and takes the disk as it is.
+- **Never `pkill -f`**: It matches any process whose command line holds the pattern; find the pid with `aperas service status` and check its command line.
+
+---
+
+## Working on the Aperas Checkout
+Only in the repository that develops Aperas (the checkout, `monorepo/`); a project that installs Aperas does not have this.
+- **Two commands**: The bare `aperas` is the shim of the built copy, which runs `monorepo/.built/current/aperas.js` (with `refresh:built` it is the code the real service runs), and `aperas-src` is the shim of the source, which runs `monorepo/packages/cli/src/aperas.ts` through `tsx` so that every edit is live on the next command. Both keep the caller's directory in `APERAS_CWD`. Use `aperas-src` to try a recipe against the code under change, in a scratch project (`aperas init` in a new directory, with its own `httpPort` and `runtimeDir` turned on in its config, so that its service does not meet the real one).
+- **The workflow of a change**: Verify with `npm run verify` (the `commit` suite and then the `processes` suite), then `npm run refresh:built` in `monorepo/` to build the change into the built copy, then `aperas service restart`, which the user approves. A refresh whose build or smoke test fails changes nothing, and it never changes the running service, which holds its bundle open.
+- **Prefix**: Where the host exports a `LD_LIBRARY_PATH` of its own libraries, a bare `npm` or `node` call fails with an OpenSSL error; run them as `env -u LD_LIBRARY_PATH npm ...`. The shims do this themselves.
+
+---
+
+## Upgrading a Project's Stored Data
+`aperas migrate` brings the stored data of the project's graphs to stored shape 2 (links in the form `[title](aperas://id/<ID>)`, no stored path, `formerParent` on tombstones, the root of each graph marked) and stamps each mirror.
+```bash
+aperas migrate                          # a dry run: reports what it would change, changes nothing
+aperas migrate --apply --backup <dir>   # writes; <dir> must be empty or new
+```
+- **Once per project**: A project that is already of shape 2 answers `Nothing to do`.
+- **Stop the service first**: `--apply` works offline, and stopping a service that answers is for the user to approve.
+- **Back up**: `--backup <dir>` copies the files that change (and each `aperas.graph.json`) under `<dir>/<graph id>/` first, and a write that fails is put back.
+- **The layout before the data**: The threads and views graphs and the config of an older project are migrated first by `monorepo/scripts/migrate-project-graphs.py`.
 
 ---
 
@@ -199,9 +226,9 @@ Tombstoned nodes and their subtrees are hidden everywhere by default:
 ---
 
 ## Full-Text Search via Raw Store
-Grep the JSON-LD mirror directly for fast, untruncated content search:
+Grep the JSON-LD mirror directly for fast, untruncated content search, where `<apeiron>` is the `apeiron` path of a graph in the `graphs` of `aperas.config.json` (here `AperasKG/Apeiron`):
 ```bash
-grep -n -C3 '<pattern>' AperasKG/Apeiron/BlockNode.jsonld
+grep -n -C3 '<pattern>' <apeiron>/BlockNode.jsonld
 ```
 Matches are candidate IDs. Always inspect live status via `aperas show <id>`.
 
@@ -232,5 +259,10 @@ The first line of an `aperas tree` render is a breadcrumb: `aperas://tree/<path>
 ## Link Integrity Sweeps
 ```bash
 aperas check-links           # Sweep corpus for unresolved internal wikilinks
-aperas check-links --repair  # Re-resolve and persist repairs to store
+aperas check-links --repair  # Re-resolve and persist repairs to store (--fix is the same); a stored link whose target names no node is never changed
 ```
+The sweep compares each stored link with its live block text and checks each id. A clean run prints `Clean pass: 0 link integrity discrepancies found.`; otherwise it prints a warning for each kind of finding and still exits 0, so read the output and not the exit status:
+- **A stored link or reference to an id that names no node**: `--repair` leaves it alone.
+- **A reference stored in a form other than `aperas://id/<ID>`**: `--repair` leaves it alone; rewrite it with `update`.
+- **A placeholder that nothing has replaced**: Promote it or remove it.
+- **A link integrity discrepancy**: A link in a block's text that the store does not hold; `--repair` persists it.

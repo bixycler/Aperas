@@ -12,6 +12,7 @@ import { runIngest } from '../../kgIngest';
 import { runShow } from '../../kgShow';
 import { runUpdate } from '../../kgUpdate';
 import { runRemove } from '../../kgRemove';
+import { derivedPathOrNull } from '@aperas/core/shell/artifacts';
 import { makeFixtureStore, type FixtureStore } from '../support/fixture.ts';
 import { idOf, projectToDisk, writeArtifact } from '../support/commandsCorpus.ts';
 
@@ -91,7 +92,7 @@ describe('track', () => {
       assert.equal(r.renamed, 1);
       assert.equal(r.removed, 0);
       assert.deepEqual(r.pendingRemovals, []);
-      assert.equal(stored(b).path, 'trk_demo/b2.md');
+      assert.equal(derivedPathOrNull(fx.store, b), 'trk_demo/b2.md');
       assert.equal(idOf(fx, 'trk_demo/b2.md'), b);
       assert.equal(stored(b).tombstonedAt, undefined);
     });
@@ -103,7 +104,7 @@ describe('track', () => {
       assert.equal(r.renamed, 1);
       assert.equal(r.removed, 0);
       assert.equal(r.pendingRemovals, undefined, 'a track of given paths holds nothing back, it removes nothing');
-      assert.equal(stored(c).path, 'trk_demo/c2.md');
+      assert.equal(derivedPathOrNull(fx.store, c), 'trk_demo/c2.md');
     });
   });
 

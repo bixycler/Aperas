@@ -3,6 +3,127 @@
 What changed in each release of Aperas, for someone who knows the project. The version numbers are
 those of the npm package `aperas` and of the workspace in this repository, which move together.
 
+## 0.4.0 - 2026-12-09
+
+This release changes how a project is found and configured, what a client and the service must agree
+on, where the threads and views of a project are kept, and how the mirror stores links and paths. **A
+project of 0.3.x or 0.2.x must be upgraded once, in the order given below, and the service must be
+stopped first.** Nothing in 0.4.0 reads the old layout or the old stored form, and the service refuses to
+start on them.
+
+### Upgrading
+
+**Stop the service before upgrading** (`aperas service stop` with the old `aperas`): the default run
+directory moved, so a service of 0.3.0 and one of 0.4.0 no longer share a lock, and a client of 0.4.0
+refuses a service of older code.
+
+From 0.3.x, for a project with the old layout (its threads and views in `Apeiron/.state/`):
+
+1. Fetch the one file `monorepo/scripts/migrate-project-graphs.py` of the repository
+   (<https://github.com/bixycler/Aperas>); the package does not ship it (Python 3, standard library only).
+2. `python3 migrate-project-graphs.py <project-dir>` is a dry run that prints what it would do and
+   changes nothing; read any `STOP:` line before going on.
+3. `python3 migrate-project-graphs.py <project-dir> --apply --backup <dir>`, with a directory that is
+   absent or empty and outside the project, keeps a copy of every file it removes or rewrites. A second
+   run prints `MIGRATION: nothing to do`. If old files remain beside the new directories the service
+   starts and logs a WARNING that names them; remove them by hand.
+4. `aperas migrate`, a dry run, then `aperas migrate --apply --backup <dir>` once (a new or empty
+   directory outside the project). It brings the mirror to stored shape 2.
+5. `aperas service start`.
+
+Until step 3 is applied, `service start`, `restart` and `serve` refuse with `REFUSING TO START` and name
+the script; until step 4 is applied they refuse and name `aperas migrate`.
+
+From 0.2.x (a mirror of the Oxigraph era, a config with the single key `graph`): stop the service; run
+`migrate-mirror.py` on the graph root, a dry run first, then `verify-migration.py` (the steps are those of
+0.3.0 below); run `migrate-project-graphs.py <project-dir>` (with `--project-id <id>` where the config has
+no `projectId` and the id made from its `name` is not the one wanted), which also writes `projectId` and
+`graphs` into the old config; run `aperas migrate --apply --backup <dir>`; then start the new service.
+The two scripts are files fetched by URL, as above, and each is a dry run until it is told to apply.
+
+`aperas migrate` converts the stored text of every graph of the project, keeps the ids of the links, drops
+the stored `path` of artifacts and folders, writes `formerParent` on a tombstoned artifact or folder where
+it can be derived, reports a parentless artifact and the links between graphs, and stamps `storedShape` 2
+on each mirror. Run again it says there is nothing to do. A mirror stamped 1 by an earlier build is brought
+to 2 by the same run.
+
+### Breaking changes
+
+- **The config is required and is the only way to name a graph.** `aperas.config.json` must exist in the
+  project and list the mirrors in `graphs` (the key was `graph`; the old key is refused with a message that
+  names the rename). `projectId` is required, in the syntax of a domain name; `name` is free text for the
+  UI. `default` names the default graph by its id (`tree` for a mirror that defines none). The id of a
+  mirror is the `graphId` of the file `aperas.graph.json` in its `apeiron` directory, and `tree` without one.
+- **`APERAS_APEIRON_ROOT`, `APERAS_ARTIFACTS_ROOT` and `APERAS_GRAPH_NAME` are retired.** A command starts
+  from the caller's directory (`APERAS_CWD` when set, else the working directory) and walks up to the
+  nearest `aperas.config.json`. With none found, every command that needs a graph refuses and names the
+  directory where the search began; there is no fallback to `../AperasKG`. A caller outside the project
+  sets `APERAS_CWD`.
+- **The default run directory is `<projectId>-aperas-<uid>`** (it was `aperas` and `aperas-<uid>`).
+- **The threads and views of a project moved** out of `Apeiron/.state/` into `.threads/` and `.views/` of
+  the project, graphs of their own, `threads.<projectId>` and `views.<projectId>`. `Apeiron/.state/` keeps
+  only the mirror lock. The stored path of a thread document loses its `.threads/` prefix: `.threads/coder.md`
+  is the alias of `aperas://threads.<projectId>/coder.md`, and `aperas project .threads/<doc>` writes
+  `.threads/artifacts/<doc>`. The old table of persistence settings, `graphs`, is gone; the flush interval is
+  the `flushIntervalMs` of a mirror record.
+- **The wire protocol is 3 and the handshake is strict.** The identity of the client and of the service, the
+  lock and the ping carry the project's identity (its `projectId` and the real pairs of its graphs), the
+  stored shape of the mirrors (`storedShape`, 2 in this release) and the set of operations of the service.
+  A client and a service that differ in any of them refuse each other with a message that says which and
+  how to restart, so a client of 0.4.0 refuses a service of older code, and nobody meets "unknown op" from
+  an old service. The service refuses to start on a mirror of another stored shape.
+- **Links are stored as `[title](aperas://id/<ID>)`**, with the full `Kind:snowflake` id. `show --text`,
+  `tree`, `unfold` and `backlinks --text` print that form, so a script that reads stored text and expects
+  a relative path and a `#id/` fragment breaks. `insert` and `update` convert a slug-path link, an
+  `aperas://<graph id>/<path>` link and a compatible link to it, so the text read back is not the text
+  written; a reference to a target that does not exist yet is stored at once as the id of a placeholder.
+  A projection writes each reference as a compatible link from the target's current location.
+- **An artifact and a folder store no `path`**: it is derived from the tree.
+- **The shim and the wrapper record the caller's directory** before they change directory and hand it on as
+  `APERAS_CWD`, for that exec only. A shim written for 0.3.0 binds every command to the checkout's own
+  project; rewrite it with the new text.
+
+### New
+
+- **`aperas migrate [--apply] [--backup <dir>]`** (above).
+- **`aperas init`** takes `--project-id`, derives the id from `--name` or the name of the directory, and
+  refuses before it writes anything when no valid id results. It makes the thread documents `coder.md` and
+  `grapher.md` in `.threads/`, writes the three settings as `//` hints in the config (rename a key, dropping
+  the `//`, to turn it on), writes a `.gitignore` (`.threads/`, `.views/` and `Apeiron/.state/`, merged line
+  by line into an existing file) and ends on a line that names the project, its id and the config. It can be
+  run through the shim.
+- **`aperas skill install`** installs into the project root, the directory of the nearest config found
+  from the caller's directory (else the directory it is run in), so it can be run from a subdirectory, and
+  prints a first line that says which directory and how it was found.
+- **Several content mirrors.** The service serves each mirror of `graphs`, loaded, dumped and locked on its
+  own. An operation that names a node by its id works on a node of any of them; one that takes a path, the
+  root folder or the projection works on the default graph and the threads graph only and is refused for
+  another mirror as not designed yet. A mirror may have any valid graph id.
+- **`aperas service status`** shows the config found, the project id, one `graph:` line for each graph, the
+  settings with their source (the config, the environment or the default), the code fingerprint, every field
+  of the lock, and one block for each graph with its mirror lock. `--json` adds `lock`, `lockPath` and
+  `mirrorLocks`.
+- **The mirror lock** holds the run directory only (`{ "runDir": … }`), written beside every mirror the
+  service serves at `<apeiron>/.state/service.lock` and cleared at shutdown; the pid, the version, the
+  ports and the real roots are read from the runtime lock of that run directory. A stale lock is written
+  over with a line in the log, and a second service on a held mirror is refused naming the holder's pid and
+  run directory.
+- **A built copy of the service, for a checkout.** `npm run refresh:built` (from `monorepo/`) builds the
+  bundle, the webapp, the skills and the agent definitions into `monorepo/.built/` and swaps it in only
+  after a smoke test passes, so a build that fails changes nothing; the bare `aperas` of a checkout runs that
+  copy. A change reaches a running service by the refresh and a restart. The published package is unchanged
+  by it.
+- **`check-links`** verifies the id of every reference, flags a non-id form left after the migration, and
+  reports a placeholder that nothing replaces.
+- `service start`, `restart` and `serve` refuse when the `apeiron` directory of a mirror that the config
+  names is missing; a client verb has no such check and ends on "No ApeironNgn service running".
+
+### Known limits
+
+- A path-based operation (a path argument, the root folder, the projection) on a mirror other than the
+  default graph and the threads graph is refused as not designed yet.
+- The layout script is a file fetched by URL and is not shipped in the package.
+
 ## 0.3.0 - 2026-10-24
 
 Aperas now runs on a new in-memory engine, written for its own data model, in place of the Oxigraph

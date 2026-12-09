@@ -10,7 +10,8 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { assertNotRealMirror } from '../support/fixture.ts';
 import { writeTexts } from '../support/mirrorFixture.ts';
-import { oldFormTexts } from '../support/oldFormMirror.ts';
+import { oldFormTexts, type Doc } from '../support/oldFormMirror.ts';
+import { B_ONE, B_TWO } from '../support/mirrorFixture.ts';
 
 const SCRIPTS = resolve(import.meta.dirname, '../../../../../scripts');
 const MIGRATE = join(SCRIPTS, 'migrate-mirror.py');
@@ -29,9 +30,9 @@ describe('the migration scripts', () => {
   let work: string;
   let n = 0;
   /** A graph root with the fixture mirror in the old form, in a git repository whose one commit is that baseline. */
-  function graph(projectDocs: boolean): string {
+  function graph(projectDocs: boolean, change: (docs: Record<string, Doc[]>) => void = () => {}): string {
     const root = join(work, `g${n++}`);
-    writeTexts(root, oldFormTexts(() => {}, { projectDocs }));
+    writeTexts(root, oldFormTexts(change, { projectDocs }));
     git(root, 'init', '-q');
     git(root, 'add', '-A');
     git(root, 'commit', '-qm', 'baseline');
@@ -87,6 +88,64 @@ describe('the migration scripts', () => {
     assert.match(m.stdout, /STOP/);
     assert.deepEqual(files(join(root, 'Apeiron')).map((f) => read(root, f)), before, 'nothing was written');
     assert.equal(git(root, 'status', '--porcelain').trim(), '');
+  });
+
+  describe('an id defined twice, once as a tombstone and once live', () => {
+    const MAIN = 'Apeiron/BlockNode.jsonld';
+    const STATE = 'Apeiron/.state/BlockNode.jsonld';
+    const dead = (doc: Doc): Doc => ({ '@id': doc['@id'], '@type': doc['@type'], title: doc.title, parent: doc.parent, children: [], tombstonedAt: '2026-10-17T00:00:00.000Z', links: [{ '@id': `${doc['@id']}:links:Link:00T5MX0009999`, '@type': 'Link', target: B_TWO, predicate: '[[wikilink]]' }] });
+    const live = (docs: Record<string, Doc[]>, id: string): Doc => docs[MAIN]!.find((d) => d['@id'] === id)!;
+    const ids = (root: string, name: string): string[] => (JSON.parse(readFileSync(join(root, 'Apeiron', name), 'utf8')) as Doc[]).map((d) => d['@id']);
+
+    test('the tombstoned copy in the main file is dropped, the live copy in .state stays, and so does its place in its container', () => {
+      const root = graph(false, (docs) => {
+        const doc = live(docs, B_ONE);
+        docs[MAIN] = docs[MAIN]!.filter((d) => d['@id'] !== B_ONE);
+        docs[MAIN]!.push(dead(doc));
+        docs[STATE]!.push(doc);
+      });
+      const dry = py(MIGRATE, [root, '--dry']);
+      assert.equal(dry.status, 0, dry.stdout + dry.stderr);
+      assert.match(dry.stdout, /tombstoned_duplicates_dropped_mirror\s+1/);
+      assert.match(dry.stdout, /tombstoned_duplicates_dropped_state\s+0/);
+      assert.equal(git(root, 'status', '--porcelain').trim(), '', 'a dry run writes nothing');
+      const m = py(MIGRATE, [root]);
+      assert.equal(m.status, 0, m.stdout + m.stderr);
+      assert.equal(ids(root, 'BlockNode.jsonld').includes(B_ONE), false, 'the dead copy is gone from the main file');
+      assert.equal(ids(root, '.state/BlockNode.jsonld').filter((i) => i === B_ONE).length, 1, 'the live copy is kept');
+      const design = (JSON.parse(read(root, 'ArtifactNode.jsonld')) as Doc[]).find((d) => d.children?.includes(B_TWO))!;
+      assert.ok(design.children.includes(B_ONE), 'the live id keeps its place in its container');
+      const v = py(VERIFY, [root]);
+      assert.equal(v.status, 0, v.stdout + v.stderr);
+      assert.match(v.stdout, /tombstoned duplicates of a live id, left out of the baseline: 1/);
+      assert.match(v.stdout, /UNEXPECTED differences: 0/);
+      const again = py(MIGRATE, [root]);
+      assert.match(again.stdout, /tombstoned_duplicates_dropped_mirror\s+0/);
+      assert.equal(again.stdout.match(/files that differ after the rules: (\d+)/)?.[1], '0', 'a second run changes nothing');
+    });
+
+    test('the tombstoned copy in .state is dropped, whatever --rules says', () => {
+      const root = graph(false, (docs) => { docs[STATE]!.push(dead(live(docs, B_ONE))); });
+      const m = py(MIGRATE, [root, '--rules', '1']);
+      assert.equal(m.status, 0, m.stdout + m.stderr);
+      assert.match(m.stdout, /tombstoned_duplicates_dropped_state\s+1/);
+      assert.equal(ids(root, '.state/BlockNode.jsonld').includes(B_ONE), false);
+      assert.ok(ids(root, 'BlockNode.jsonld').includes(B_ONE));
+    });
+
+    for (const [name, both] of [['both live', (d: Doc): Doc[] => [d, { ...d }]], ['both tombstoned', (d: Doc): Doc[] => [dead(d), dead(d)]]] as const) {
+      test(`${name}: a stop condition that writes nothing`, () => {
+        const root = graph(false, (docs) => {
+          const [a, b] = both(live(docs, B_ONE));
+          docs[MAIN] = docs[MAIN]!.filter((d) => d['@id'] !== B_ONE).concat(a!);
+          docs[STATE]!.push(b!);
+        });
+        const m = py(MIGRATE, [root]);
+        assert.equal(m.status, 2, m.stdout + m.stderr);
+        assert.match(m.stdout, new RegExp(`STOP: 1 condition.*\\n  - id defined twice \\(${name};.*${B_ONE}`));
+        assert.equal(git(root, 'status', '--porcelain').trim(), '');
+      });
+    }
   });
 
   for (const [name, script] of [['migrate-mirror.py', MIGRATE], ['verify-migration.py', VERIFY]] as const) {

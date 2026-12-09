@@ -49,6 +49,7 @@ const COMMANDS: Record<string, CommandSpec> = {
   reload: { description: 'Discard the in-memory ApeironNgn store and rehydrate it from the AperasKG/Apeiron/ mirror on disk.', load: () => import('./kgReload') },
   identity: { description: "Show or set this machine's identity.json (currently just machineNumber).", load: () => import('./kgIdentity') },
   skill: { description: "Install this package's bundled skills (aperas, kg-doc-ingest) and the role agents' definitions into an agent's skill and agent directories.", load: () => import('./kgSkill') },
+  migrate: { description: "Migrate the stored data of the project's graphs to the shape this version stores (a dry run by default, --apply writes), offline, with the service stopped.", load: () => import('./kgMigrate') },
   'check-links': { description: 'Run a drift-style link integrity sweep comparing stored .links against live block text.', load: () => import('./kgCheckLinks') },
 };
 

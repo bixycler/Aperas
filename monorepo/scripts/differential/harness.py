@@ -63,6 +63,10 @@ import sys
 import tempfile
 import time
 
+if os.path.dirname(os.path.abspath(__file__)) not in sys.path:
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import storedpath  # noqa: E402
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 SCRIPTS = os.path.dirname(HERE)
 MONOREPO = os.path.dirname(SCRIPTS)
@@ -78,7 +82,7 @@ REFERENCE_NAME_VAR = "APERAS_GRAPH_NAME"
 PROJECT_ID = "differential.test"
 NEW_CWD_VAR = "APERAS_CWD"
 REFERENCE_PROTOCOL = 1
-PROTOCOL = 2   # the wire protocol of this checkout's service (`serviceProtocol.ts#PROTOCOL`)
+PROTOCOL = 3   # the wire protocol of this checkout's service (`serviceProtocol.ts#PROTOCOL`)
 PORT_RANGE = (2800, 2899)
 SOCKET_PATH_LIMIT = 100
 # The verbs that take `--flush` and `--no-prompt` (read from the sources of both code bases; the reference also has `unlink` and `migrate-frontmatter`).
@@ -229,6 +233,31 @@ def processes_with_env(needles):
         if any(n + "\0" in env for n in needles):
             found.append(int(name))
     return sorted(found)
+
+
+def stamp_shape(side):
+    """Writes the `storedShape` of the side's code into the `aperas.graph.json` of its mirror, for a mirror that this harness builds in the form that code stores (the corpus builder); nothing for code that has no stamp."""
+    shape = code_shape_and_ops(side.code).get("storedShape")
+    if not side.project or shape is None:
+        return
+    path = os.path.join(side.apeiron, "aperas.graph.json")
+    current = read_json(path) if os.path.exists(path) else {}
+    current = current if isinstance(current, dict) else {}
+    current["storedShape"] = shape
+    with open(path, "w", encoding="utf-8") as h:
+        json.dump(current, h, indent=2)
+        h.write("\n")
+
+
+def migrate_stored_shape(side, timeout=300):
+    """Brings a copy of a snapshot to the stored shape of its code with `aperas migrate --apply` (a stamp the service of that code requires), for a side whose code has the command: the mirror of the new side, and the reference of a run that uses this code
+    for both sides. Nothing for the reference code of the older engine, which has neither the command nor the stamp. -> {"status": ..., "stdout": ...}, or None."""
+    if not side.project or not os.path.exists(os.path.join(side.code, "packages", "cli", "src", "kgMigrate.ts")):
+        return None
+    r = subprocess.run([side.tsx, side.entry, "migrate", "--apply"], cwd=side.root, capture_output=True, text=True, stdin=subprocess.DEVNULL, env=side.env, timeout=timeout)
+    if r.returncode != 0:
+        raise Failure("aperas migrate --apply on the copy of the side %s ended with status %d: %s %s" % (side.name, r.returncode, r.stdout.strip()[-400:], r.stderr.strip()[-400:]))
+    return {"status": r.returncode, "stdout": r.stdout.strip()[-1500:]}
 
 
 # ---------------------------------------------------------------------------------------------------------------- a side
@@ -520,11 +549,30 @@ def wait_ready(side, timeout):
         time.sleep(0.5)
 
 
+def code_shape_and_ops(code):
+    """The stored shape and the operations a code of this checkout's kind says of itself on every request (`serviceProtocol.ts#SERVICE_OPS`, `storedShape.ts#STORED_SHAPE`), read from its sources so that the harness names what that code names."""
+    out = {}
+    try:
+        with open(os.path.join(code, "packages", "cli", "src", "service", "serviceProtocol.ts"), encoding="utf-8") as h:
+            m = re.search(r"SERVICE_OPS = \[(.*?)\] as const", h.read(), re.S)
+        if m:
+            out["ops"] = re.findall(r"'([A-Za-z]+)'", m.group(1))
+        with open(os.path.join(code, "packages", "core", "src", "storedShape.ts"), encoding="utf-8") as h:
+            n = re.search(r"STORED_SHAPE = (\d+)", h.read())
+        if n:
+            out["storedShape"] = int(n.group(1))
+    except OSError:
+        pass
+    return out
+
+
 def client_identity(side):
     """What a client of the side says of itself on every request: for the new side its project id, the list of its real pairs and the protocol, as `serviceClient.ts#clientIdentity` does; the
     reference code ignores the field, and gets the real paths of its two roots and its own protocol number."""
     if side.project:
-        return {"projectId": PROJECT_ID, "pairs": side.pairs(), "protocol": PROTOCOL}
+        identity = {"projectId": PROJECT_ID, "pairs": side.pairs(), "protocol": PROTOCOL}
+        identity.update(code_shape_and_ops(side.code))
+        return identity
     return {"apeironRoot": real(side.apeiron), "artifactsRoot": real(side.artifacts), "protocol": REFERENCE_PROTOCOL}
 
 
@@ -785,8 +833,11 @@ def copy_side_legacy(side, dst):
     if not (os.path.isfile(folders_file) and os.path.isfile(main_file)):
         return
     folders, main = load(folders_file), load(main_file)
-    root = next((f for f in folders if f.get("path") == "."), None)
-    main_root = next((f for f in main if f.get("path") == "."), None)
+    artifacts = load(artifacts_file) if os.path.isfile(artifacts_file) else []
+    paths = storedpath.paths_of(folders + artifacts)   # code that stores no path: the path its chain gives; the older form stored one on every document
+    is_root = lambda f: paths.get(f["@id"]) == "."   # noqa: E731
+    root = next((f for f in folders if is_root(f)), None)
+    main_root = next((f for f in main if f.get("path") == "." or f.get("root") is True), None)
     if root is None or main_root is None:
         return
     out = []
@@ -794,10 +845,10 @@ def copy_side_legacy(side, dst):
         if f is root:
             out.append({"@id": f["@id"], "@type": "FolderNode", "holder": True, "title": ".threads", "parent": main_root["@id"], "path": ".threads", "children": f.get("children", [])})
         else:
-            out.append(dict(f, path=".threads/" + f["path"]) if isinstance(f.get("path"), str) else f)
+            out.append(dict(f, path=".threads/" + paths[f["@id"]]) if f["@id"] in paths else f)
     save(folders_file, out)
-    if os.path.isfile(artifacts_file):
-        save(artifacts_file, [dict(a, path=".threads/" + a["path"]) if isinstance(a.get("path"), str) else a for a in load(artifacts_file)])
+    if artifacts:
+        save(artifacts_file, [dict(a, path=".threads/" + paths[a["@id"]]) if a["@id"] in paths else a for a in artifacts])
     if root["@id"] not in main_root.get("children", []):
         main_root["children"] = list(main_root.get("children", [])) + [root["@id"]]
         save(main_file, main)
@@ -1072,6 +1123,11 @@ def run(args):
             moved = migrate_project_graphs(side, args.tools)
             if moved is not None:
                 results["projectMigration"][side.name] = moved
+        results["storedShape"] = {}
+        for side in sides:
+            shaped = migrate_stored_shape(side)
+            if shaped is not None:
+                results["storedShape"][side.name] = shaped
         results["copies"]["newProjectGraphs"] = digest_of(manifest(sides[1].root))
 
         # The starts.

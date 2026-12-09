@@ -75,7 +75,7 @@ describe('the lock beside the mirror', () => {
     const runtime = readLock();
     assert.deepEqual([runtime?.pid, runtime?.httpPort, runtime?.pairs.map((p) => p.apeiron)], [pid, iso.port, apeirons().map(realRoot)], 'the pid, the port and the real roots of the three graphs are in the runtime lock');
     assert.ok(fx.store.mapping.every((m) => m.file.endsWith('.jsonld')), 'the dump writes the files of the mapping only, which are .jsonld files');
-    assert.ok(readdirSync(fx.threadsApeiron).every((n) => n === '.state' || n.endsWith('.jsonld')) && readdirSync(fx.viewsRoot).every((n) => n === '.state' || n.endsWith('.jsonld')), 'the service writes nothing else in the project graphs');
+    assert.ok(readdirSync(fx.threadsApeiron).every((n) => n === '.state' || n === 'aperas.graph.json' || n.endsWith('.jsonld')) && readdirSync(fx.viewsRoot).every((n) => n === '.state' || n === 'aperas.graph.json' || n.endsWith('.jsonld')), 'the service writes nothing else in the project graphs');
   });
 
   test('a second service on the same mirror through another run directory refuses to start: exit 1, the reason names the first (the pid read from its runtime lock, its run directory), and nothing it wrote is left', async () => {

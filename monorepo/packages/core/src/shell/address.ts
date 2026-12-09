@@ -59,6 +59,16 @@ export function graphPathOf(db: Db, path: string): GraphPath {
 }
 
 /**
+ * The place a path of a link means, read from the shared namespace of display paths: the first segment `threads.<projectId>` (the id of the threads graph, the form a link of the default graph to a thread document is written in) is the threads
+ * graph with the segment removed (`.` for the graph's root folder), and any other path is what `graphPathOf` reads, the alias `.threads` included.
+ */
+export function graphPathOfLink(db: Db, path: string): GraphPath {
+  if (path === db.threadsGraph) return { graph: db.threadsGraph, path: '.' };
+  if (path.startsWith(`${db.threadsGraph}/`)) return { graph: db.threadsGraph, path: path.slice(db.threadsGraph.length + 1) };
+  return graphPathOf(db, path);
+}
+
+/**
  * The place an address `aperas://<graph id>/<path>` means, or null when `ref` is no such address. The id of the default graph and the legacy `tree` (unless another mirror has that id) mean the default graph, or the threads graph
  * when the path has the alias `.threads`; `threads.<projectId>` means the threads graph. The id of another content mirror is refused, naming the graph, and so is the views graph; nothing is read or changed.
  */

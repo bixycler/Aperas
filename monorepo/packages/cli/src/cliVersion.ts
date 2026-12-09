@@ -17,3 +17,14 @@ export function readCliVersion(fromUrl: string = import.meta.url): string {
   }
   throw new Error(`No package.json with a version next to ${dir}`);
 }
+
+/** The record of a build of the built copy of the service (`.built/current/build.json`, written by `npm run refresh:built`): when it was made and the hash of the source tree it was made from. */
+export interface BuildInfo { builtAt: string; sourceHash: string }
+
+/** The `build.json` next to the running file; null when there is none (the source, and the release package: only a built copy of the service has one). `fromUrl` as for `readCliVersion`. */
+export function readBuildInfo(fromUrl: string = import.meta.url): BuildInfo | null {
+  try {
+    const raw = JSON.parse(readFileSync(join(dirname(fileURLToPath(fromUrl)), 'build.json'), 'utf-8')) as { builtAt?: unknown; sourceHash?: unknown };
+    return typeof raw.builtAt === 'string' && typeof raw.sourceHash === 'string' ? { builtAt: raw.builtAt, sourceHash: raw.sourceHash } : null;
+  } catch { return null; }
+}

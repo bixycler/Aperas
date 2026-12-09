@@ -214,9 +214,9 @@ describe('the graphs the shell creates at start', () => {
   test('hold a dump that loads back to the same graphs and the same bytes', () => {
     const engine = newEngine();
     createMirrorGraphs(engine, ALL_GRAPHS);
-    engine.build(TREE, { id: idOf('FolderNode', 1), kind: 'FolderNode', fields: { title: 'root', path: '.' } });
-    engine.build(THREADS, { id: idOf('FolderNode', 2), kind: 'FolderNode', fields: { title: 'threads', path: '.', children: [idOf('ArtifactNode', 3)] } });
-    engine.build(THREADS, { id: idOf('ArtifactNode', 3), kind: 'ArtifactNode', fields: { title: 'coder', path: 'coder.md', children: [idOf('BlockNode', 4)] } });
+    engine.build(TREE, { id: idOf('FolderNode', 1), kind: 'FolderNode', fields: { title: 'root' } });
+    engine.build(THREADS, { id: idOf('FolderNode', 2), kind: 'FolderNode', fields: { title: 'threads', children: [idOf('ArtifactNode', 3)] } });
+    engine.build(THREADS, { id: idOf('ArtifactNode', 3), kind: 'ArtifactNode', fields: { title: 'coder', children: [idOf('BlockNode', 4)] } });
     engine.build(THREADS, { id: idOf('BlockNode', 4), kind: 'BlockNode', fields: { title: 'a turn', type: 'heading' } });
     engine.build(TREE, { id: idOf('Profile', 5), kind: 'Profile', fields: { handle: 'will' } });
     engine.build(VIEWS, { id: idOf('TreeView', 6), kind: 'TreeView', fields: { profile: idOf('Profile', 5), name: 'main', unfolds: [idOf('BlockNode', 4)], root: idOf('ArtifactNode', 3) } });

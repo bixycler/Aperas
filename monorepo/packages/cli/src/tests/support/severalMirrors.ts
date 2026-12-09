@@ -1,6 +1,7 @@
 // A scratch project of two content mirrors (design/packaging.md, "Examples of the configs": the project of two mirrors): the default graph `aperas.kg` and `notes.kg`, each with its own `aperas.graph.json`,
 // its Apeiron directory and its artifacts directory, written under a scratch root, and a config that names both. Each mirror holds the same small tree on purpose, a root folder `.`, a folder `design`
 // and an artifact `design/x.md` with a heading and a paragraph, so that the path both mirrors hold is the case under test; the second mirror holds one more artifact, `design/notes.kg-only.md`. The ids are distinct, as the engine needs.
+import { STORED_SHAPE } from '@aperas/core/storedShape';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -32,10 +33,10 @@ export function buildTree(db: Db, graph: string, base: number, extra = false): M
     ...(extra ? { only: idOf('ArtifactNode', base + 5) } : {}),
   };
   const e = db.engine;
-  e.build(graph, { id: tree.root, kind: 'FolderNode', fields: { title: 'root', path: '.', children: [tree.folder] } });
-  e.build(graph, { id: tree.folder, kind: 'FolderNode', fields: { title: 'design', parent: tree.root, path: 'design', children: [tree.artifact, ...(tree.only ? [tree.only] : [])] } });
-  e.build(graph, { id: tree.artifact, kind: 'ArtifactNode', fields: { title: 'x.md', parent: tree.folder, path: 'design/x.md', children: [tree.heading] } });
-  if (tree.only) e.build(graph, { id: tree.only, kind: 'ArtifactNode', fields: { title: `${graph}-only.md`, parent: tree.folder, path: `design/${graph}-only.md`, children: [] } });
+  e.build(graph, { id: tree.root, kind: 'FolderNode', fields: { title: 'root', root: true, children: [tree.folder] } });
+  e.build(graph, { id: tree.folder, kind: 'FolderNode', fields: { title: 'design', parent: tree.root, children: [tree.artifact, ...(tree.only ? [tree.only] : [])] } });
+  e.build(graph, { id: tree.artifact, kind: 'ArtifactNode', fields: { title: 'x.md', parent: tree.folder, children: [tree.heading] } });
+  if (tree.only) e.build(graph, { id: tree.only, kind: 'ArtifactNode', fields: { title: `${graph}-only.md`, parent: tree.folder, children: [] } });
   e.build(graph, { id: tree.heading, kind: 'BlockNode', fields: { title: 'Intro', parent: tree.artifact, type: 'heading', children: [tree.paragraph] } });
   e.build(graph, { id: tree.paragraph, kind: 'BlockNode', fields: { title: 'Hello', text: `Hello from ${graph}.`, parent: tree.heading, type: 'paragraph', children: [] } });
   return tree;
@@ -72,8 +73,8 @@ export function makeTwoMirrors(options: { notesFlushMs?: number; extra?: Record<
   mkdirSync(join(root, 'artifacts', 'design'), { recursive: true });
   mkdirSync(join(root, 'Notes', 'artifacts', 'design'), { recursive: true });
   dumpMirror(db.engine, root, db.mapping);
-  writeFileSync(join(root, 'Apeiron', 'aperas.graph.json'), JSON.stringify({ graphId: MAIN_ID }));
-  writeFileSync(join(root, 'Notes', 'Apeiron', 'aperas.graph.json'), JSON.stringify({ graphId: NOTES_ID }));
+  writeFileSync(join(root, 'Apeiron', 'aperas.graph.json'), JSON.stringify({ graphId: MAIN_ID, storedShape: STORED_SHAPE }));
+  writeFileSync(join(root, 'Notes', 'Apeiron', 'aperas.graph.json'), JSON.stringify({ graphId: NOTES_ID, storedShape: STORED_SHAPE }));
   const configPath = join(root, 'aperas.config.json');
   const config = {
     projectId: 'scratch.test',

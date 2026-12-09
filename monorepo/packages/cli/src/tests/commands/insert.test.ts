@@ -119,7 +119,7 @@ describe('insert, update and retype', () => {
       const targets = links.map((l) => linkTargetOf(fx, id, l));
       assert.ok(targets.includes(c.betaSec));
       const placeholder = targets.find((t) => t !== c.betaSec)!;
-      assert.equal(stored(placeholder).title, 'NotYetThere');
+      assert.equal(stored(placeholder).title, '# NotYetThere', 'the title of a placeholder is written as a heading line is, with its marks');
       assert.equal((stored(placeholder) as { holder?: boolean }).holder, true);
     });
 
@@ -198,7 +198,7 @@ describe('insert, update and retype', () => {
       const ghost = idOf(fx, 'cmd_demo/mv.md/Mv/Ghost');
       assert.ok(entry('cmd_demo/mv.md', ghost)!.rest.endsWith('(holder)'));
       const r = runInsert(fx.store, { path: ghost });
-      assert.deepEqual(r.lines, [`aperas://id/${ghost}  [heading]  Ghost  (promoted in place)`]);
+      assert.deepEqual(r.lines, [`aperas://id/${ghost}  [heading]  ## Ghost  (promoted in place)`]);
       assert.equal(entry('cmd_demo/mv.md', ghost)!.rest.endsWith('(holder)'), false);
       assert.ok(runInsert(fx.store, { path: ghost }).lines[0].endsWith('(promoted in place)'));
     });
@@ -212,9 +212,9 @@ describe('insert, update and retype', () => {
       assert.equal(parseTree(runTree(fx.store, { pathArg: 'cmd_demo/sub', noHolders: false, showTombstoned: false }) as string[])[0].rest.endsWith('(holder)'), false);
     });
 
-    test('refused: the node as its own anchor, an anchor that has no parent, a target that is not a block, an anchor or a target that does not exist', () => {
+    test('refused: the node as its own anchor, the root folder as an anchor, a target that is not a block, an anchor or a target that does not exist', () => {
       refusedLeavesTree(() => runInsert(fx.store, { path: cc, after: cc }), /The anchor cannot be the same node as the target/);
-      refusedLeavesTree(() => runInsert(fx.store, { path: cc, after: '.' }), /has no parent to insert relative to/);
+      refusedLeavesTree(() => runInsert(fx.store, { path: cc, after: '.' }), /Anchor '.' resolves to a FolderNode — --after\/--before need a Block node/);
       refusedLeavesTree(() => runInsert(fx.store, { path: c.dupArt, after: x }), /resolves to a ArtifactNode — kg:insert only positions Block-level nodes/);
       refusedLeavesTree(() => runInsert(fx.store, { path: c.alphaLinkToBeta, after: x }), /resolves to a Link — kg:insert only positions Block-level nodes/);
       refusedLeavesTree(() => runInsert(fx.store, { path: cc, after: 'cmd_demo/nothing' }), /Anchor 'cmd_demo\/nothing' isn't a tracked/);

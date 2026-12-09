@@ -79,10 +79,10 @@ describe('remove', () => {
       assert.ok(isLive(c.beta) && isLive(c.itemTwo) && isLive(c.dup));
     });
 
-    test('a removed block has no container and no place: toPath() is null for it and for the block under it, and the container it left has no trace of it', () => {
+    test('a removed block has no container: no parent, a path derived through formerParent, and the container it left has no trace of it', () => {
       for (const id of [c.alpha, c.alphaSec]) {
         assert.ok(isDead(id), id);
-        assert.equal((wrap(fx.store, id) as unknown as BlockNode).toPath(), null, `${id} has no path`);
+        assert.equal(typeof (wrap(fx.store, id) as unknown as BlockNode).toPath(), 'string', `${id} has a path, derived through formerParent`);
         assert.equal((wrap(fx.store, id) as unknown as BlockNode).parent, undefined, `${id} has no parent`);
       }
       assert.equal((wrap(fx.store, c.alphaArt) as unknown as BlockNode).treeChildren.some((k) => k.id === c.alpha), false, 'it left the list of its container');

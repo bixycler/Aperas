@@ -4,6 +4,7 @@
   python3 monorepo/scripts/migrate-project-graphs.py <project-dir>                          # dry run: prints what it would do, changes nothing
   python3 monorepo/scripts/migrate-project-graphs.py <project-dir> --apply                  # does it
   python3 monorepo/scripts/migrate-project-graphs.py <project-dir> --apply --backup <dir>   # does it, keeping a copy of every file it removes or rewrites
+  python3 monorepo/scripts/migrate-project-graphs.py <project-dir> --project-id <id> ...    # the project id for a config in the older form (see below)
 
 <project-dir> is the directory of `aperas.config.json` (no walk-up, no default). Without `--apply` the script is a dry run (`--dry` says so
 explicitly; it may not be given with `--apply`): it reads, checks, prints the plan and writes nothing. Run the dry run first.
@@ -19,7 +20,7 @@ What it does, on the project:
   - moves the three kind files of the threads graph from `<default apeiron>/.state/` to the threads graph's `Apeiron` directory, and
     `TreeView.jsonld` to the views graph's directory; `BlockNode.jsonld` and `TreeView.jsonld` byte for byte
   - rewrites the stored `path` of every thread document: the prefix `.threads/` goes (`.threads/coder.md` becomes `coder.md`), and the
-    `.threads` folder becomes the root folder of the threads graph (path `.`, title `Artifacts`, no `holder`, no `parent`; its id and its
+    `.threads` folder becomes the root folder of the threads graph (path `.`, title `Artifacts`, `root: true`, no `holder`, no `parent`; its id and its
     `children` stay, so the `parent` of the documents, the `links` and the `unfolds` and `root` of the views stay valid); folders below it
     lose the prefix from their paths
   - takes the id of the `.threads` folder out of the `children` of the root folder of the main graph (`<default apeiron>/FolderNode.jsonld`)
@@ -28,6 +29,13 @@ What it does, on the project:
   - adds `.threads/` and `.views/` to the `.gitignore` of the project directory, as `aperas init` does (whole lines at its end, under the
     comment line when that is not there; no other line touched)
   - leaves `service.lock` and `.state/` alone, and every other file of the mirror
+
+The config: a config in the older form (the key `graph`, one record, and no `graphs`) is rewritten first, in the same run (and in the dry run's
+plan): `projectId` is written first, and `graph` becomes `graphs`, a list of that one record; every other key (`name`, `threadSizeCap`, ...) stays
+as it was, in its order. The `projectId` is the one the config already has; else the one `--project-id <id>` gives; else the one made of its
+`name` by the rule of `aperas init` (lowercase, every run of characters outside `a-z 0-9` one hyphen, the hyphens at the ends trimmed). A name that
+gives no valid id (a domain name such as aperas.prj; not `id`), or a `--project-id` that is not one, or one that differs from the id the config
+has, is a usage error: nothing is written. A config with both `graph` and `graphs` is refused. `--backup` keeps the old config as it was.
 
 What it refuses (exit 2, every condition listed, nothing written): a config or default mirror it cannot read; a file it does not recognise
 in `<default apeiron>/.state/` (only the four files above and `service.lock`) or in `<default artifacts>/.threads/` (only `.md` files);
@@ -49,12 +57,13 @@ A second run on a migrated project says `nothing to do` and changes nothing.
 """
 import json
 import os
+import re
 import shutil
 import stat
 import sys
 
 SCRIPT = "migrate-project-graphs.py"
-USAGE = "usage: %s <project-dir> [--dry | --apply] [--backup <dir>]   (the first argument is a project directory: one that holds aperas.config.json)" % SCRIPT
+USAGE = "usage: %s <project-dir> [--dry | --apply] [--backup <dir>] [--project-id <id>]   (the first argument is a project directory: one that holds aperas.config.json)" % SCRIPT
 CONFIG_NAME = "aperas.config.json"
 GRAPH_NAME = "aperas.graph.json"
 KINDS = ("ArtifactNode", "FolderNode", "BlockNode")
@@ -124,7 +133,58 @@ def graph_id_of(apeiron):
     return gid if isinstance(gid, str) and gid else "tree"
 
 
-def read_project(project):
+LABEL = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
+
+
+def is_graph_name(value):
+    """The grammar of a graph's name (`graphName.ts`): the hostname rule of RFC 1123 in lowercase, at most 253 characters, and not `id`."""
+    return isinstance(value, str) and 0 < len(value) <= 253 and value != "id" and all(LABEL.match(l) for l in value.split("."))
+
+
+def project_id_of_name(name):
+    """What `aperas init` makes of a name (`projectIdOfName`): lowercase, every run of other characters one hyphen, none at the ends; None when that is no valid id."""
+    pid = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")
+    return pid if is_graph_name(pid) and len(pid) <= 63 else None
+
+
+def modernised(config, raw, project_id):
+    """-> the config in the current form, as a dict, for a config `raw` in the older form (the key `graph`)."""
+    if "graphs" in raw:
+        raise Usage("%s: the config has both \"graph\" and \"graphs\"; remove the one that is not meant" % config)
+    record = raw["graph"]
+    if isinstance(record, dict):
+        if not isinstance(record.get("apeiron"), str) or not record["apeiron"] or not isinstance(record.get("artifacts"), str):
+            raise Usage("%s: \"graph\" must be { \"apeiron\": \"...\", \"artifacts\": \"...\" }" % config)
+        graphs = [record]
+    elif isinstance(record, str) and record:
+        graphs = record
+    else:
+        raise Usage("%s: \"graph\" must be a record { \"apeiron\": \"...\", \"artifacts\": \"...\" } or the folder of a mirror" % config)
+    have = raw.get("projectId")
+    if have is not None and (not isinstance(have, str) or not have):
+        raise Usage("%s: \"projectId\" must be a non-empty string" % config)
+    if have is not None and project_id is not None and project_id != have:
+        raise Usage("%s: --project-id %s differs from the \"projectId\" %s the config has" % (config, json.dumps(project_id), json.dumps(have)))
+    if have is not None:
+        pid = have
+    elif project_id is not None:
+        pid = project_id
+        if not is_graph_name(pid):
+            raise Usage("--project-id %s gives no valid project id (a domain name such as aperas.prj: lowercase labels of letters, digits and hyphens joined by dots; not \"id\")" % json.dumps(pid))
+    else:
+        name = raw.get("name")
+        pid = project_id_of_name(name) if isinstance(name, str) else None
+        if pid is None:
+            raise Usage("%s gives no valid project id (a domain name such as aperas.prj: lowercase labels of letters, digits and hyphens joined by dots; not \"id\"); pass one with --project-id <id>" % ("The name %s" % json.dumps(name) if isinstance(name, str) else "The config, which has no \"name\","))
+    out = {"projectId": pid}
+    for key, value in raw.items():
+        if key == "projectId":
+            continue
+        out["graphs" if key == "graph" else key] = graphs if key == "graph" else value
+    return out
+
+
+def read_project(project, project_id=None):
     """-> dict(dir, id, mirrors, default, threads, views): the places of the project's graphs as `graphConfig.ts` makes them (paths as configured, symlinks not resolved)."""
     config = os.path.join(project, CONFIG_NAME)
     try:
@@ -133,11 +193,16 @@ def read_project(project):
         raise Usage("%s cannot be read as JSON: %s" % (config, err))
     if not isinstance(raw, dict):
         raise Usage("%s: the config must be a JSON object" % config)
+    config_new = None
+    if "graph" in raw:
+        old_bytes = read_bytes(config)
+        raw = modernised(config, raw, project_id)
+        config_new = {"path": config, "text": serialize(raw), "old": old_bytes}
+    elif project_id is not None and raw.get("projectId") != project_id:
+        raise Usage("%s: --project-id %s is for a config in the older form; this one is in the current form%s" % (config, json.dumps(project_id), " and has the \"projectId\" %s" % json.dumps(raw.get("projectId")) if raw.get("projectId") else ""))
     pid = raw.get("projectId")
     if not isinstance(pid, str) or not pid:
         raise Usage("%s: \"projectId\" is required" % config)
-    if "graph" in raw:
-        raise Usage("%s: the key \"graph\" is the older form of \"graphs\"; this script reads the current form" % config)
     graphs = raw.get("graphs")
     records = []
     if isinstance(graphs, str) and graphs:
@@ -171,7 +236,7 @@ def read_project(project):
         chosen = next((m for m in mirrors if m["graphId"] == default), None)
         if chosen is None:
             raise Usage("%s: \"default\" %r is not the id of a content mirror of the project" % (config, default))
-    return {"dir": project, "id": pid, "mirrors": mirrors, "default": chosen, "threads": threads, "views": views}
+    return {"dir": project, "id": pid, "mirrors": mirrors, "default": chosen, "threads": threads, "views": views, "config": config_new}
 
 
 # ---- what the older code left -------------------------------------------------------------------------------------------------------------
@@ -374,7 +439,7 @@ def plan(proj, files, projections, stops):
     new_folders = []
     for f in folders:
         if f.get("path") == ".threads":
-            root = {"@id": f["@id"], "@type": f.get("@type", "FolderNode"), "title": "Artifacts", "path": ".", "children": f.get("children", [])}
+            root = {"@id": f["@id"], "@type": f.get("@type", "FolderNode"), "title": "Artifacts", "path": ".", "root": True, "children": f.get("children", [])}
             new_folders.append(root)
         else:
             g = dict(f)
@@ -498,6 +563,14 @@ def gitignore_update(proj):
     return path, "%s%s%s\n" % (existing or "", lead, "\n".join(added)), missing
 
 
+def write_config(cfg):
+    """Writes the config under a temporary name and renames it."""
+    tmp = tmp_name(cfg["path"])
+    with open(tmp, "w", encoding="utf-8", newline="") as h:
+        h.write(cfg["text"])
+    os.replace(tmp, cfg["path"])
+
+
 def show(proj, path):
     p = os.path.normpath(path)
     rel = os.path.relpath(p, proj["dir"])
@@ -523,6 +596,7 @@ def run(args):
     rest = args[1:]
     apply = dry = False
     backup = None
+    project_id = None
     i = 0
     while i < len(rest):
         a = rest[i]
@@ -535,12 +609,17 @@ def run(args):
                 raise Usage("--backup takes a directory")
             backup = rest[i + 1]
             i += 1
+        elif a == "--project-id":
+            if i + 1 >= len(rest) or rest[i + 1].startswith("-"):
+                raise Usage("--project-id takes an id")
+            project_id = rest[i + 1]
+            i += 1
         else:
             raise Usage("unknown argument %r" % a)
         i += 1
     if apply and dry:
         raise Usage("--apply and --dry are opposites; give one (without --apply the run is a dry run)")
-    proj = read_project(project)
+    proj = read_project(project, project_id)
     if backup is not None:
         roots = [proj["dir"]] + [x for m in proj["mirrors"] for x in (m["apeiron"], m["artifacts"]) if x] + [x for g in (proj["threads"], proj["views"]) for x in (g["apeiron"], g["artifacts"]) if x]
         for r in roots:
@@ -562,7 +641,10 @@ def run(args):
     print("views graph: %s%s" % (proj["views"]["apeiron"], " [implicit]" if proj["views"].get("implicit") else ""))
     print("(applying)" if apply else "(dry run, nothing written)")
 
-    if not legacy and not stops:
+    cfg = proj["config"]
+    if cfg is not None:
+        print("config: %s is in the older form (\"graph\"); it becomes the current form, with projectId %s" % (CONFIG_NAME, proj["id"]))
+    if not legacy and not stops and cfg is None:
         print("nothing to do: no file of the older layout is left in %s or %s" % (os.path.join(default["apeiron"], STATE), os.path.join(default["artifacts"] or "<no artifacts>", ".threads")))
         print("MIGRATION: nothing to do")
         return 0
@@ -586,6 +668,19 @@ def run(args):
             print("  -", s)
         return 2
 
+    if built is None:   # a config in the older form and no file of the older layout: the config is all there is
+        print("  rewrite  %s  projectId %s, graph becomes graphs" % (CONFIG_NAME, proj["id"]))
+        if not apply:
+            print("MIGRATION: dry run, nothing written (add --apply to do it%s)" % ("" if backup is not None else "; --backup <dir> keeps the old config"))
+            return 0
+        if backup is not None:
+            dst = backup_target(proj, backup, cfg["path"])
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            shutil.copy2(cfg["path"], dst)
+        write_config(cfg)
+        print("MIGRATION: done")
+        return 0
+
     # ---- the plan, as lines
     t_apeiron, v_apeiron, t_artifacts = proj["threads"]["apeiron"], proj["views"]["apeiron"], proj["threads"]["artifacts"]
     actions = []   # (verb, shown path, detail)
@@ -604,6 +699,8 @@ def run(args):
     main_new = built["main"]
     if main_new:
         actions.append(("rewrite", show(proj, main_new["path"]), "%d records, the .threads folder out of the children of %s%s" % (main_new["records"], ", ".join(main_new["listed_by"]), "; the file was not in the writer's form and is written in it" if built["reformatted"] else "")))
+    if cfg is not None:
+        actions.append(("rewrite", CONFIG_NAME, "projectId %s, graph becomes graphs" % proj["id"]))
     gpath, gtext, gadded = gitignore_update(proj)
     if gtext is not None:
         actions.append(("append" if os.path.exists(gpath) else "write", show(proj, gpath), "%s" % ", ".join(gadded)))
@@ -614,7 +711,7 @@ def run(args):
     if top and old_dirs:
         actions.append(("remove", show(proj, top), "the directory, when it is empty"))
     if backup is not None:
-        to_back = list(files.values()) + [p for _, p in projections] + ([main_new["path"]] if main_new else []) + ([gpath] if gtext is not None and os.path.exists(gpath) else [])
+        to_back = list(files.values()) + [p for _, p in projections] + ([main_new["path"]] if main_new else []) + ([gpath] if gtext is not None and os.path.exists(gpath) else []) + ([cfg["path"]] if cfg is not None else [])
         actions.insert(0, ("backup", backup, "%d files, each under its path relative to the project directory" % len(to_back)))
     for verb, path, detail in actions:
         print("  %-8s %s  %s" % (verb, path, detail))
@@ -638,6 +735,9 @@ def run(args):
                 os.makedirs(os.path.dirname(dst), exist_ok=True)
                 shutil.copy2(path, dst)
             wrote.append("backup of %d files in %s" % (len(to_back), backup))
+        if cfg is not None:
+            undo.append(("restore", cfg["path"], cfg["old"]))
+            write_config(cfg)
         for name, item in built["out"]["threads"].items():
             write_new(os.path.join(t_apeiron, name), item["text"].encode("utf-8") if "text" in item else item["bytes"], undo)
         for name, item in built["out"]["views"].items():

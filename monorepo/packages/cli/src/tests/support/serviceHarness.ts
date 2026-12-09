@@ -70,7 +70,7 @@ export async function isolateService<F extends ScratchProject>(fx: F, options: {
   if (options.threadSizeCap !== undefined) process.env.APERAS_THREAD_SIZE_CAP = String(options.threadSizeCap);
   const iso: ServiceIsolation<F> = { fx, runDir, port, ambient };
   assertIsolated(iso);
-  process.once('exit', () => { try { killScratchService(iso); } catch { /* the process is ending */ } });
+  registerNet(iso);
   return iso;
 }
 
@@ -98,6 +98,7 @@ export function assertIsolated(iso: ServiceIsolation<ScratchProject>): void {
 /** Starts the service the way `aperas service start` does; refuses to run if anything is listening or locked in the scratch run directory already. Returns the pid of the service. */
 export async function startService(iso: ServiceIsolation<ScratchProject>, options: { startAnyway?: boolean } = {}): Promise<number> {
   assertIsolated(iso);
+  registerNet(iso); // every start registers the net, so that a service started through a harness that did not call `isolateService` is covered as well
   if (readLock() !== null) throw new Error(`A lock already exists in the scratch run directory ${iso.runDir}`);
   if (await ping()) throw new Error(`Something already answers on the scratch socket ${getSocketPath()}`);
   const log = console.log;
@@ -132,6 +133,20 @@ function scratchPid(iso: ServiceIsolation<ScratchProject>): number | null {
   return lock.pid;
 }
 
+const netted = new Set<string>();
+
+/** The safety net of a test process: the services of the scratch project are killed (SIGKILL, synchronously) when the process exits, and when it is told to end with SIGTERM or SIGINT, which `exit` alone does not see. Registered once per scratch project; the signal handlers
+ *  kill the services and then end the process with the status the signal stands for (128 + the signal number), which is what the process did before they were installed. A SIGKILL cannot be caught: the runner's sweep (`support/sweep.mjs`) covers that. */
+export function registerNet(iso: ServiceIsolation<ScratchProject>): void {
+  if (netted.has(iso.fx.root)) return;
+  netted.add(iso.fx.root);
+  const kill = () => { try { killScratchService(iso); } catch { /* the process is ending */ } };
+  process.once('exit', kill);
+  for (const [signal, code] of [['SIGTERM', 143], ['SIGINT', 130]] as const) {
+    process.once(signal, () => { kill(); process.exit(code); });
+  }
+}
+
 /** SIGKILL on the scratch service, synchronously: the safety net at the exit of the test process. */
 function killScratchService(iso: ServiceIsolation<ScratchProject>): void {
   for (const pid of leftoverProcesses(iso)) { try { process.kill(pid, 'SIGKILL'); } catch { /* gone */ } }
@@ -150,6 +165,15 @@ export async function stopService(iso: ServiceIsolation<ScratchProject>, timeout
   return true;
 }
 
+/** Ends whatever service the scratch project has, however a test came to the end of its cases: SIGTERM through the lock when the lock is there (the graceful stop), then SIGKILL on every process of a service of the scratch project that the lock did not
+ *  reach (a lock that was removed or replaced, a service that never wrote one). Returns the pids that needed the SIGKILL. For the `after` of a test that starts services through the CLI as well as through `startService`. */
+export async function stopScratchServices(iso: ServiceIsolation<ScratchProject>): Promise<number[]> {
+  try { await stopService(iso); } catch { /* the kill below is the answer */ }
+  const left = leftoverProcesses(iso);
+  killScratchService(iso);
+  return left;
+}
+
 /** The pids of the processes of a service of this scratch project: a command line with `service.ts` and, in the environment the service was started with, `APERAS_CWD` set to the scratch project. Linux only. */
 export function leftoverProcesses(iso: ServiceIsolation<ScratchProject>): number[] {
   if (!existsSync('/proc/self/environ')) return [];
@@ -159,7 +183,7 @@ export function leftoverProcesses(iso: ServiceIsolation<ScratchProject>): number
     if (!/^\d+$/.test(name) || Number(name) === process.pid) continue;
     try {
       const cmdline = readFileSync(`/proc/${name}/cmdline`, 'utf-8');
-      if (!cmdline.includes('service.ts')) continue;
+      if (!cmdline.includes('service.ts') && !cmdline.includes('--__service')) continue; // a service of the source (`service.ts`) or of a bundle (`aperas.js --__service`)
       if (readFileSync(`/proc/${name}/environ`, 'utf-8').includes(needle)) pids.push(Number(name));
     } catch { /* the process ended, or is not ours */ }
   }

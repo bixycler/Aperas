@@ -24,7 +24,7 @@
 
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
-import { parseMarkdownTree, extractAbstract, parseFrontmatterFields, collectLinkCodesFromText, type ParsedBlockNode } from './astParser';
+import { parseMarkdownTree, extractAbstract, parseFrontmatterFields, collectLinkCodesFromText, extractLangFromFrontmatter, type ParsedBlockNode, type DocLang } from './astParser';
 import { isReadmeFilename, type PendingLinkCodes } from './artifacts';
 import { generateNodeId } from './snowflake';
 import { carryForwardProp, type PropEntry } from './props';
@@ -49,6 +49,11 @@ export interface FolderReaders {
   artifactKeyAt(path: string): string | undefined;
   /** What of the live FolderNode at `path` a rebuild carries forward: its `props` and its README content in reconcile shape. */
   existingAt(path: string): { props?: PropEntry[]; readmeChildren?: ParsedBlockNode[] } | undefined;
+  /** Converts the internal references of a README's fresh parse (its blocks) and of its `description` to the stored form, before the reconcile compares; `path` is the README's own path. */
+  convertTree?(root: ParsedBlockNode, path: string, lang: DocLang): void;
+  /** Decides which of the ids that the anchors of a README's fresh parse give its blocks keep (`shell/givenIds.ts`), before the conversion and the reconcile; `folderKey` is the folder that holds the README, `path` the README's own. */
+  resolveIds?(root: ParsedBlockNode, folderKey: string, path: string): void;
+  convertText?(text: string, path: string): string;
 }
 
 export function buildFolderTree(
@@ -92,6 +97,8 @@ export function buildFolderTree(
       // — the same primitive `ArtifactNode.text` already used — and nothing is removed from
       // `readmeChildren`, so this deliberately duplicates whatever that text already is among the
       // README's own rendered children.
+      readers.resolveIds?.(parsedRoot, folderId, relative(artifactsDir, fullPath));
+      readers.convertTree?.(parsedRoot, relative(artifactsDir, fullPath), extractLangFromFrontmatter(frontmatter));
       readmeText = extractAbstract(parsedRoot);
       // Reconcile against the existing FolderNode's own README content (if any), the same
       // `reconcileTree` an `ArtifactNode` uses (`node.ts`'s `ingestFromDisk`) — matches by content,
@@ -120,6 +127,7 @@ export function buildFolderTree(
       // `ingestFolderTree` to resolve once the whole tree write actually lands, keyed by this
       // folder's own bare snowflake.
       const frontmatterFields = parseFrontmatterFields(frontmatter);
+      if (frontmatterFields.description && readers.convertText) frontmatterFields.description = readers.convertText(frontmatterFields.description, relative(artifactsDir, fullPath));
       readmeProps = Object.keys(frontmatterFields).length > 0
         ? Object.entries(frontmatterFields).map(([key, value]) => carryForwardProp(existing?.props, key, value))
         : undefined;

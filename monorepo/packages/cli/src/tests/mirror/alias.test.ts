@@ -10,6 +10,7 @@ import { join } from 'node:path';
 import { aliasedPath, graphPathOf, graphPathOfAddress, threadsAliasRest, treeAddressOf } from '@aperas/core/shell/address';
 import { closeDb, isThreadScoped } from '@aperas/core/shell/db';
 import { resolveDeepPath } from '@aperas/core/shell/resolve';
+import { derivedPathOrNull } from '@aperas/core/shell/artifacts';
 import { resolveDeepPathDetail } from '@aperas/core/shell/resolveCreate';
 import { checkLinkIntegrity } from '@aperas/core/shell/linkIntegrity';
 import { ingestFolderTree } from '@aperas/core/shell/folders';
@@ -49,7 +50,7 @@ describe('one thread document and one document of the default graph, both at the
   });
   after(() => fx.cleanup());
 
-  test('the three forms of the address mean the one node of the threads graph, with the stored path coder.md; the plain path means the default graph\'s', () => {
+  test('the three forms of the address mean the one node of the threads graph, with the path coder.md; the plain path means the default graph\'s', () => {
     assert.notEqual(thread, plain);
     assert.equal(THREADS(), 'threads.scratch.test');
     for (const ref of ['.threads/coder.md', './.threads/coder.md', '/.threads/coder.md', 'aperas://threads.scratch.test/coder.md', 'aperas://tree/.threads/coder.md']) {
@@ -57,8 +58,8 @@ describe('one thread document and one document of the default graph, both at the
       assert.equal(resolveDeepPathDetail(db(), ref)?.id, thread, `${ref} (the resolver that can create)`);
     }
     for (const ref of ['coder.md', 'aperas://tree/coder.md', '/coder.md']) assert.equal(resolveDeepPath(db(), ref), plain, ref);
-    assert.equal(runShow(db(), thread).path, 'coder.md', 'the stored path has no prefix');
-    assert.equal(runShow(db(), plain).path, 'coder.md');
+    assert.equal(derivedPathOrNull(db(), thread), 'coder.md', 'the path of the threads graph has no prefix');
+    assert.equal(derivedPathOrNull(db(), plain), 'coder.md');
     assert.deepEqual(db().maps.duplicates(), [], 'and the same path in the two graphs is no duplicate');
     assert.deepEqual([db().engine.graphOf(thread), db().engine.graphOf(plain)], [THREADS(), 'tree']);
     assert.equal(isThreadScoped(db(), thread), true);
@@ -98,7 +99,7 @@ describe('one thread document and one document of the default graph, both at the
     const root = resolveDeepPath(db(), '.threads')!;
     assert.ok(root.startsWith('FolderNode:'));
     assert.equal(db().engine.graphOf(root), THREADS());
-    assert.equal(runShow(db(), root).path, '.');
+    assert.equal(derivedPathOrNull(db(), root), '.');
     assert.deepEqual((wrap(db(), root) as unknown as FolderNode).treeChildren.map((c) => c.id), [thread]);
     const mainRoot = resolveDeepPath(db(), '.')!;
     assert.notEqual(mainRoot, root);

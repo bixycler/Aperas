@@ -52,6 +52,7 @@ import { unlinkSync, readFileSync, readdirSync, writeFileSync, existsSync, appen
 import { join, resolve, dirname, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { legacyRefusal, legacyWarning } from '@aperas/core/legacyState';
+import { storedShapeRefusal } from '@aperas/core/storedShape';
 import { migrationScriptPath } from '../migrationScript';
 import { openDb, closeDb, loadRefusal, REFUSAL_SHOWN_IDS, isThreadScoped, type Db, type Opened } from '@aperas/core/shell/db';
 import { dumpMirror } from '@aperas/core/shell/mirrorDump';
@@ -68,7 +69,7 @@ import { getRunDir, getLockPath, getSocketPath, markReady, clearLock, readLock, 
 import { projectIdentityOf } from './serviceClient';
 import { computeCodeFingerprint } from './codeVersion';
 import { readCliVersion } from '../cliVersion';
-import { encodeMessage, decodeMessage, clientRefusal, CONFLICT_RESOLUTION_HINT, START_ANYWAY_ENV, PROTOCOL, type PingResult, type ServiceEnvelope, type ServiceIdentity, type ServiceRequest, type ServiceResponse } from './serviceProtocol';
+import { encodeMessage, decodeMessage, clientRefusal, CONFLICT_RESOLUTION_HINT, START_ANYWAY_ENV, PROTOCOL, STORED_SHAPE, SERVICE_OPS, type PingResult, type ServiceEnvelope, type ServiceIdentity, type ServiceRequest, type ServiceResponse } from './serviceProtocol';
 import { handleApiRoute, readRequestBody } from './apiRoutes';
 import { checkAuth, allowedOrigins } from './listenerAuth';
 import { serveStatic } from './staticServe';
@@ -173,7 +174,7 @@ export function main(): void {
 
   /** What this service says of itself, in its lock and to every ping: the project id and the real pairs of its mirrors, its version, its protocol and the fingerprint of its code. A client
    *  compares them with what it resolved and refuses another project or older code; this service refuses in turn a request without a matching identity (`handleConnection`). */
-  const identity: ServiceIdentity = { ...projectIdentityOf(project), version: readCliVersion(), protocol: PROTOCOL, codeFingerprint };
+  const identity: ServiceIdentity = { ...projectIdentityOf(project), version: readCliVersion(), protocol: PROTOCOL, storedShape: STORED_SHAPE, ops: [...SERVICE_OPS], codeFingerprint };
 
   /** Ends the start: the lock is cleared so that the client's wait ends at once and `aperas service start` can say why from the log; the mirror lock too, when this process wrote it. */
   const refuseToStart = (why: string): never => {
@@ -188,6 +189,9 @@ export function main(): void {
   const legacyScript = migrationScriptPath();
   const legacy = legacyRefusal(project, legacyScript);
   if (legacy !== null) refuseToStart(legacy);
+  // The stored shape (design/packaging.md, the handshake; planning/core.md, piece 3 of Batch 19): a mirror stamped with another shape than this code stores (none is shape 0) is refused before any graph is opened or lock written.
+  const shapeRefusal = storedShapeRefusal(graphsOfProject(project));
+  if (shapeRefusal !== null) refuseToStart(shapeRefusal);
 
   // The settings of the graphs (directory and flush interval of each) are made from the records of the project, once, and used for every load of this process.
   // A hook of the tests: `APERAS_TEST_STATE_FLUSH_MS` shortens the interval of the two project graphs, the threads graph and the views graph, so that a case reaches their timer without waiting for 3 s.
@@ -403,6 +407,7 @@ export function main(): void {
   function discrepancyKeys(report: LinkIntegrityReport): Set<string> {
     const keys = new Set<string>();
     for (const d of report.discrepancies) for (const code of d.missingCodes) keys.add(`${d.blockId}\u0000${code}`);
+    for (const d of report.deadIdTargets) keys.add(`${d.blockId}\u0000aperas://id/${d.targetId}`);
     return keys;
   }
 
@@ -432,6 +437,19 @@ export function main(): void {
         .filter((code) => !known.has(`${d.blockId}\u0000${code}`))
         .map((code) => ({ blockId: d.blockId, blockTitle: d.blockTitle, code }))
     );
+    // A reference this write left dead (an id of no live node) is a breakage of the same kind. A form other than the id form is not reported here: a code that resolves to nothing yet is routine at a write (`check-links` reports it for the whole graph).
+    const titleOf = (blockId: string): string => {
+      try {
+        return (wrap(store, blockId) as unknown as { title?: string }).title || blockId;
+      } catch {
+        return blockId;
+      }
+    };
+    for (const d of after.deadIdTargets) {
+      const code = `aperas://id/${d.targetId}`;
+      if (!known.has(`${d.blockId}\u0000${code}`)) introduced.push({ blockId: d.blockId, blockTitle: titleOf(d.blockId), code });
+    }
+
     let out = result;
     if (introduced.length > 0) out = { ...out, linkBreakage: introduced };
     if (after.totalLiveBlocks > threadSizeCap && isThreadScoped(store, artifactId)) {
@@ -458,6 +476,9 @@ export function main(): void {
   } {
     let tombstoned = 0;
     let pruned = 0;
+    // A mirror whose stored shape is not this code's (a pull of unmigrated files) is not read, whatever `anyway` says; the graph in memory is kept.
+    const shapeWhy = storedShapeRefusal(graphsOfProject(project));
+    if (shapeWhy !== null) throw new Error(`Refusing to reload, the graph in memory is kept: ${shapeWhy}`);
     if (!discard) {
       // Mark-and-sweep tombstone GC (Aperas-apeironngn-design.md §5) — run here, not discarded:
       // this is exactly the "next service startup/reload" boundary the design settled on, and

@@ -21,6 +21,10 @@ import os
 import shutil
 import sys
 
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import storedpath  # noqa: E402
+
 KINDS = ("ArtifactNode", "BlockNode", "FolderNode", "Profile", "TreeView")
 
 
@@ -51,19 +55,22 @@ def merge(real_dir, small_dir, out_dir, thread_artifact):
             small_docs[(sub, kind)] = load(os.path.join(small_dir, sub, kind + ".jsonld"))
     real_ids = {d["@id"] for docs in real_docs.values() for d in docs}
     by_id = {d["@id"]: d for docs in real_docs.values() for d in docs}
-    real_folder_by_path = {d["path"]: d for docs in real_docs.values() for d in docs if d["@type"] == "FolderNode" and d.get("path")}
+    real_paths = storedpath.paths_of([d for docs in real_docs.values() for d in docs])   # the stored path of a document of the older form, else the one its chain gives
+    small_paths = storedpath.paths_of([d for docs in small_docs.values() for d in docs])
+    real_folder_by_path = {real_paths[d["@id"]]: d for docs in real_docs.values() for d in docs if d["@type"] == "FolderNode" and d["@id"] in real_paths}
     small_by_id = {d["@id"]: d for docs in small_docs.values() for d in docs}
     # the folders of the small corpus that the real graph has already (the root, `.threads`): their children join the real folder's, their id is replaced by the real one
     replaced = {}
     for d in small_by_id.values():
-        if d["@type"] == "FolderNode" and d.get("path") in real_folder_by_path:
-            replaced[d["@id"]] = real_folder_by_path[d["path"]]["@id"]
+        if d["@type"] == "FolderNode" and small_paths.get(d["@id"]) in real_folder_by_path:
+            replaced[d["@id"]] = real_folder_by_path[small_paths[d["@id"]]]["@id"]
     # the thread artifact is renamed
     for d in small_by_id.values():
-        if d["@type"] == "ArtifactNode" and d.get("path", "").startswith(".threads/"):
-            if os.path.join(".threads", thread_artifact) in {x.get("path") for x in by_id.values() if x["@type"] == "ArtifactNode"}:
+        if d["@type"] == "ArtifactNode" and small_paths.get(d["@id"], "").startswith(".threads/"):
+            if os.path.join(".threads", thread_artifact) in {real_paths.get(x["@id"]) for x in by_id.values() if x["@type"] == "ArtifactNode"}:
                 raise Refusal("the real graph has the thread %s already" % thread_artifact)
-            d["path"] = ".threads/" + thread_artifact
+            if "path" in d:   # a document of the older form stores its path; one of the new form derives it from the title
+                d["path"] = ".threads/" + thread_artifact
             d["title"] = thread_artifact
     for key in real_docs:
         sub, kind = key
@@ -88,12 +95,12 @@ def merge(real_dir, small_dir, out_dir, thread_artifact):
             if c in real.setdefault("children", []):
                 continue
             kids = real["children"]
-            if c.startswith("FolderNode:") and real.get("path") == ".":
+            if c.startswith("FolderNode:") and real_paths.get(real_id) == ".":
                 # sorted among the folders: after the last folder whose path sorts before it
-                path = small_by_id[c].get("path", "")
+                path = small_paths.get(c, "")
                 at = 0
                 for i, k in enumerate(kids):
-                    if k.startswith("FolderNode:") and k in by_id and by_id[k].get("path", "") < path and not by_id[k].get("holder"):
+                    if k.startswith("FolderNode:") and k in by_id and real_paths.get(k, "") < path and not by_id[k].get("holder"):
                         at = i + 1
                 kids.insert(at, c)
             else:

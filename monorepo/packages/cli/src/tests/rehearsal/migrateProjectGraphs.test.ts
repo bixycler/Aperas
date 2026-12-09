@@ -10,7 +10,8 @@ import { spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { graphSettingsOf, readProjectConfig } from '@aperas/core/graphConfig';
-import { closeDb, openDb } from '@aperas/core/shell/db';
+import { closeDb, loadRefusal, openDb } from '@aperas/core/shell/db';
+import { migrateScratchProject } from '../support/corpus.ts';
 import { dumpMirror } from '@aperas/core/shell/mirrorDump';
 import { documentsText } from '@aperas/core/shell/mirrorFiles';
 import { F_ROOT, F_THREADS } from '../support/mirrorFixture.ts';
@@ -69,8 +70,8 @@ describe('migrate-project-graphs.py', () => {
     assert.equal(read(root, '.threads/Apeiron/FolderNode.jsonld'), documentsText(expected.FolderNode));
     assert.equal(read(root, '.threads/Apeiron/BlockNode.jsonld'), files['Apeiron/.state/BlockNode.jsonld']);
     const folder = JSON.parse(read(root, '.threads/Apeiron/FolderNode.jsonld'));
-    assert.deepEqual(folder, [{ '@id': F_THREADS, '@type': 'FolderNode', title: 'Artifacts', path: '.', children: expected.FolderNode[0]!.children }]);
-    assert.deepEqual(Object.keys(folder[0]), ['@id', '@type', 'title', 'path', 'children'], 'the key order of a root folder made by init');
+    assert.deepEqual(folder, [{ '@id': F_THREADS, '@type': 'FolderNode', title: 'Artifacts', path: '.', root: true, children: expected.FolderNode[0]!.children }]);
+    assert.deepEqual(Object.keys(folder[0]), ['@id', '@type', 'title', 'path', 'root', 'children'], 'the key order of a root folder made by init');
     for (const a of JSON.parse(read(root, '.threads/Apeiron/ArtifactNode.jsonld'))) assert.ok(!a.path.startsWith('.threads/') && a.parent === F_THREADS, a.path);
     // the views and the projections
     assert.equal(read(root, '.views/TreeView.jsonld'), files['Apeiron/.state/TreeView.jsonld']);
@@ -122,6 +123,94 @@ describe('migrate-project-graphs.py', () => {
     }
   });
 
+  describe('a config in the older form (the key graph)', () => {
+    const OLD = { graph: { apeiron: 'Apeiron', artifacts: 'artifacts' }, name: 'Scratch Brain', threadSizeCap: 10000 };
+    const oldConfig = (root: string, config: Record<string, unknown> = OLD): void => writeFileSync(join(root, 'aperas.config.json'), JSON.stringify(config, null, 2) + '\n');
+    const config = (root: string): Record<string, unknown> => JSON.parse(read(root, 'aperas.config.json'));
+
+    test('the dry run says it, the apply writes projectId first and graphs for graph, and keeps name and threadSizeCap', () => {
+      const root = project();
+      oldConfig(root);
+      const before = manifest(root);
+      const dry = migrate([root]);
+      assert.equal(dry.status, 0, dry.stdout + dry.stderr);
+      assert.match(dry.stdout, /config: aperas\.config\.json is in the older form \("graph"\); it becomes the current form, with projectId scratch-brain/);
+      assert.match(dry.stdout, /rewrite\s+aperas\.config\.json\s+projectId scratch-brain/);
+      assert.deepEqual(changed(before, manifest(root)), [], 'a dry run changes no byte');
+      const backup = join(work, `cfg-backup-${n}`);
+      const r = migrate([root, '--apply', '--backup', backup]);
+      assert.equal(r.status, 0, r.stdout + r.stderr);
+      assert.deepEqual(config(root), { projectId: 'scratch-brain', graphs: [{ apeiron: 'Apeiron', artifacts: 'artifacts' }], name: 'Scratch Brain', threadSizeCap: 10000 });
+      assert.deepEqual(Object.keys(config(root)), ['projectId', 'graphs', 'name', 'threadSizeCap']);
+      assert.equal(readFileSync(join(backup, 'aperas.config.json'), 'utf8'), before['aperas.config.json'], 'the old config is in the backup');
+      assert.equal(readGraphs(root).length, 1);
+      const again = migrate([root, '--apply']);
+      assert.match(again.stdout, /MIGRATION: nothing to do$/m);
+      assert.equal(config(root).projectId, 'scratch-brain');
+    });
+
+    const readGraphs = (root: string): unknown[] => readProjectConfig(join(root, 'aperas.config.json')).mirrors as unknown[];
+
+    test('--project-id overrides the id of the name; an id the config has is kept; the id is the one of aperas init', () => {
+      for (const [args, config0, expected] of [
+        [['--project-id', 'ubrain.prj'], OLD, 'ubrain.prj'],
+        [[], { ...OLD, name: '  AI Twin Brain!! ' }, 'ai-twin-brain'],
+        [[], { ...OLD, name: 'v1.2_x' }, 'v1-2-x'],
+        [[], { projectId: 'kept.prj', ...OLD }, 'kept.prj'],
+      ] as const) {
+        const root = project();
+        oldConfig(root, config0 as Record<string, unknown>);
+        const r = migrate([root, '--apply', ...args]);
+        assert.equal(r.status, 0, r.stdout + r.stderr);
+        assert.equal(config(root).projectId, expected);
+      }
+    });
+
+    test('a name that gives no id, an id that is not valid, or one that differs from the config: a usage error, nothing written', () => {
+      for (const [args, config0, message] of [
+        [[], { ...OLD, name: '!!!' }, /gives no valid project id.*pass one with --project-id/],
+        [[], { graph: OLD.graph }, /The config, which has no "name", gives no valid project id/],
+        [[], { ...OLD, name: 'id' }, /gives no valid project id/],
+        [['--project-id', 'Bad_Id'], OLD, /--project-id "Bad_Id" gives no valid project id/],
+        [['--project-id', 'other'], { projectId: 'kept.prj', ...OLD }, /differs from the "projectId"/],
+        [['--project-id'], OLD, /--project-id takes an id/],
+      ] as const) {
+        const root = project();
+        oldConfig(root, config0 as Record<string, unknown>);
+        const before = manifest(root);
+        for (const extra of [[], ['--apply']]) {
+          const r = migrate([root, ...extra, ...args]);
+          assert.equal(r.status, 2, r.stdout + r.stderr);
+          assert.match(r.stderr, message);
+          assert.deepEqual(changed(before, manifest(root)), []);
+        }
+      }
+    });
+
+    test('--project-id for a config in the current form is refused when it differs', () => {
+      const root = project();
+      const r = migrate([root, '--project-id', 'other.prj']);
+      assert.equal(r.status, 2);
+      assert.match(r.stderr, /is for a config in the older form/);
+    });
+
+    test('a project already in the layout, with only the config in the older form: the config alone is rewritten', () => {
+      const root = project();
+      assert.equal(migrate([root, '--apply']).status, 0);
+      oldConfig(root);
+      const before = manifest(root);
+      const dry = migrate([root]);
+      assert.equal(dry.status, 0, dry.stdout + dry.stderr);
+      assert.match(dry.stdout, /MIGRATION: dry run, nothing written/);
+      assert.deepEqual(changed(before, manifest(root)), []);
+      const r = migrate([root, '--apply']);
+      assert.equal(r.status, 0, r.stdout + r.stderr);
+      assert.match(r.stdout, /MIGRATION: done$/m);
+      assert.deepEqual(changed(before, manifest(root)), ['aperas.config.json']);
+      assert.equal(config(root).projectId, 'scratch-brain');
+    });
+  });
+
   describe('usage errors write nothing', () => {
     const usage = (args: string[], message: RegExp): void => {
       const root = project();
@@ -157,10 +246,10 @@ describe('migrate-project-graphs.py', () => {
       let r = migrate([root]);
       assert.equal(r.status, 2);
       assert.match(r.stderr, /cannot be read as JSON/);
-      writeFileSync(join(root, 'aperas.config.json'), JSON.stringify({ projectId: 'x.prj', graph: { apeiron: 'Apeiron', artifacts: 'artifacts' } }));
+      writeFileSync(join(root, 'aperas.config.json'), JSON.stringify({ projectId: 'x.prj', graph: { apeiron: 'Apeiron', artifacts: 'artifacts' }, graphs: [] }));
       r = migrate([root]);
       assert.equal(r.status, 2);
-      assert.match(r.stderr, /the key "graph" is the older form/);
+      assert.match(r.stderr, /both "graph" and "graphs"/);
     });
   });
 
@@ -418,11 +507,19 @@ describe('migrate-project-graphs.py', () => {
     assert.deepEqual(changed(before, manifest(root)), [], 'every byte is as it was, the threads graph that was written first is gone again');
   });
 
-  test('the writer is the engine\'s: the new code loads the migrated project with nothing to report and dumps the same bytes', () => {
+  test('the writer is the engine\'s: the new code refuses the migrated project while it stores a path, loads it with nothing to report once `aperas migrate` has dropped it, and dumps the same bytes', () => {
     const root = project({ nested: true });
     assert.equal(migrate([root, '--apply']).status, 0);
-    const written = manifest(root);
     const config = readProjectConfig(join(root, 'aperas.config.json'));
+    const refused = openDb(config.mirrors[0]!.apeiron, graphSettingsOf(config), config.configPath);
+    try {
+      assert.equal(refused.load.errors.length, 5, 'every artifact and folder of the three graphs carries a path');
+      assert.match(loadRefusal(refused.load)!, /run `aperas migrate`/);
+    } finally {
+      closeDb(refused.db);
+    }
+    migrateScratchProject(root);
+    const written = manifest(root);
     const opened = openDb(config.mirrors[0]!.apeiron, graphSettingsOf(config), config.configPath);
     try {
       assert.deepEqual({ errors: opened.load.errors, rejected: opened.load.rejected, warnings: opened.warnings, dangling: opened.load.dangling }, { errors: [], rejected: [], warnings: [], dangling: [] });
@@ -432,7 +529,7 @@ describe('migrate-project-graphs.py', () => {
     }
     const after = manifest(root);
     const kinds = ['Apeiron/FolderNode.jsonld', '.threads/Apeiron/ArtifactNode.jsonld', '.threads/Apeiron/FolderNode.jsonld', '.threads/Apeiron/BlockNode.jsonld', '.views/TreeView.jsonld'];
-    for (const k of kinds) assert.equal(after[k], written[k], `${k}: the script's file is what the engine dumps`);
+    for (const k of kinds) assert.equal(after[k], written[k], `${k}: the file without its path is what the engine dumps`);
   });
 
   describe('the mutations of the script (a copy with one rule broken) are caught', () => {

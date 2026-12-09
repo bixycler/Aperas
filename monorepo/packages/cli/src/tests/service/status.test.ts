@@ -15,7 +15,7 @@ import { formatStatus, runStatus, serviceStatus, STATUS_EXIT, type ServiceStatus
 import { computeCodeFingerprint } from '../../service/codeVersion';
 import { readCliVersion } from '../../cliVersion';
 import { getLockPath, getRunDir, getSocketPath, getTokenPath, isProcessAlive, readLock, type LockInfo } from '../../service/serviceLock';
-import { PROTOCOL, sortedPairs } from '../../service/serviceProtocol';
+import { PROTOCOL, STORED_SHAPE, SERVICE_OPS, sortedPairs } from '../../service/serviceProtocol';
 
 const APERAS = join(import.meta.dirname, '..', '..', 'aperas.ts');
 
@@ -48,7 +48,7 @@ describe('aperas service status', () => {
     return child.pid!;
   }
   function writeLock(over: Partial<LockInfo> & { pid: number }): LockInfo {
-    const lock: LockInfo = { socketPath: getSocketPath(), startedAt: new Date(Date.now() - 65_000).toISOString(), status: 'ready', projectId: SCRATCH_PROJECT_ID, pairs: fx.pairs, httpPort: iso.port, version: readCliVersion(), protocol: PROTOCOL, codeFingerprint: computeCodeFingerprint(), ...over };
+    const lock: LockInfo = { socketPath: getSocketPath(), startedAt: new Date(Date.now() - 65_000).toISOString(), status: 'ready', projectId: SCRATCH_PROJECT_ID, pairs: fx.pairs, httpPort: iso.port, version: readCliVersion(), protocol: PROTOCOL, storedShape: STORED_SHAPE, ops: [...SERVICE_OPS], codeFingerprint: computeCodeFingerprint(), ...over };
     mkdirSync(getRunDir(), { recursive: true });
     writeFileSync(getLockPath(), JSON.stringify(lock));
     return lock;

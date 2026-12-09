@@ -2,7 +2,7 @@
 // no files; the fixture is the `sampleMarkdown` string.
 import { describe, test, before } from 'node:test';
 import assert from 'node:assert/strict';
-import { parseMarkdownTree } from '@aperas/core/astParser';
+import { parseMarkdownTree, stripInlineAnchors } from '@aperas/core/astParser';
 import { serializeBlock } from '@aperas/core/project';
 import { reconcileTree } from '@aperas/core/reconcile';
 import { getProp } from '@aperas/core/props';
@@ -65,5 +65,42 @@ describe('markdown AST transducer', () => {
     const { root: reparsed } = parseMarkdownTree(projected);
     const { stats } = reconcileTree(rootBlock, reparsed);
     assert.deepEqual({ added: stats.added, removed: stats.removed, changed: stats.changed }, { added: 0, removed: 0, changed: 0 }, projected);
+  });
+  test('1f: sub-items of a task item (bullet and ordered) read back as list items, not code', () => {
+    const md = '# T\n\n- [x] done\n  - child a\n  - child b\n\n1. [ ] open\n   - child c\n';
+    const { root } = parseMarkdownTree(md);
+    const projected = serializeBlock(root);
+    const { root: reparsed } = parseMarkdownTree(projected);
+    const { stats } = reconcileTree(root, reparsed);
+    assert.deepEqual({ added: stats.added, removed: stats.removed, changed: stats.changed }, { added: 0, removed: 0, changed: 0 }, projected);
+    assert.ok(!/code/.test(JSON.stringify(reparsed.children?.[0]?.children?.map((c: any) => c.type))), projected);
+  });
+
+  test('1g: an anchor at the end of a lead-in colon strips with the space before it', () => {
+    const tag = "<a name='id/BlockNode:X' class='aperas-anchor aperas-id'></a>";
+    assert.equal(stripInlineAnchors(`**Reads**: ${tag}`), '**Reads**:');
+    assert.equal(stripInlineAnchors(`**Reads**: ${tag} more`), '**Reads**: more');
+    const { root } = parseMarkdownTree('# T\n\n- **Reads**:\n  - one\n');
+    const stamp = (n: any) => { n.id ??= `BlockNode:T${Math.random().toString(36).slice(2, 8)}`; (n.children ?? []).forEach(stamp); };
+    stamp(root);
+    const projected = serializeBlock(root);
+    const { root: reparsed } = parseMarkdownTree(projected);
+    const { stats } = reconcileTree(root, reparsed);
+    assert.deepEqual({ added: stats.added, removed: stats.removed }, { added: 0, removed: 0 }, projected);
+  });
+
+  test('1h: an anchor spliced in front of text that keeps its own whitespace gives that whitespace back', () => {
+    const tag = "<a name='id/BlockNode:X' class='aperas-anchor aperas-id'></a>";
+    // `spliceIdAnchor` writes `<space><tag>` after the colon, ahead of the text that followed it.
+    assert.equal(stripInlineAnchors(`**Mirror**: ${tag}  two spaces`), '**Mirror**:  two spaces');
+    assert.equal(stripInlineAnchors(`**Mirror**: ${tag} one space`), '**Mirror**: one space');
+    assert.equal(stripInlineAnchors(`**Mirror**:${tag}`), '**Mirror**:');
+    assert.equal(stripInlineAnchors(`${tag} at the start`), 'at the start');
+  });
+
+  test('1i: a fenced code block in a list item keeps its text as written, without the columns of the list', () => {
+    const { root } = parseMarkdownTree('# T\n\n- **Item**:\n  - nested\n\n    ```\n    a  b\n      c\n    ```\n');
+    const find = (n: any): any => (n.type === 'code' ? n : (n.children ?? []).map(find).find(Boolean));
+    assert.equal(find(root).text, '```\na  b\n  c\n```');
   });
 });

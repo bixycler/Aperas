@@ -20,25 +20,21 @@ describe('the graph of a new node', () => {
 
   test('a profile is in the main graph and a view in the graph of the views, whatever else is given', () => {
     assert.equal(graphOfNewNode(engine, { kind: 'Profile' }), TREE);
-    assert.equal(graphOfNewNode(engine, { kind: 'Profile', path: '.threads/x', under: threadBlock }), TREE);
+    assert.equal(graphOfNewNode(engine, { kind: 'Profile', under: threadBlock }), TREE);
     assert.equal(graphOfNewNode(engine, { kind: 'TreeView' }), VIEWS);
-    assert.equal(graphOfNewNode(engine, { kind: 'TreeView', path: '.threads/x', under: threadBlock }), VIEWS);
+    assert.equal(graphOfNewNode(engine, { kind: 'TreeView', under: threadBlock }), VIEWS);
   });
 
-  test('an artifact or a folder is in the graph it is given, and in the main graph when it is given none, whatever its path', () => {
+  test('an artifact or a folder is in the graph it is given, and in the main graph when it is given none, since a path decides nothing', () => {
     for (const kind of ['ArtifactNode', 'FolderNode']) {
-      assert.equal(graphOfNewNode(engine, { kind, path: 'coder.md', graph: THREADS }), THREADS, `${kind} given the threads graph`);
-      assert.equal(graphOfNewNode(engine, { kind, path: '.', graph: THREADS }), THREADS, `${kind} the root of the threads graph`);
-      assert.equal(graphOfNewNode(engine, { kind, path: 'design/core.md' }), TREE, `${kind} given none`);
-      assert.equal(graphOfNewNode(engine, { kind, path: '.threads/coder.md' }), TREE, `${kind}: a stored path that begins .threads decides nothing`);
-      assert.equal(graphOfNewNode(engine, { kind, path: '.threads' }), TREE, `${kind} .threads`);
+      assert.equal(graphOfNewNode(engine, { kind, graph: THREADS }), THREADS, `${kind} given the threads graph`);
+      assert.equal(graphOfNewNode(engine, { kind }), TREE, `${kind} given none`);
     }
   });
 
-  test('the stored path of a node is not read: a block under a container takes the container\'s graph, not a path', () => {
+  test('a block under a container takes the container\'s graph, not a path', () => {
     assert.equal(graphOfNewNode(engine, { kind: 'BlockNode', under: block }), TREE);
     assert.equal(graphOfNewNode(engine, { kind: 'BlockNode', under: threadBlock }), THREADS);
-    assert.equal(graphOfNewNode(engine, { kind: 'BlockNode', path: '.threads/x', under: block }), TREE, 'a path given to a block does not matter');
     assert.equal(graphOfNewNode(engine, { kind: 'Link', under: threadBlock }), THREADS, 'nor does a link\'s: it takes its owner\'s graph');
     assert.equal(graphOfNewNode(engine, { kind: 'StringProp', under: view }), VIEWS);
   });
@@ -46,15 +42,13 @@ describe('the graph of a new node', () => {
   test('a profile and an artifact or a folder given no graph take the default graph the rule is given, whatever its id: tree is only the id of a mirror that defines none', () => {
     const graphs = { defaultGraph: 'aperas.kg', viewsGraph: VIEWS };
     assert.equal(graphOfNewNodeIn(engine, { kind: 'Profile' }, graphs), 'aperas.kg');
-    assert.equal(graphOfNewNodeIn(engine, { kind: 'ArtifactNode', path: 'design/core.md' }, graphs), 'aperas.kg');
-    assert.equal(graphOfNewNodeIn(engine, { kind: 'FolderNode', path: '.' }, graphs), 'aperas.kg');
-    assert.equal(graphOfNewNodeIn(engine, { kind: 'ArtifactNode', path: 'coder.md', graph: THREADS }, graphs), THREADS, 'and one given the threads graph the threads graph');
+    assert.equal(graphOfNewNodeIn(engine, { kind: 'ArtifactNode' }, graphs), 'aperas.kg');
+    assert.equal(graphOfNewNodeIn(engine, { kind: 'FolderNode' }, graphs), 'aperas.kg');
+    assert.equal(graphOfNewNodeIn(engine, { kind: 'ArtifactNode', graph: THREADS }, graphs), THREADS, 'and one given the threads graph the threads graph');
     assert.equal(graphOfNewNodeIn(engine, { kind: 'TreeView' }, graphs), VIEWS);
   });
 
-  test('is an error for what the rule cannot place: an artifact or a folder with no path, a block with no container, a container in no graph', () => {
-    assert.throws(() => graphOfNewNode(engine, { kind: 'ArtifactNode' }), /needs its path/);
-    assert.throws(() => graphOfNewNode(engine, { kind: 'FolderNode', under: block }), /needs its path/);
+  test('is an error for what the rule cannot place: a block with no container, a container in no graph', () => {
     assert.throws(() => graphOfNewNode(engine, { kind: 'BlockNode' }), /needs the node it is built under/);
     assert.throws(() => graphOfNewNode(engine, { kind: 'BlockNode', under: idOf('BlockNode', 99) }), /in no graph/);
   });

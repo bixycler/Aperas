@@ -4,6 +4,8 @@
 //   npm run verify -- [--suite <name|path>] [--group <dir[,dir]>] [--case <name>] [--list]
 //                     [--concurrency N] [--timeout MS] [--help]
 //
+// With no `--suite`, `--group` or `--case`, it runs the `commit` suite and then the `processes` suite (when the tests directory has it), each with its own header, budget and SUMMARY line, and exits with the worst status.
+//
 // `--help` (or `-h`) prints the usage, the suites found in `suites/` and the groups, and exits 0. Every other
 // run except `--list` prints a header line first (suite or group, budget, file count, concurrency, timeout);
 // the final SUMMARY line carries the suite's name.
@@ -21,12 +23,16 @@ import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { spawn } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
+import { RUN_MARKER_ENV, sweepScratchServices } from './support/sweep.mjs';
 
 const SUITE_SUFFIX = '.suite.mjs';
 const TEST_SUFFIX = '.test.ts';
 const NOT_GROUPS = new Set(['suites', 'support', 'legacy']);
 const USAGE = 'usage: run.mjs [--suite <name|path>] [--group <dir[,dir]>] [--case <name>] [--list] [--concurrency N] [--timeout MS] [--help]';
 const DEFAULT_SUITE = 'commit';
+/** What a bare `npm run verify` runs, in this order: the first always, the others when the tests directory has the suite. */
+const DEFAULT_SUITES = ['commit', 'processes'];
 const DEFAULT_CONCURRENCY = 2;
 const TIMEOUT_BUDGETED_MS = 120000;
 const TIMEOUT_UNBUDGETED_MS = 900000;
@@ -163,7 +169,7 @@ async function helpText(testsDir) {
   if (groups.length === 0) out.push('  (none found)');
   out.push('',
     'examples:',
-    '  npm run verify                          the commit suite',
+    '  npm run verify                          the commit suite, then the processes suite',
     '  npm run verify -- --suite essential     the few-seconds suite',
     '  npm run verify -- --group links         one group');
   return out.join('\n');
@@ -178,7 +184,22 @@ async function main() {
     console.log(await helpText(testsDir));
     return 0;
   }
+  // With no suite, group or case named, the run is the suites of DEFAULT_SUITES that the tests directory has, one after the other, each with its own header, budget and SUMMARY line;
+  // the exit code is the worst of them (a run that fails does not stop the next one: both are reported).
+  if (opts.suite === undefined && opts.group === undefined && opts.case === undefined) {
+    const present = DEFAULT_SUITES.filter((name, i) => i === 0 || existsSync(suiteFile(testsDir, name)));
+    let worst = 0;
+    for (const [i, name] of present.entries()) {
+      if (i > 0) console.log('');
+      worst = Math.max(worst, await runSuite({ ...opts, suite: name }, testsDir, here, i === 0));
+    }
+    return worst;
+  }
+  return await runSuite(opts, testsDir, here, true);
+}
 
+/** Runs one selection (a suite, or a group) of `testsDir`; `warnUnlisted` says whether the test files of no suite are named. */
+async function runSuite(opts, testsDir, here, warnUnlisted) {
   // The suite whose budget and timeout apply: the named one, else `commit` (a `--group` run alone uses its budget).
   const budgetSuite = suiteFile(testsDir, opts.suite ?? DEFAULT_SUITE);
   const budget = existsSync(budgetSuite) ? await suiteBudget(budgetSuite) : undefined; // a missing suite is refused below
@@ -205,7 +226,7 @@ async function main() {
 
   // A test file that no suite lists never runs by default: say so (a warning, not a failure).
   const suitesDir = join(testsDir, 'suites');
-  if (existsSync(suitesDir)) {
+  if (warnUnlisted && existsSync(suitesDir)) {
     const listed = new Set();
     for (const n of readdirSync(suitesDir).sort()) {
       if (n.endsWith(SUITE_SUFFIX)) for (const f of await resolveSuite(join(suitesDir, n))) listed.add(f);
@@ -242,13 +263,23 @@ async function main() {
     delete env.NT_BUDGET_S;
     env.NT_SUITE = suiteName ?? (groupText ?? DEFAULT_SUITE).replace(/^group /, 'group:');
     if (budget !== undefined) env.NT_BUDGET_S = String(budget);
+    // The marker of this run: a service that a test leaves behind carries it, and is stopped when the files are done (or when this process is signalled), so that a test killed by the timeout or from outside leaves none.
+    const marker = randomBytes(6).toString('hex');
+    env[RUN_MARKER_ENV] = marker;
     const child = spawn(process.execPath, args, { stdio: ['inherit', 'pipe', 'inherit'], cwd: testsDir, env });
+    const onSignal = (sig) => { child.kill(sig); };
+    process.on('SIGINT', onSignal);
+    process.on('SIGTERM', onSignal);
     let tail = '';
     child.stdout.on('data', (chunk) => {
       process.stdout.write(chunk);
       tail = (tail + chunk).slice(-4096);
     });
-    child.on('exit', (code, signal) => {
+    child.on('exit', async (code, signal) => {
+      process.off('SIGINT', onSignal);
+      process.off('SIGTERM', onSignal);
+      const swept = await sweepScratchServices(marker);
+      if (swept.length > 0) console.error(`warning: ${swept.length} test service process(es) left running by the test files were stopped: ${swept.join(', ')}`);
       let status = code ?? (signal ? 1 : 0);
       const ran = /^SUMMARY suite=\S+ ran=(\d+)/m.exec(tail);
       if (opts.case !== undefined && status === 0 && ran && Number(ran[1]) === 0) {

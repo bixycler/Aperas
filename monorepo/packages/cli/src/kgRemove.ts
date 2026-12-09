@@ -10,6 +10,8 @@ import type { Db } from '@aperas/core/shell/db';
 import { resolveDeepPath } from '@aperas/core/shell/resolve';
 import { wrap, tombstoneLiveSubtree, tombstoneEmptiedContainers, type BlockNode, type TreeNode } from '@aperas/core/shell/node';
 import { nodeKindFromId } from '@aperas/core/shell/nodeIds';
+import { graphOfId } from '@aperas/core/shell/db';
+import { isRootFolder } from '@aperas/core/shell/derivedPath';
 import { ensureServiceRunning, request } from './service/serviceClient';
 import { wantsHelp, printHelp } from './kgHelp';
 
@@ -32,8 +34,8 @@ export function runRemove(store: Db, req: RemoveReq): { id: string } {
   if (kind !== 'BlockNode' && kind !== 'ArtifactNode' && kind !== 'FolderNode') {
     throw new Error(`'${req.path}' doesn't resolve to a removable node.`);
   }
-  const target = wrap(store, targetId) as unknown as { path?: string };
-  if (kind === 'FolderNode' && target.path === '.') {
+  const graph = graphOfId(store, targetId);
+  if (kind === 'FolderNode' && graph !== undefined && isRootFolder(store, graph, targetId)) {
     throw new Error("Refusing to remove the artifacts root — that would tombstone the whole corpus.");
   }
 

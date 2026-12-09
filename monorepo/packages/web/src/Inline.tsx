@@ -3,6 +3,7 @@ import { Portal } from 'solid-js/web';
 import type { RenderNodeItem, TreeResponse } from './render';
 import { apiFetch } from './apiFetch';
 import { parseMarkdown } from './markdown';
+import { linkTargetId } from './linkTarget';
 import type { RootContent, PhrasingContent } from 'mdast';
 
 /**
@@ -13,8 +14,8 @@ import type { RootContent, PhrasingContent } from 'mdast';
  * text, right here inline, is the click target — no separate superscript, matching the decision to
  * drop one.
  *
- * A link only becomes clickable when its `href` carries a same-corpus `id/<Kind>:<snowflake>`
- * anchor (design/linking.md's Anchors section — the form every internal reference in this corpus
+ * A link only becomes clickable when its `href` is the stored form `aperas://id/<Kind>:<snowflake>` or carries
+ * a same-corpus `#id/<Kind>:<snowflake>` anchor (`./linkTarget`; design/linking.md's Anchors section — the form every internal reference in this corpus
  * has carried since the anchor-cleanup pass) — extracted and used directly as the new apex, the
  * same direct-id tier `resolveDeepPath`/`aperas tree <path>` already special-cases. A legacy
  * slug-path-only anchor (rare; the compatibility form design/linking.md's Anchors section describes
@@ -40,7 +41,6 @@ function MathNode(props: { tex: string; display?: boolean }) {
   );
 }
 
-const ID_FRAGMENT_RE =/#(?:.*\/)?id\/((?:BlockNode|ArtifactNode|FolderNode):[A-Za-z0-9]+)/;
 const BR_RE = /^<br\s*\/?>$/i;
 
 export interface InlineProps {
@@ -238,9 +238,9 @@ export function renderInline(
         return BR_RE.test(node.value.trim()) ? <br /> : <>{node.value}</>;
       case 'link': {
         const content = renderInline(node.children, onNavigate, popover);
-        const idMatch = ID_FRAGMENT_RE.exec(node.url);
-        return idMatch ? (
-          <NavigableLink content={content} targetId={idMatch[1]} href={node.url} onNavigate={onNavigate} popover={popover} />
+        const targetId = linkTargetId(node.url);
+        return targetId ? (
+          <NavigableLink content={content} targetId={targetId} href={node.url} onNavigate={onNavigate} popover={popover} />
         ) : (
           <span class="inline-link inline-link-inert" title={`${node.url} (no resolvable id — can't navigate)`}>{content}</span>
         );

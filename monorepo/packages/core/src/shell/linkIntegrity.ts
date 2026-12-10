@@ -8,10 +8,11 @@
  * `#fragment` anchor) or already tracked separately (`danglingRef`/`retryDanglingRefs`).
  */
 
-import { nodeExists, allIdsOfKind, pathGraphs, type Db } from './db';
+import { nodeExists, allIdsOfKind, pathGraphs, backlinksOf, graphOfId, type Db } from './db';
+import type { ChangeKind } from './writeLayer';
 import { graphPathOf } from './address';
-import { wrap, collectOldWikilinksByBlock, linksInOrder, type ApeironNode, type BlockNode, type Link, type TreeNode } from './node';
-import { collectLinkCodesFromText, type LinkOccurrence } from '../astParser';
+import { wrap, collectOldWikilinksByBlock, linksInOrder, ownerOfLink, type ApeironNode, type BlockNode, type Link, type TreeNode } from './node';
+import { collectLinkCodesFromText, collectLinkCodesFiltered, type LinkOccurrence } from '../astParser';
 import { resolveBlockLinks, retryDanglingRefs, resolveOneCode, artifactPathOfBlock } from './artifacts';
 import { nodeKindFromId } from './nodeIds';
 import { getProp, getProps, type HasProps } from '../props';
@@ -103,6 +104,11 @@ export interface LinkIntegrityReport {
 
 const ID_FORM_RE = /^aperas:\/\/id\/(.+)$/;
 
+/** How a sweep reads the link occurrences of a text. The default parses only a text that `textMayHoldLink` lets through (Batch 20, piece 2); a test hands in the full parse, or a filter made too tight, to compare the reports. */
+export interface SweepOptions {
+  occurrencesOf?: (text: string) => LinkOccurrence[];
+}
+
 
 /** Recursively collects all live BlockNode children of a node */
 function collectAllBlockNodes(node: TreeNode, out: BlockNode[] = []): BlockNode[] {
@@ -133,14 +139,15 @@ function collectAllBlockNodes(node: TreeNode, out: BlockNode[] = []): BlockNode[
  * this block's own `.links` regardless (`issues/linking.md`'s two confirmed incidents both showed
  * "N resolved" at write time with an empty `.links` afterward).
  */
-export function checkLinkIntegrity(store: Db): LinkIntegrityReport {
+export function checkLinkIntegrity(store: Db, options: SweepOptions = {}): LinkIntegrityReport {
+  const occurrencesOf = options.occurrencesOf ?? collectLinkCodesFiltered;
   const t0 = Date.now();
   const ids = allIdsOfKind(store, 'BlockNode', pathGraphs(store));
   const t1 = Date.now();
   const blocks = ids.map((id) => wrap(store, id) as unknown as BlockNode);
   const t2 = Date.now();
-  const result = sweepBlocks(store, blocks);
-  sweepDescriptions(store, result);
+  const result = sweepBlocks(store, blocks, occurrencesOf);
+  sweepDescriptions(store, result, occurrencesOf);
   // A placeholder document or folder (an imagined prefix) is not a block: sweep those kinds for the flag too.
   for (const kind of ['ArtifactNode', 'FolderNode']) {
     for (const id of allIdsOfKind(store, kind, pathGraphs(store))) {
@@ -167,6 +174,160 @@ export function checkArtifactLinkIntegrity(store: Db, artifactId: string): LinkI
   return sweepBlocks(store, collectAllBlockNodes(artifactNode));
 }
 
+/**
+ * The check of a write (planning/core.md, Batch 20, piece 1): the findings the write itself caused, read from the nodes it changed and from the citers of what it removed, and not from every block of the owning artifact.
+ * The write layer names the changed nodes (`WriteLayer.record`); `before` keeps what each of them was; `finish` reads them again. Both sit around the one write.
+ *   - A changed live block is swept as a whole, by the routine that sweeps every block (`sweepBlock`), so a finding of the full check on that block is a finding here. Its findings before the write are read from the text and the `Link` targets it had,
+ *     and what was already there is not reported again (the diff `withLinkCheck` has always made).
+ *   - A node that was live and is dead now (a tombstone, a removal) is looked up by `backlinksOf(id, 'target')`: each block that holds a `Link` to it is checked for the reference it still makes to it, in any artifact and any graph.
+ *   - A move is the change of the moved block and of the hosts it left and entered, so a block that now stands in another artifact is checked where it stands.
+ * It reads only: nothing is repaired and no `Link` is touched. What it cannot see is the citer with no stored `Link` and a code that resolves by name or path: the full check (startup, `check-links`) is the net for those.
+ */
+export interface WriteWatch {
+  /** The `before` of `WriteLayer.record`. */
+  before(id: string, how: ChangeKind): void;
+  /** The findings of the write, once it is done, for the nodes `touched` names. */
+  finish(touched: ReadonlySet<string>): WriteCheck;
+}
+
+/** What the check of a write found. `report` is the findings of the full sweep, restricted to the blocks it looked at; `introduced` is what this write added to them. */
+export interface WriteCheck {
+  report: LinkIntegrityReport;
+  /** A code a block holds that resolves and is not in its `.links`, and a reference to a node that is dead, that the write introduced. */
+  introduced: Array<{ blockId: string; blockTitle: string; code: string }>;
+  /** The artifacts or folders that hold a changed live block or held a block the write removed, each once. */
+  owners: string[];
+}
+
+interface Snapshot { live: boolean; text?: string; targetIds?: Set<string> }
+
+export function startWriteWatch(store: Db, options: SweepOptions = {}): WriteWatch {
+  const occurrencesOf = options.occurrencesOf ?? collectLinkCodesFiltered;
+  const snapshots = new Map<string, Snapshot>();
+  const liveNow = (id: string): boolean => {
+    try {
+      return nodeExists(store, id) && !(wrap(store, id) as unknown as { tombstonedAt?: unknown }).tombstonedAt;
+    } catch {
+      return false;
+    }
+  };
+  return {
+    before(id, how) {
+      const kind = nodeKindFromId(id);
+      const live = liveNow(id);
+      if (!live || kind !== 'BlockNode' || how === 'remove') { snapshots.set(id, { live }); return; } // a removed node needs no findings of its own, only the fact that it was live
+      const block = wrap(store, id) as unknown as BlockNode;
+      const targetIds = new Set(linksInOrder(block as unknown as { links?: ApeironNode[] }).map((l) => l.target?.id).filter((t): t is string => !!t));
+      snapshots.set(id, { live, text: block.text, targetIds });
+    },
+    finish(touched) {
+      // The blocks to sweep: the changed ones that are live, and an owner for each link of a changed `Link`.
+      const changed = new Set<string>();
+      const removed = new Set<string>();
+      for (const id of touched) {
+        const kind = nodeKindFromId(id);
+        const was = snapshots.get(id);
+        const live = liveNow(id);
+        if (was?.live && !live) removed.add(id);
+        if (!live) continue;
+        if (kind === 'BlockNode') changed.add(id);
+        else if (kind === 'Link') {
+          const owner = ownerOfLink(store, id);
+          if (owner && nodeKindFromId(owner) === 'BlockNode') changed.add(owner);
+        }
+      }
+      const acc = newAccumulator();
+      const owners = new Set<string>();
+      for (const id of changed) {
+        const block = wrap(store, id) as unknown as BlockNode;
+        sweepBlock(store, block, acc, occurrencesOf);
+        const owner = owningArtifactId(store, id);
+        if (owner) owners.add(owner);
+      }
+      // A removal leaves its artifact too: the owner of a removed node is the owner of the first live container it had.
+      const ownerOfDead = new Map<string, string | null>();
+      const ownerOfRemoved = (id: string): string | null => {
+        const known = ownerOfDead.get(id);
+        if (known !== undefined) return known;
+        let owner: string | null = null;
+        try {
+          const former = (wrap(store, id) as unknown as { formerParent?: string }).formerParent;
+          if (former) owner = liveNow(former) ? owningArtifactId(store, former) : ownerOfRemoved(former);
+        } catch { owner = null; }
+        ownerOfDead.set(id, owner);
+        return owner;
+      };
+      for (const id of removed) {
+        const owner = ownerOfRemoved(id);
+        if (owner) owners.add(owner);
+      }
+      // The citers of what the write removed that it did not change itself: only their reference to a removed node is the write's.
+      const citers = new Set<string>();
+      for (const id of removed) {
+        for (const link of backlinksOf(store, id, 'target')) {
+          const owner = ownerOfLink(store, link);
+          if (owner && !changed.has(owner) && !removed.has(owner) && nodeKindFromId(owner) === 'BlockNode' && liveNow(owner)) citers.add(owner);
+        }
+      }
+      const citerAcc = newAccumulator();
+      for (const id of citers) sweepBlock(store, wrap(store, id) as unknown as BlockNode, citerAcc, occurrencesOf);
+      const citerDead = citerAcc.deadIdTargets.filter((d) => removed.has(d.targetId));
+      acc.deadIdTargets.push(...citerDead);
+      acc.totalLiveBlocks += citerAcc.totalLiveBlocks;
+
+      // What was there before: the changed blocks as they were.
+      const pastAcc = newAccumulator();
+      for (const id of changed) {
+        const was = snapshots.get(id);
+        if (!was?.live || was.targetIds === undefined) continue;
+        sweepBlock(store, wrap(store, id) as unknown as BlockNode, pastAcc, occurrencesOf, { text: was.text, targetIds: was.targetIds, removed });
+      }
+      const known = new Set<string>();
+      for (const d of pastAcc.discrepancies) for (const code of d.missingCodes) known.add(`${d.blockId}\u0000${code}`);
+      for (const d of pastAcc.deadIdTargets) known.add(`${d.blockId}\u0000aperas://id/${d.targetId}`);
+      const introduced: WriteCheck['introduced'] = [];
+      const said = new Set(known); // a dead id that resolves and has no `Link` is both a discrepancy and a dead id: said once
+      for (const d of acc.discrepancies) {
+        for (const code of d.missingCodes) {
+          const key = `${d.blockId}\u0000${code}`;
+          if (!said.has(key)) { said.add(key); introduced.push({ blockId: d.blockId, blockTitle: d.blockTitle, code }); }
+        }
+      }
+      for (const d of acc.deadIdTargets) {
+        const code = `aperas://id/${d.targetId}`;
+        const key = `${d.blockId}\u0000${code}`;
+        if (!said.has(key)) { said.add(key); introduced.push({ blockId: d.blockId, blockTitle: titleOfBlock(store, d.blockId), code }); }
+      }
+      return { report: reportOf(acc), introduced, owners: [...owners] };
+    },
+  };
+}
+
+function titleOfBlock(store: Db, blockId: string): string {
+  try {
+    return (wrap(store, blockId) as unknown as { title?: string }).title || blockId;
+  } catch {
+    return blockId;
+  }
+}
+
+/** The number of live `BlockNode`s under an artifact or a folder, counted by the lists of containment and without reading a block: a tombstone is out of its container's list, so the lists hold the live ones. */
+export function countLiveBlocks(store: Db, rootId: string): number {
+  const graph = graphOfId(store, rootId);
+  if (graph === undefined) return 0;
+  const containment = store.engine.schema.roles.containment!;
+  let count = 0;
+  for (const stack = [rootId]; stack.length > 0; ) {
+    const next = stack.pop()!;
+    for (const child of store.engine.items(graph, next, containment)) {
+      if (store.engine.graphOf(child) !== graph) continue;
+      count++;
+      stack.push(child);
+    }
+  }
+  return count;
+}
+
 /** Walks `.parent` up from any node to the id of the `ArtifactNode`/`FolderNode` that owns it —
  *  `artifactPathOfBlock`'s id-returning counterpart, for callers that need to scope a sweep rather
  *  than name a file. Returns `nodeId` itself when it already is an artifact/folder root. */
@@ -186,14 +347,14 @@ export function owningArtifactId(store: Db, nodeId: string): string | null {
  * The `description` of every live artifact and folder is stored text like a block's, and its links are held the same way: the id form and no other, to a live node. A description is scanned for the two
  * findings that read the text alone (`deadIdTargets`, `nonIdForms`); the owner's id stands in `blockId` and `field` says `description`.
  */
-function sweepDescriptions(store: Db, report: LinkIntegrityReport): void {
+function sweepDescriptions(store: Db, report: LinkIntegrityReport, occurrencesOf: (text: string) => LinkOccurrence[]): void {
   for (const kind of ['ArtifactNode', 'FolderNode']) {
     for (const id of allIdsOfKind(store, kind, pathGraphs(store))) {
       const node = wrap(store, id) as unknown as TreeNode & HasProps & { tombstonedAt?: unknown };
       if (node.tombstonedAt) continue;
       const description = getProp(node, 'description');
       if (!description) continue;
-      const occurrences = collectLinkCodesFromText(description);
+      const occurrences = occurrencesOf(description);
       if (occurrences.length === 0) continue;
       let basePath: string | null = null;
       try { basePath = node.toDisplayPath(); } catch { basePath = null; }
@@ -259,104 +420,137 @@ function deadKindOf(store: Db, id: string): 'missing' | 'tombstoned' | null {
   }
 }
 
-function sweepBlocks(store: Db, blocks: BlockNode[]): LinkIntegrityReport {
-  let totalLiveBlocks = 0;
-  let blocksWithLinkText = 0;
-  const discrepancies: LinkDiscrepancy[] = [];
-  const unresolvedTargets: UnresolvedLinkTarget[] = [];
-  const deadIdTargets: DeadIdTarget[] = [];
-  const nonIdForms: NonIdForm[] = [];
-  const placeholders: UnreplacedPlaceholder[] = [];
-  const debug = !!process.env.APERAS_DEBUG_TIMING;
-  let parseMs = 0;
-  let resolveMs = 0;
-  let pathMs = 0;
+/** The findings of a sweep, as a sweep gathers them. */
+interface Accumulator {
+  totalLiveBlocks: number;
+  blocksWithLinkText: number;
+  discrepancies: LinkDiscrepancy[];
+  unresolvedTargets: UnresolvedLinkTarget[];
+  deadIdTargets: DeadIdTarget[];
+  nonIdForms: NonIdForm[];
+  placeholders: UnreplacedPlaceholder[];
+  parseMs: number;
+  resolveMs: number;
+  pathMs: number;
+}
 
+function newAccumulator(): Accumulator {
+  return { totalLiveBlocks: 0, blocksWithLinkText: 0, discrepancies: [], unresolvedTargets: [], deadIdTargets: [], nonIdForms: [], placeholders: [], parseMs: 0, resolveMs: 0, pathMs: 0 };
+}
+
+/** What a block held at a moment before a write: the text, and the targets of its own `Link`s. */
+interface PastBlock {
+  text: string | undefined;
+  targetIds: ReadonlySet<string>;
+  /** The ids this write removed, which were live then: a reference to one of them was not dead yet. */
+  removed: ReadonlySet<string>;
+}
+
+/**
+ * The findings of one live block, put into `acc`: a placeholder, a stored `Link` whose target names no node, and every reference of the text (dead id, form other than the id form, a resolvable code with no `Link`).
+ * `past` reads the block as it was before a write (its old text and the targets of its old `Link`s, the ids the write removed counted as live): only the two findings the check of a write reports (`discrepancies`, `deadIdTargets`) are kept.
+ * One routine serves the sweep of the whole graph, the sweep of an artifact and the check of a write, so that they cannot differ.
+ */
+function sweepBlock(store: Db, block: BlockNode, acc: Accumulator, occurrencesOf: (text: string) => LinkOccurrence[], past?: PastBlock): void {
+  const debug = !!process.env.APERAS_DEBUG_TIMING;
+  let storedLinks: Link[] = [];
+  const unresolvedFrom = acc.unresolvedTargets.length;
+  if (past === undefined) {
+    acc.totalLiveBlocks++;
+    if ((block as unknown as { holder?: boolean }).holder === true) {
+      acc.placeholders.push({ id: block.id, kind: 'BlockNode', title: block.title || block.id, artifactPath: artifactPathOfBlock(block) });
+    }
+    storedLinks = linksInOrder(block as unknown as { links?: ApeironNode[] });
+    if (storedLinks.length > 0) acc.unresolvedTargets.push(...unresolvedTargetsOf(store, block, storedLinks, artifactPathOfBlock(block)));
+  }
+
+  const text = past === undefined ? block.text : past.text;
+  if (!text) return;
+
+  const tp0 = debug ? Date.now() : 0;
+  const occurrences: LinkOccurrence[] = occurrencesOf(text);
+  if (debug) acc.parseMs += Date.now() - tp0;
+  if (occurrences.length === 0) return;
+
+  if (past === undefined) acc.blocksWithLinkText++;
+
+  const actualTargetIds = past === undefined ? new Set(storedLinks.map((l) => l.target?.id).filter((tid): tid is string => !!tid)) : past.targetIds;
+  const tb0 = debug ? Date.now() : 0;
+  const basePath = block.toDisplayPath();
+  const artifactPath = artifactPathOfBlock(block);
+  if (debug) acc.pathMs += Date.now() - tb0;
+  const missingCodes: string[] = [];
+
+  for (const occ of occurrences) {
+    const code = occ.code;
+    let resolved: string | null = null;
+    const tr0 = debug ? Date.now() : 0;
+    try {
+      resolved = resolveOneCode(store, code, basePath, artifactPath, false);
+    } catch {
+      resolved = null; // an ambiguity/lookup failure here is "no confident candidate," not a crash
+    }
+    if (debug) acc.resolveMs += Date.now() - tr0;
+    const idForm = ID_FORM_RE.exec(code);
+    if (idForm) {
+      const dead = past !== undefined && past.removed.has(idForm[1]) ? null : deadKindOf(store, idForm[1]);
+      if (dead) acc.deadIdTargets.push({ blockId: block.id, artifactPath, targetId: idForm[1], kind: dead, linkText: occ.text });
+    } else if (past === undefined && (!occ.requiresAnchorMatch || resolved !== null)) {
+      // An ordinary `#anchor` that names no node is routine; any other reference is stored in the id form and no other.
+      acc.nonIdForms.push({ blockId: block.id, artifactPath, code, linkText: occ.text });
+    }
+    // Only a code that genuinely resolves and is still missing from `.links` counts — see
+    // `checkLinkIntegrity`'s own doc comment for why an unresolved code isn't reported here.
+    if (resolved && !actualTargetIds.has(resolved)) {
+      missingCodes.push(code);
+    }
+  }
+
+  // A stored `Link` to an id that names no node, whose code the text still holds, is a dead id the text reports (the group of "What `check-links` verifies"): it is said once, there.
+  // `unresolvedTargets` keeps the `Link` the text no longer says anything about, and the shapes that are no id form at all.
+  if (past === undefined && acc.unresolvedTargets.length > unresolvedFrom) {
+    const deadHere = new Set(acc.deadIdTargets.filter((d) => d.blockId === block.id).map((d) => d.targetId));
+    if (deadHere.size > 0) {
+      const mine = acc.unresolvedTargets.splice(unresolvedFrom);
+      acc.unresolvedTargets.push(...mine.filter((u) => u.targetId === null || !deadHere.has(u.targetId)));
+    }
+  }
+
+  if (missingCodes.length > 0) {
+    acc.discrepancies.push({
+      blockId: block.id,
+      artifactPath,
+      blockTitle: block.title || block.id,
+      blockText: text.length > 120 ? text.slice(0, 117) + '...' : text,
+      textLinkCodes: occurrences.map((o) => o.code),
+      missingCodes,
+      resolvedLinks: past === undefined ? storedLinks.map((l) => ({ id: l.id, targetId: l.target?.id ?? null })) : [...past.targetIds].map((targetId) => ({ id: '', targetId })),
+    });
+  }
+}
+
+function reportOf(acc: Accumulator): LinkIntegrityReport {
+  return {
+    totalLiveBlocks: acc.totalLiveBlocks,
+    blocksWithLinkText: acc.blocksWithLinkText,
+    discrepancies: acc.discrepancies,
+    unresolvedTargets: acc.unresolvedTargets,
+    deadIdTargets: acc.deadIdTargets,
+    nonIdForms: acc.nonIdForms,
+    placeholders: acc.placeholders,
+  };
+}
+
+function sweepBlocks(store: Db, blocks: BlockNode[], occurrencesOf: (text: string) => LinkOccurrence[] = collectLinkCodesFiltered): LinkIntegrityReport {
+  const acc = newAccumulator();
   for (const block of blocks) {
     if (block.tombstonedAt) continue;
-    totalLiveBlocks++;
-
-    if ((block as unknown as { holder?: boolean }).holder === true) {
-      placeholders.push({ id: block.id, kind: 'BlockNode', title: block.title || block.id, artifactPath: artifactPathOfBlock(block) });
-    }
-
-    const storedLinks = linksInOrder(block as unknown as { links?: ApeironNode[] });
-    if (storedLinks.length > 0) {
-      unresolvedTargets.push(...unresolvedTargetsOf(store, block, storedLinks, artifactPathOfBlock(block)));
-    }
-
-    const text = block.text;
-    if (!text) continue;
-
-    const tp0 = debug ? Date.now() : 0;
-    const occurrences: LinkOccurrence[] = collectLinkCodesFromText(text);
-    if (debug) parseMs += Date.now() - tp0;
-    if (occurrences.length === 0) continue;
-
-    blocksWithLinkText++;
-
-    const actualLinks = storedLinks;
-    const actualTargetIds = new Set(actualLinks.map((l) => l.target?.id).filter((tid): tid is string => !!tid));
-    const tb0 = debug ? Date.now() : 0;
-    const basePath = block.toDisplayPath();
-    const artifactPath = artifactPathOfBlock(block);
-    if (debug) pathMs += Date.now() - tb0;
-    const missingCodes: string[] = [];
-
-    for (const occ of occurrences) {
-      const code = occ.code;
-      let resolved: string | null = null;
-      const tr0 = debug ? Date.now() : 0;
-      try {
-        resolved = resolveOneCode(store, code, basePath, artifactPath, false);
-      } catch {
-        resolved = null; // an ambiguity/lookup failure here is "no confident candidate," not a crash
-      }
-      if (debug) resolveMs += Date.now() - tr0;
-      const idForm = ID_FORM_RE.exec(code);
-      if (idForm) {
-        const dead = deadKindOf(store, idForm[1]);
-        if (dead) deadIdTargets.push({ blockId: block.id, artifactPath, targetId: idForm[1], kind: dead, linkText: occ.text });
-      } else if (!occ.requiresAnchorMatch || resolved !== null) {
-        // An ordinary `#anchor` that names no node is routine; any other reference is stored in the id form and no other.
-        nonIdForms.push({ blockId: block.id, artifactPath, code, linkText: occ.text });
-      }
-      // Only a code that genuinely resolves and is still missing from `.links` counts — see
-      // `checkLinkIntegrity`'s own doc comment for why an unresolved code isn't reported here.
-      if (resolved && !actualTargetIds.has(resolved)) {
-        missingCodes.push(code);
-      }
-    }
-
-    if (missingCodes.length > 0) {
-      discrepancies.push({
-        blockId: block.id,
-        artifactPath,
-        blockTitle: block.title || block.id,
-        blockText: text.length > 120 ? text.slice(0, 117) + '...' : text,
-        textLinkCodes: occurrences.map((o) => o.code),
-        missingCodes,
-        resolvedLinks: actualLinks.map((l) => ({
-          id: l.id,
-          targetId: l.target?.id ?? null,
-        })),
-      });
-    }
+    sweepBlock(store, block, acc, occurrencesOf);
   }
-
-  if (debug) {
-    console.error(`[sweepBlocks] blocks=${blocks.length} withLinkText=${blocksWithLinkText} parse=${parseMs}ms path=${pathMs}ms resolve=${resolveMs}ms`);
+  if (process.env.APERAS_DEBUG_TIMING) {
+    console.error(`[sweepBlocks] blocks=${blocks.length} withLinkText=${acc.blocksWithLinkText} parse=${acc.parseMs}ms path=${acc.pathMs}ms resolve=${acc.resolveMs}ms`);
   }
-
-  return {
-    totalLiveBlocks,
-    blocksWithLinkText,
-    discrepancies,
-    unresolvedTargets,
-    deadIdTargets,
-    nonIdForms,
-    placeholders,
-  };
+  return reportOf(acc);
 }
 
 export interface RepairLinkIntegrityResult {

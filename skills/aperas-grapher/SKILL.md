@@ -104,7 +104,7 @@ Every grapher turn follows this strict 6-step lifecycle:
    - **Settled outcomes**: They go to design and history.
    - **Defects and gaps**: They were already promoted to `issues/` in the Filing Turn.
 2. **Dashboard**: Update the topic's `## Dashboard` in `discussion/<topic>.md`.
-3. **Check Links**: Run `aperas check-links` over the whole corpus.
+3. **Check Links**: Run `aperas check-links` over the whole corpus and fix any finding the turn caused. Every write reports link breakage itself, so that write check is the primary check and the sweep (about 2.4 s) is the net. The sweep reports nothing on a clean graph, so a finding means a new one.
 4. **Project & Stage**: Project modified docs (`aperas project <path> --flush`) and stage the project's graph (`<apeiron>` and `<artifacts>`, or `AperasKG/` in this repository).
 5. **Prune**: If the thread warned of reaching its size cap, tombstone finished tasks with `aperas remove`.
    - **Current task**: Never prune it.
@@ -217,7 +217,7 @@ A delta titled vN needs one `Status` entry per skill whose `Status:` line moved,
 
 ### Full Link Integrity Sweep
 ```bash
-aperas check-links                            # Identify broken or unpersisted links
+aperas check-links                            # The net at the finishing turn: reports nothing on a clean graph, so a finding is new
 aperas check-links --repair                   # Re-resolve and persist repairs
 ```
 

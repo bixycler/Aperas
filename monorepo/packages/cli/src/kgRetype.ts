@@ -38,15 +38,16 @@
  * untouched and reporting `untitled`, the same as when there's no lead-in at all to find.
  */
 
-import type { Db } from '@aperas/core/shell/db';
+import { graphOfId, type Db } from '@aperas/core/shell/db';
+import { slugify } from '@aperas/core/nodeRef';
 import { resolveDeepPath } from '@aperas/core/shell/resolve';
-import { wrap, findEnclosingArtifactId, type BlockNode } from '@aperas/core/shell/node';
+import { wrap, findEnclosingArtifactId, rejectSlugPathCollisions, liveShapeOf, type BlockNode, type TreeNode } from '@aperas/core/shell/node';
 import { nodeKindFromId } from '@aperas/core/shell/nodeIds';
 import {
   parseMarkdownTree, headingDepth, extractLangFromFrontmatter, findLeadInSpliceOffset,
   HEADING_TREE_ANCHOR_PROP, type DocLang,
 } from '@aperas/core/astParser';
-import { getProp, type HasProps } from '@aperas/core/props';
+import { getProp, type HasProps, type PropEntry } from '@aperas/core/props';
 import type { ApeironNode } from '@aperas/core/shell/node';
 import { ensureServiceRunning, request } from './service/serviceClient';
 import { wantsHelp, printHelp } from './kgHelp';
@@ -226,6 +227,17 @@ export function runRetype(store: Db, req: RetypeReq): RetypeResult {
     const derived = titleFromText(fromText);
     toTitle = derived ?? target.key;
     untitled = derived === undefined;
+  }
+
+  // The new title is the path of the block and of every block below it, and the new type and text decide which anchors it carries (Batch 21): refused, before anything is written, when one of them would take a name another live
+  // block holds, as an insert or an update is. A title with the same slug changes no path below it.
+  const checkedDrop = new Set(TYPE_SPECIFIC_PROPS[fromType] ?? []);
+  const checkedProps = ((target.props as unknown as Array<{ key?: string; value?: string }> | undefined) ?? [])
+    .filter((p) => p.key !== undefined && p.value !== undefined && !checkedDrop.has(p.key))
+    .map((p): PropEntry => ({ '@type': 'StringProp', key: p.key!, value: p.value! }));
+  const parentPath = (target as unknown as TreeNode).parent?.toPath();
+  if (parentPath) {
+    rejectSlugPathCollisions(store, parentPath, [liveShapeOf(store, targetId, { type: toType, title: toTitle, text: toText, props: checkedProps }, slugify(toTitle) !== slugify(fromTitle))], graphOfId(store, targetId));
   }
 
   // Props belonging to the type being left behind go with it; everything else is carried untouched.

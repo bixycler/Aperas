@@ -143,7 +143,7 @@ Every graph traversal moves along three distinct axes:
 4. **Coder Survey**: Orchestrator asks Coder to map code behavior (no code edits). Coder reports in `.threads/coder.md`.
 5. **Grapher Files Survey**: Grapher records Coder findings into graph, promoting defects and gaps to `issues/` in the same Filing Turn.
 6. **Coder Change**: Coder applies fix and runs tests, reporting diff and results.
-7. **Orchestrator Verification**: Orchestrator checks the diff and test output directly, reading source, diffs and tests as needed to assess the result (`npm run verify` for code/engine changes, which runs the `commit` suite; for skill-only tasks, strictly run `python3 <skills-dir>/aperas/scripts/skill_drift.py` and `aperas check-links` as two separate commands, expecting drift to fail here naming the edited units until the Grapher records the delta at Step 8 — never run `npm run verify` on skill tasks).
+7. **Orchestrator Verification**: Orchestrator checks the diff and test output directly, reading source, diffs and tests as needed to assess the result (`npm run verify` for code/engine changes, which runs the `commit` suite; for skill-only tasks, strictly run `python3 <skills-dir>/aperas/scripts/skill_drift.py` and `aperas check-links` (no finding reported is the pass) as two separate commands, expecting drift to fail here naming the edited units until the Grapher records the delta at Step 8 — never run `npm run verify` on skill tasks).
 8. **Grapher Files Result**: Grapher records the result, promotes defects and gaps to `issues/`, marks issues resolved.
 9. **Finishing Turn**: Repeat steps 6–8 as needed, then Grapher executes the finishing turn (recurring patterns to `concepts.md`, settled outcomes to design and history).
 
@@ -278,7 +278,7 @@ High-level cheatsheet for daily CLI use. For the exhaustive reference manual —
 | **Zoom View** | `aperas zoom <id> --view <name> --flush` | Re-roots view onto current Ask or Report |
 | **Update Node** | `echo "text" \| aperas update <id> [--text-only]`| `--text-only` preserves kids; bare tombstones |
 | **Insert / Reposition**| `aperas insert <par> [--after <sib>]` | Bullet `- ` inserts; no body and `< /dev/null` moves node; never `< /dev/null` on an insert with a body or pipe (it replaces the pipe, so the CLI takes it for a move) |
-| **Sweep / Service** | `aperas check-links` / `service status` | Sweeps internal links; reads the service without touching it (a restart is the user's to approve) |
+| **Sweep / Service** | `aperas check-links` / `service status` | Sweeps internal links (about 2.4 s; every write already reports link breakage itself, so the sweep is the net, run by the Grapher at its finishing turn; it reports nothing on a clean graph, so a finding is new); reads the service without touching it (a restart is the user's to approve) |
 | **Link** | `[title](aperas://id/<ID>)` | The stored form of an internal reference, with `<ID>` the full `Kind:snowflake` id (`BlockNode:00E5…`); write it through `insert` and `update` and read it with `show --text` |
 | **Version** | `aperas --version` | Prints the version of the CLI and does not touch the service |
 
@@ -319,7 +319,7 @@ The service is the orchestrator's, and its authority is graded by what it finds.
 - **Skill-only changes**: Strictly **NEVER** run `npm run verify`! Running full test suites on skill edits causes unnecessary hangs, compute waste, and test timeouts. Verify by running the two checks as separate commands:
   ```bash
   python3 <skills-dir>/aperas/scripts/skill_drift.py   # <skills-dir> is .agents/skills, .claude/skills or skills; expected to fail at Step 7, naming the edited units; passes after the Grapher's Step 8 records the delta
-  aperas check-links
+  aperas check-links   # no finding reported is the pass
   ```
 ---
 

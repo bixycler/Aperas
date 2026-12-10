@@ -5,8 +5,8 @@
  * main graph's, from the mirror's mapping (`mirrorFiles.ts`): a fresh directory with none would
  * load as an empty graph all the same, but a directory that holds them says it was initialized.
  *
- * The config carries, besides `projectId`, `name` and `graphs`, three hint keys (`"//httpPort"`, `"//runtimeDir"`
- * and `"//threadSizeCap"`): valid JSON that no reader looks at (`isHintKey`), which the user turns
+ * The config carries, besides `projectId`, `name` and `graphs`, four hint keys (`"//httpPort"`, `"//runtimeDir"`,
+ * `"//threadSizeCap"` and `"//perfLog"`): valid JSON that no reader looks at (`isHintKey`), which the user turns
  * on by renaming the key, because JSON has no comments.
  *
  * The thread documents, `coder.md` and `grapher.md` of the threads graph (`.threads/artifacts/coder.md` on disk, `.threads/coder.md` as the recipes of the skills address it), are made the way the shell
@@ -171,6 +171,7 @@ export function configOf(projectId: string, name: string): Record<string, unknow
     '//httpPort': SUGGESTED_HTTP_PORT,
     '//runtimeDir': defaultRuntimeDir(projectId).path,
     '//threadSizeCap': DEFAULT_THREAD_SIZE_CAP,
+    '//perfLog': false,
   };
 }
 

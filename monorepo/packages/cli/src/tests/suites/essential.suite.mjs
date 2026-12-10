@@ -5,6 +5,7 @@ import { defineSuite } from '../support/suite.mjs';
 export default defineSuite(import.meta.url, [
   '../parse/ast.test.ts',
   '../parse/linkDestinations.test.ts',
+  '../parse/linkFilter.test.ts',
   '../ingest/chain.test.ts',
   '../folder/folders.test.ts',
   '../store/fixture.test.ts',

@@ -22,6 +22,7 @@ import { createLookups, type Duplicate, type Lookups } from './lookups';
 import { createMirrorGraphs, graphsOf, mirrorMapping, type MirrorMapping } from './mirrorFiles';
 import { loadMirror, type LoadOptions, type LoadResult } from './mirrorLoad';
 import { createWriteLayer, type WriteLayer } from './writeLayer';
+import { createAnchorIndex, type AnchorIndex } from './anchorIndex';
 
 /** A content mirror of the project as the shell holds it: its graph, its directory and its artifacts root (see `GraphSettings.artifacts`). */
 export interface DbMirror {
@@ -34,6 +35,8 @@ export interface DbMirror {
 export interface Db {
   readonly engine: Engine;
   readonly maps: Lookups;
+  /** The anchor names of the live blocks, kept in step by the write layer (`anchorIndex.ts`). */
+  readonly anchors: AnchorIndex;
   /** The files of the mirror. A relative file is taken from the root a dump or a load is given. */
   readonly mapping: MirrorMapping;
   /** The settings the mapping was made from: the directory and the flush interval of each graph. */
@@ -73,7 +76,8 @@ function handle(engine: Engine, settings: readonly GraphSettings[], configPath?:
   const maps = createLookups(engine, graphs, [defaultGraph]); // the paths of the default graph are the shared namespace; every other graph (a content mirror, the threads graph) has one of its own
   const changed = new Set<GraphName>();
   const touch = (graph: GraphName | undefined): void => { if (graph === undefined) for (const g of graphs) changed.add(g); else changed.add(graph); };
-  return { engine, maps, mapping, settings, graphs, mirrors, defaultGraph, threadsGraph, viewsGraph, ...(configPath === undefined ? {} : { configPath }), write: createWriteLayer(engine, maps, touch, graphs, defaultGraph, viewsGraph), changed };
+  const anchors = createAnchorIndex(engine, graphs);
+  return { engine, maps, anchors, mapping, settings, graphs, mirrors, defaultGraph, threadsGraph, viewsGraph, ...(configPath === undefined ? {} : { configPath }), write: createWriteLayer(engine, maps, touch, graphs, defaultGraph, viewsGraph, (id) => anchors.mark(id)), changed };
 }
 
 /** What `openDb` gives besides the handle. */
@@ -141,6 +145,7 @@ export function openDb(root: string, settings: readonly GraphSettings[] = defaul
   const db = handle(createEngine(APERAS_SCHEMA), settings, configPath);
   const load = loadMirror(db.engine, root, db.mapping, options);
   const duplicates = db.maps.rebuild();
+  db.anchors.rebuild();
   const underivable = warningOfUnderivable(db);
   return { db, load, warnings: [...load.warnings, ...(underivable === undefined ? [] : [underivable]), ...duplicates.map(warningOfDuplicate)], duplicates };
 }

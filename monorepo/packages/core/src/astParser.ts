@@ -534,6 +534,37 @@ function collectLinkCodes(containerNode: any, markdown: string): LinkOccurrence[
 }
 
 /**
+ * The test a sweep puts to a text before it parses it (planning/core.md, Batch 20, piece 2): `false` only when no `link` node of the parse could be an internal reference, so the parse is skipped; `true` means "may hold one", and the parse decides.
+ * A `link` node of the parse comes from one of two forms in the text: an inline link `[x](url)` (it holds `](`) or an autolink `<url>`. The content of an autolink has no space, `<` or `>` and holds a `:` (an absolute URI, `<scheme:…>`) or an `@` (an email address,
+ * which the parser turns into `mailto:…`, and whose characters include `#`, so `<a#b@c.d>` is a `link` node with a fragment form that `internalLinkOf` takes as an internal reference); the test passes a `<` followed by such a content, and turns away `<a name='x'>` and the like.
+ * A GFM literal (`http://…`, `www.…`, a bare email) gives a url with a `://` or a `mailto:` and no `#` (a bare email's characters stop short of `#`), which `internalLinkOf` never takes;
+ * a reference-style link is a `linkReference` node, which `collectLinkCodes` does not read. The test is conservative: it lets through texts that hold no link and holds back none that does,
+ * which `tests/parse/linkFilter.test.ts` checks form by form and `tests/corpus/linkFilter.test.ts` checks on the real graphs.
+ */
+export function textMayHoldLink(text: string): boolean {
+  return text.includes('](') || hasAutolinkShape(text);
+}
+
+/** A `<` followed by content with no space or control character, `<` or `>` that holds a `:` or an `@` and is closed by `>`: the shape of an autolink, a little wider. One pass over the text: a scan stops at the next space, `<` or `>`. */
+function hasAutolinkShape(text: string): boolean {
+  for (let at = text.indexOf('<'); at !== -1; at = text.indexOf('<', at + 1)) {
+    let marked = false;
+    for (let i = at + 1; i < text.length; i++) {
+      const ch = text.charCodeAt(i);
+      if (ch === 62) { if (marked) return true; break; } // `>`
+      if (ch === 60 || ch <= 32) break; // `<`, a space or a control character: the content of an autolink has none (as the parser reads it, which stops short of no other character)
+      if (ch === 58 || ch === 64) marked = true; // `:` `@`
+    }
+  }
+  return false;
+}
+
+/** `collectLinkCodesFromText` behind the test of `textMayHoldLink`: the occurrences a sweep reads, without the parse of a text that cannot hold one. */
+export function collectLinkCodesFiltered(text: string): LinkOccurrence[] {
+  return textMayHoldLink(text) ? collectLinkCodesFromText(text) : [];
+}
+
+/**
  * Parses a standalone text string as a markdown AST and extracts all internal link occurrences
  * (`[[code]]`, `aperas://...`, `path#fragment`). Used by `checkLinkIntegrity` to scan stored block text.
  */

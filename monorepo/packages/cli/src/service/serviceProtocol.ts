@@ -35,7 +35,7 @@ export { STORED_SHAPE };
  */
 export const SERVICE_OPS = [
   'ping', 'reload', 'flush', 'track', 'trackReverse', 'ingest', 'unfold', 'fold', 'zoom', 'resolve', 'insert', 'update', 'remove', 'retype', 'project', 'tree', 'path', 'backlinks', 'show',
-  'profileCreate', 'profileList', 'profileRemove', 'profileCreateView', 'profileListView', 'profileRemoveView', 'checkLinks',
+  'profileCreate', 'profileList', 'profileRemove', 'profileCreateView', 'profileListView', 'profileRemoveView', 'checkLinks', 'perf',
 ] as const;
 
 /** One mirror of a project as the handshake compares it: the real paths (`realpath`) of its `apeiron` and `artifacts` directories; `artifacts` is "" for a mirror with no projection. */
@@ -250,7 +250,9 @@ export type ServiceRequest =
   | { op: 'profileCreateView'; name: string; profileHandle: string; flush: boolean; reload: boolean }
   | { op: 'profileListView'; name?: string; reload: boolean }
   | { op: 'profileRemoveView'; name: string; flush: boolean; reload: boolean }
-  | { op: 'checkLinks'; repair: boolean; reload: boolean; flush: boolean };
+  | { op: 'checkLinks'; repair: boolean; reload: boolean; flush: boolean }
+  // The counters of the run (`perfAccount.ts`), for `aperas service status`: reads nothing of the graph.
+  | { op: 'perf' };
 
 // The list `SERVICE_OPS` and the operations of `ServiceRequest` are one set: this fails to compile while either has an operation the other lacks.
 type OpsAreExhaustive = [ServiceRequest['op']] extends [(typeof SERVICE_OPS)[number]] ? ([(typeof SERVICE_OPS)[number]] extends [ServiceRequest['op']] ? true : never) : never;

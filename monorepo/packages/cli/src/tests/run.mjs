@@ -19,7 +19,8 @@
 // suite without importing any member, then starts `node --import tsx --test` on the resolved files:
 // one process per file. Exit codes: 0 all passed, 1 a failed case, a crashed or timed-out file, or
 // a `--case` that matched nothing, 2 a bad invocation or a broken suite (missing member, cycle).
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { spawn } from 'node:child_process';
@@ -266,6 +267,9 @@ async function runSuite(opts, testsDir, here, warnUnlisted) {
     // The marker of this run: a service that a test leaves behind carries it, and is stopped when the files are done (or when this process is signalled), so that a test killed by the timeout or from outside leaves none.
     const marker = randomBytes(6).toString('hex');
     env[RUN_MARKER_ENV] = marker;
+    // The performance log of a service (`service/perfAccount.ts`) goes to `$XDG_CACHE_HOME/aperas/<projectId>`: the files of the tests start services in many scratch projects, so none may reach the cache of the user. A directory for this run, removed after it.
+    const cacheHome = mkdtempSync(join(tmpdir(), 'aperas-test-cache-'));
+    env.XDG_CACHE_HOME = cacheHome;
     const child = spawn(process.execPath, args, { stdio: ['inherit', 'pipe', 'inherit'], cwd: testsDir, env });
     const onSignal = (sig) => { child.kill(sig); };
     process.on('SIGINT', onSignal);
@@ -279,6 +283,7 @@ async function runSuite(opts, testsDir, here, warnUnlisted) {
       process.off('SIGINT', onSignal);
       process.off('SIGTERM', onSignal);
       const swept = await sweepScratchServices(marker);
+      rmSync(cacheHome, { recursive: true, force: true });
       if (swept.length > 0) console.error(`warning: ${swept.length} test service process(es) left running by the test files were stopped: ${swept.join(', ')}`);
       let status = code ?? (signal ? 1 : 0);
       const ran = /^SUMMARY suite=\S+ ran=(\d+)/m.exec(tail);

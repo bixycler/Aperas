@@ -19,6 +19,7 @@ import { graphsOfProject, resolveProjectConfig, resolveServiceSettings, type Pro
 import { getSocketPath, getRunDir, readLock, isProcessAlive, realPairs, type LockInfo } from './serviceLock';
 import { encodeMessage, decodeMessage, identityDifference, hasProjectIdentity, sortedPairs, CONFLICT_RESOLUTION_HINT, START_ANYWAY_ENV, PROTOCOL, STORED_SHAPE, SERVICE_OPS, opsDifference, type ClientIdentity, type GraphPair, type ProjectIdentity, type ServiceEnvelope, type ServiceIdentity, type ServiceRequest, type ServiceResponse } from './serviceProtocol';
 import { computeCodeFingerprint } from './codeVersion';
+import type { PerfSnapshot } from './perfAccount';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const PING_TIMEOUT_MS = 300;
@@ -188,6 +189,16 @@ export async function pingAnswer(): Promise<Partial<ServiceIdentity> | null> {
     const res = await sendRaw({ op: 'ping' }, PING_TIMEOUT_MS);
     if (res.ok) return (res.result as Partial<ServiceIdentity> | undefined) ?? {};
     return res.refused === 'protocol' ? (res.service ?? {}) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The counters of the account of a running service of this command's project (`perfAccount.ts`), for `aperas service status`; null when none answers in time. Prints nothing and reads nothing of the graph. */
+export async function perfSnapshot(): Promise<PerfSnapshot | null> {
+  try {
+    const res = await sendRaw({ op: 'perf' }, PING_TIMEOUT_MS);
+    return res.ok ? (res.result as PerfSnapshot) : null;
   } catch {
     return null;
   }

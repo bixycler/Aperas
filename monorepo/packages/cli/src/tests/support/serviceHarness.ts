@@ -2,7 +2,7 @@
 //
 // A test file gets a fixture store (`makeFixtureStore`: a scratch project with its `aperas.config.json`, Apeiron and artifacts), builds the mirror it wants in it, then calls
 // `isolateService(fx)`, which moves the three things that name a service to the scratch directory: the runtime directory (`runtimeDir` of the scratch config, which holds the
-// socket, the lock, the token and the log; `XDG_RUNTIME_DIR` is moved there too), the HTTP port (`httpPort` of the scratch config, a free port chosen here) and, through the fixture, the project itself (`APERAS_CWD`). `startService` and
+// socket, the lock, the token and the log; `XDG_RUNTIME_DIR` and `XDG_CACHE_HOME`, the directory of the performance log, are moved there too), the HTTP port (`httpPort` of the scratch config, a free port chosen here) and, through the fixture, the project itself (`APERAS_CWD`). `startService` and
 // `stopService` assert all of it again, and only then start or signal anything, so a test that has not isolated cannot reach the working service: its socket,
 // its lock and its port are never named. The service is the real one, started the way `aperas service start` starts it (`runStart`: claim the lock, spawn
 // `service.ts` under `tsx`, wait for the ping). It is stopped with SIGTERM on the pid its own scratch lock names, after the lock's socket is checked to be the scratch socket.
@@ -15,6 +15,7 @@ import { runStart } from '../../kgService';
 import { getRunDir, getSocketPath, getLockPath, getTokenPath, readLock, resolveHttpPort, isProcessAlive } from '../../service/serviceLock';
 import { ping, clientIdentity, lockIdentity, projectIdentityOf, sameProject } from '../../service/serviceClient';
 import { encodeMessage, decodeMessage, type ClientIdentity, type ServiceRequest, type ServiceResponse } from '../../service/serviceProtocol';
+import { perfDirOf } from '../../service/perfAccount';
 import { assertNotRealMirror, type FixtureStore } from './fixture.ts';
 
 /** The default port of a service of the working checkout; a test service never uses it. */
@@ -64,6 +65,7 @@ export async function isolateService<F extends ScratchProject>(fx: F, options: {
   delete process.env.APERAS_HTTP_PORT;
   const ambient = { runDir: getRunDir(), port: resolveHttpPort() };
   process.env.XDG_RUNTIME_DIR = join(fx.root, 'run');
+  process.env.XDG_CACHE_HOME = join(fx.root, 'cache'); // the performance log of the service (`perfAccount.ts`) is written under it
   const runDir = join(fx.root, 'run', 'aperas');
   const port = await freePort();
   updateScratchConfig(fx, { httpPort: port, runtimeDir: runDir });
@@ -83,6 +85,8 @@ export function assertIsolated(iso: ServiceIsolation<ScratchProject>): void {
   for (const path of [getRunDir(), getSocketPath(), getLockPath(), getTokenPath()]) {
     if (!isInside(path, fx.root)) fail(`${path} is outside the scratch directory ${fx.root}`);
   }
+  const perfDir = perfDirOf(resolveProjectConfig().projectId);
+  if (!isInside(perfDir, fx.root)) fail(`the performance log directory ${perfDir} is outside the scratch directory ${fx.root}`);
   if (resolveHttpPort() !== iso.port) fail(`the port is ${resolveHttpPort()}, not the scratch ${iso.port}`);
   if (iso.port === DEFAULT_SERVICE_PORT || iso.port === iso.ambient.port) fail(`the port ${iso.port} is the working service's`);
   const project = resolveProjectConfig();

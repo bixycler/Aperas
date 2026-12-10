@@ -1,5 +1,5 @@
-// `aperas init` (design/packaging.md, "aperas init"; planning/core.md, Batch 17 step 2), always in a scratch directory: the config it writes carries the hint keys `"//httpPort"`, `"//runtimeDir"` and
-// `"//threadSizeCap"` and every reader of the config takes it as it takes the config without them (renaming a key turns the setting on); it makes the threads graph (`.threads/Apeiron`, `.threads/artifacts`)
+// `aperas init` (design/packaging.md, "aperas init"; planning/core.md, Batch 17 step 2), always in a scratch directory: the config it writes carries the hint keys `"//httpPort"`, `"//runtimeDir"`,
+// `"//threadSizeCap"` and `"//perfLog"` and every reader of the config takes it as it takes the config without them (renaming a key turns the setting on); it makes the threads graph (`.threads/Apeiron`, `.threads/artifacts`)
 // with the empty `coder.md` and `grapher.md` documents and their root heading, which a scratch service serves and `tree .threads/coder.md` shows and the skill's recipes work on; it writes the `./aperas` wrapper only where
 // `node_modules/.bin/aperas` exists and never over a file, and the wrapper hands the directory it was called from on as `APERAS_CWD` (kept when the caller set one) before it stands in the project root; it writes
 // a `.gitignore` with three entries or adds the missing ones to the one there; a second `init` writes nothing and says so. The service the thread case starts runs on a scratch run directory and a claimed port, and is stopped in `finally`.
@@ -75,7 +75,7 @@ describe('aperas init', () => {
     rmSync(scratch, { recursive: true, force: true });
   });
 
-  test('the config carries the three hint keys, all valid JSON and all hints', () => {
+  test('the config carries the four hint keys, all valid JSON and all hints', () => {
     const dir = at('hints');
     mkdirSync(dir);
     const r = aperas(['init', '--name', 'My Project'], dir);
@@ -86,7 +86,8 @@ describe('aperas init', () => {
     assert.equal(config.projectId, 'my-project', 'the project id is derived from the name');
     assert.equal(config.name, 'My Project');
     const hints = Object.keys(config).filter(isHintKey);
-    assert.deepEqual(hints, ['//httpPort', '//runtimeDir', '//threadSizeCap']);
+    assert.deepEqual(hints, ['//httpPort', '//runtimeDir', '//threadSizeCap', '//perfLog']);
+    assert.equal(config['//perfLog'], false, 'the performance detail log is off until the key is renamed');
     assert.equal(config['//httpPort'], SUGGESTED_HTTP_PORT);
     assert.equal(SUGGESTED_HTTP_PORT, 52736);
     assert.equal(config['//threadSizeCap'], DEFAULT_THREAD_SIZE_CAP);
@@ -140,6 +141,10 @@ describe('aperas init', () => {
     assert.deepEqual([read().settings.runtimeDir.value, read().settings.runtimeDir.via], [full['//runtimeDir'], 'config']);
     writeConfig(dir, { ...stripped, threadSizeCap: 7 });
     assert.equal(read().cap, 7);
+    writeConfig(dir, { ...stripped, perfLog: full['//perfLog'] });
+    assert.equal(read().config.perfLog, false);
+    writeConfig(dir, { ...stripped, perfLog: true });
+    assert.equal(read().config.perfLog, true);
     // and the whole config with the hints still in it and one of them on
     writeConfig(dir, { ...full, httpPort: 41234 });
     assert.equal(read().settings.httpPort.value, 41234);

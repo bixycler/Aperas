@@ -22,7 +22,7 @@
 
 import { graphOfId, type Db } from '@aperas/core/shell/db';
 import { resolveDeepPath } from '@aperas/core/shell/resolve';
-import { wrap, createNode, rejectSlugPathCollisions, findEnclosingArtifactId } from '@aperas/core/shell/node';
+import { wrap, createNode, rejectSlugPathCollisions, liveShapeOf, findEnclosingArtifactId } from '@aperas/core/shell/node';
 import type { BlockNode, TreeNode } from '@aperas/core/shell/node';
 import { nodeKindFromId } from '@aperas/core/shell/nodeIds';
 import { displayLabel } from '@aperas/core/shell/tree';
@@ -107,6 +107,11 @@ export function runInsert(store: Db, req: InsertReq): { lines: string[]; linkRes
     if (anchorId === targetId) throw new Error('The anchor cannot be the same node as the target.');
     const anchorParent = (wrap(store, anchorId) as unknown as TreeNode).parent;
     if (!anchorParent) throw new Error(`Anchor '${anchorRef}' has no parent to insert relative to.`);
+    // A move into another parent changes the path of the block and of every block below it (Batch 21): refused, before anything is written, when one of them would take a name another live block holds, as an insert or an update is. A move inside the parent changes no path.
+    if ((anchorParent as unknown as BlockNode).id !== (target as unknown as TreeNode).parent?.id) {
+      const parentPath = (anchorParent as unknown as BlockNode).toPath();
+      if (parentPath) rejectSlugPathCollisions(store, parentPath, [liveShapeOf(store, targetId)], graphOfId(store, (anchorParent as unknown as BlockNode).id));
+    }
     (anchorParent as unknown as BlockNode).insertChild(targetId, anchorId, side!);
     return { lines: [`aperas://id/${targetId}  [${displayLabel(targetId, target)}]  ${target.title}  (moved ${side} ${anchorId})`] };
   }

@@ -9,7 +9,7 @@
  *    `process.cwd()` for it (the runner of the tests aside).
  *  - `resolveProjectConfig()` walks up from there and reads the config: `projectId` (required), `name` (the `projectId` when absent), `graphs` (the list of the
  *    project's mirrors, each `{ apeiron, artifacts, flushIntervalMs }`), `default` (the id of the default graph), `parent`, and the settings of the one service
- *    the config launches (`httpPort`, `runtimeDir`, `threadSizeCap`). The id of each graph is read from the `aperas.graph.json` in its `apeiron` directory.
+ *    the config launches (`httpPort`, `runtimeDir`, `threadSizeCap`, `perfLog`). The id of each graph is read from the `aperas.graph.json` in its `apeiron` directory.
  *    The project has two graphs of its own besides its content mirrors (design/packaging.md, "The project graphs"): the threads graph `threads.<projectId>` and the views graph
  *    `views.<projectId>`. A record of `graphs` whose graph id is one of them is the explicit form; without one the graph is the folder `.threads` (kind files in `.threads/Apeiron`,
  *    projection in `.threads/artifacts`) or `.views` (kind files in the folder itself, no projection) beside the config, with its id implied.
@@ -98,6 +98,8 @@ export interface ProjectConfig {
   parent?: string;
   /** Live-block-count cap for a `.threads/`-scoped artifact; undefined when the config sets none. */
   threadSizeCap?: number;
+  /** Whether the service writes the detail of the performance log, `perf.jsonl` (one line for each operation); undefined when the config does not set it, which is off. */
+  perfLog?: boolean;
   /** The port of the service's HTTP listener; undefined when the config does not set it. */
   httpPort?: number;
   /** The run directory of the service, absolute (a relative value is taken from the config's directory); undefined when the config does not set it. */
@@ -114,6 +116,13 @@ function readHttpPort(raw: Record<string, unknown>, configPath: string): number 
     throw new Error(`${configPath}: "httpPort" must be a port number (an integer from 1 to 65535), not ${JSON.stringify(raw.httpPort)}`);
   }
   return raw.httpPort;
+}
+
+/** `perfLog` as a config may set it: true or false, or absent. Anything else is an error that names the file. */
+function readPerfLog(raw: Record<string, unknown>, configPath: string): boolean | undefined {
+  if (raw.perfLog === undefined) return undefined;
+  if (typeof raw.perfLog !== 'boolean') throw new Error(`${configPath}: "perfLog" must be true or false, not ${JSON.stringify(raw.perfLog)}`);
+  return raw.perfLog;
 }
 
 /** `runtimeDir` as a config may set it: a non-empty string, made absolute from the config's directory, or absent. */
@@ -289,7 +298,7 @@ export function readProjectConfig(configPath: string): ProjectConfig {
     ? undefined
     : (typeof raw.parent === 'string' ? (isUrl(raw.parent) ? raw.parent : resolve(projectDir, raw.parent)) : (() => { throw new Error(`${configPath}: "parent" must be a path or a URL, not ${JSON.stringify(raw.parent)}`); })());
   const threadSizeCap = typeof raw.threadSizeCap === 'number' ? raw.threadSizeCap : undefined;
-  return { configPath, projectDir, projectId, name, mirrors, threads, views, defaultGraph, parent, threadSizeCap, httpPort: readHttpPort(raw, configPath), runtimeDir: readRuntimeDir(raw, configPath) };
+  return { configPath, projectDir, projectId, name, mirrors, threads, views, defaultGraph, parent, threadSizeCap, perfLog: readPerfLog(raw, configPath), httpPort: readHttpPort(raw, configPath), runtimeDir: readRuntimeDir(raw, configPath) };
 }
 
 /**

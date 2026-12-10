@@ -1,5 +1,5 @@
 // Run before a commit: `essential` and every other fast test file that runs on a tiny store. The seeded model files
-// are in `models`; the files of `service/` that start and stop services and look at the service, its lock, its settings, its handshake and its status are in `service`; the runner's own test is in `tools`; the rehearsal and the smoke list of the cutover are in `cutover`; the tests of the differential run (`differential/`), which run Python, are in `differential`; the files that start many `aperas` processes (`commands/init`, `service/noGraph`, `migrate/command`) are in `processes`; every test file outside the corpus is in exactly one of the seven.
+// are in `models`; the files of `service/` that start and stop services and look at the service, its lock, its settings, its handshake and its status are in `service`; the runner's own test is in `tools`; the rehearsal and the smoke list of the cutover are in `cutover`; the tests of the differential run (`differential/`), which run Python, are in `differential`; the files that start many `aperas` processes (`commands/init`, `service/noGraph`, `migrate/command`, `service/perfLog`) are in `processes`; every test file outside the corpus is in exactly one of the seven.
 import { defineSuite } from '../support/suite.mjs';
 
 export default defineSuite(import.meta.url, [
@@ -17,8 +17,10 @@ export default defineSuite(import.meta.url, [
   '../ingest/givenIds.test.ts',
   '../ingest/placeholderTakeover.test.ts',
   '../linking/collisions.test.ts',
+  '../linking/slugGuard.test.ts',
   '../linking/integrity.test.ts',
   '../linking/integrityFindings.test.ts',
+  '../linking/writeCheck.test.ts',
   '../linking/edits.test.ts',
   '../engine/schema.test.ts',
   '../engine/aperasSchema.test.ts',
@@ -89,5 +91,6 @@ export default defineSuite(import.meta.url, [
   '../service/splitCharacter.test.ts',
   '../service/splitRequest.test.ts',
   '../service/mirrorLockRules.test.ts',
+  '../service/perfAccount.test.ts',
   '../runner/suites.test.ts',
 ], 60);

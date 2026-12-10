@@ -7,8 +7,11 @@ import { runRemove } from '../../kgRemove';
 import { runIngest } from '../../kgIngest';
 import { wrap, type BlockNode } from '@aperas/core/shell/node';
 import { checkLinkIntegrity, checkArtifactLinkIntegrity, owningArtifactId, repairLinkIntegrity } from '@aperas/core/shell/linkIntegrity';
+import type { ApeironNode } from '@aperas/core/shell/node';
 import { makeFixtureStore, type FixtureStore } from '../support/fixture.ts';
 import { writeArtifact, idOf } from '../support/commandsCorpus.ts';
+
+const asNodes = (ids: readonly string[]): ApeironNode[] => ids as unknown as ApeironNode[];
 
 describe('check-links: dead ids, non-id forms and placeholders', () => {
   let fx: FixtureStore;
@@ -57,6 +60,26 @@ describe('check-links: dead ids, non-id forms and placeholders', () => {
     assert.equal(wrap(fx.store, target).tombstonedAt !== undefined && wrap(fx.store, target).tombstonedAt !== null ? 'tombstoned' : 'missing', found[0].kind);
     const scoped = checkArtifactLinkIntegrity(fx.store, owningArtifactId(fx.store, referrer)!);
     assert.equal(scoped.deadIdTargets.filter((d) => d.blockId === referrer).length, 1);
+  });
+
+  test('a dead id that a stored Link backs is reported once, in the group of dead ids, by the sweep of the graph and of an artifact', () => {
+    const ghost = 'BlockNode:00ZZZZZZZZZZY';
+    const id = made('Plain.\n');
+    const b = wrap(fx.store, id) as unknown as BlockNode;
+    b.text = `See [ghost](aperas://id/${ghost}) here.`;
+    const link = b.mintWikilink(ghost, [4]);
+    b.links = asNodes([link]);
+    const lone = made('Plain.\n');
+    const l = wrap(fx.store, lone) as unknown as BlockNode;
+    l.text = 'Text with no code.';
+    const loneLink = l.mintWikilink('BlockNode:00ZZZZZZZZZZX', [0]);
+    l.links = asNodes([loneLink]);
+    for (const r of [checkLinkIntegrity(fx.store), checkArtifactLinkIntegrity(fx.store, owningArtifactId(fx.store, id)!)]) {
+      assert.equal(r.deadIdTargets.filter((d) => d.blockId === id).length, 1, 'once among the dead ids');
+      assert.equal(r.unresolvedTargets.filter((u) => u.blockId === id).length, 0, 'not among the stored links whose target names no node');
+      assert.equal(r.unresolvedTargets.filter((u) => u.blockId === lone).length, 1, 'a Link the text no longer says anything about stays in its group');
+    }
+    b.text = 'Plain.'; l.text = 'Plain.'; b.links = asNodes([]); l.links = asNodes([]);
   });
 
   test('a reference left in a form other than the id form is reported with the code as written', () => {

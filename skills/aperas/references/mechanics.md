@@ -37,7 +37,7 @@ The stored form of every internal reference is `[title](aperas://id/<ID>)`, with
 - **Other input forms are converted**: `insert`, `update` and `ingest` turn a relative path with an `#id/` fragment, a relative path to a whole document, and `aperas://tree/<path>` into the canonical form where they resolve, and the line `Links: N resolved, M dangling, K changed.` reports it. Do not rely on this: an anchor-only fragment (`file.md#heading`) is kept as written.
 - **A path to a node that does not exist is not dangling**: An `aperas://tree/<path>` whose segments do not exist creates a placeholder (holder) node chain at that path and links to it, and a document with a placeholder in its subtree refuses `aperas project`. Use the id of an existing node.
 - **A link to an id that names no node is refused**: The whole command is refused (`Refusing to store N link(s) that cannot point anywhere`) and nothing is stored.
-- **Verify**: `aperas backlinks <id> --text` on the target shows the link, and `aperas check-links` sweeps the stored links against the ids.
+- **Verify**: `aperas backlinks <id> --text` on the target shows the link, and every write reports link breakage itself; `aperas check-links` sweeps the stored links against the ids as the net (about 2.4 s, nothing reported on a clean graph, so a finding is new).
 
 ---
 
@@ -258,7 +258,7 @@ The first line of an `aperas tree` render is a breadcrumb: `aperas://tree/<path>
 
 ## Link Integrity Sweeps
 ```bash
-aperas check-links           # Sweep corpus for unresolved internal wikilinks
+aperas check-links           # Net sweep for unresolved internal links (grapher's finishing turn; orchestrator only when a claim is doubtful or to confirm a fix on the real service)
 aperas check-links --repair  # Re-resolve and persist repairs to store (--fix is the same); a stored link whose target names no node is never changed
 ```
 The sweep compares each stored link with its live block text and checks each id. A clean run prints `Clean pass: 0 link integrity discrepancies found.`; otherwise it prints a warning for each kind of finding and still exits 0, so read the output and not the exit status:

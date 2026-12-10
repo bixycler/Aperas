@@ -36,7 +36,7 @@ import { generateNodeId } from '../snowflake';
 import { nodeKindFromId } from './nodeIds';
 import { APERAS_SCHEMA } from './aperasSchema';
 import { aliasedPath, treeAddressOf } from './address';
-import { allIdsOfKind, artifactsRootOf, backlinksOf, graphOfId, liveIdsOfKind, nodeExists, type Db } from './db';
+import { allIdsOfKind, artifactsRootOf, backlinksOf, graphOfId, nodeExists, type Db } from './db';
 import { deriveFormerPath, derivePathOfId, derivePathOfIdOrNull } from './derivedPath';
 import type { NewNode } from './graphOfPath';
 import { displayLabel, type TreeOptions } from './tree';
@@ -909,34 +909,11 @@ export function deriveAbstractFromLiveChildren(node: TreeNode): string {
   return raw ? truncateForPreview(raw) : raw;
 }
 
-/** Every name a live `BlockNode` currently answers to: its own current `toPath()`, plus any anchor
- *  `name` still embedded in its `treeAnchor` prop (heading) or raw `text` (list item/paragraph only
- *  — design/linking.md's Anchors section places an embedded anchor nowhere else). Anchor-scanning
- *  is deliberately *not* applied to every other non-heading type's `text` (`code`, `blockquote`,
- *  `thematicBreak`, `html`, `table`): their raw content can legitimately contain anchor-tag-shaped
- *  substrings as illustrative prose about the convention itself (confirmed live — design/linking.md's
- *  own "Anchors" section fenced examples), which would otherwise read as a real embedded anchor and
- *  produce a false collision. [Anchor-Matching Requirement for Resolution](design/linking.md) already
- *  treats a genuine embedded anchor as a live resolvable target, so a collision against one is real,
- *  not just against the block's current title (planning/linking.md's Slice 2 Task 2,
- *  `rejectSlugPathCollisions` below). */
-function liveBlockNames(node: BlockNode): string[] {
-  const names: string[] = [];
-  const path = node.toPath();
-  if (path) names.push(path);
-  if (node.type === 'heading') {
-    const treeAnchor = getProp(node as unknown as HasProps, HEADING_TREE_ANCHOR_PROP);
-    if (treeAnchor) names.push(...extractAnchorNames(treeAnchor));
-  } else if (node.type === 'paragraph' || node.type === 'listItem') {
-    const text = node.text as unknown as string | undefined;
-    if (text) names.push(...extractAnchorNames(text));
-  }
-  return names;
-}
-
-/** `liveBlockNames`'s counterpart for a freshly-parsed `ParsedBlockNode` — nothing's hydrated yet,
- *  so there's no `.toPath()` to call; the caller's own recursive walk threads the computed path in
- *  instead (`path`). */
+/** Every name a block answers to, for a block that is only a parse, or the shape of one: its own path (`path`, which the caller's walk threads in) and any anchor `name` embedded in its `treeAnchor` prop (heading) or raw `text`
+ *  (list item/paragraph only — design/linking.md's Anchors section places an embedded anchor nowhere else). Anchor-scanning is deliberately *not* applied to every other non-heading type's `text` (`code`, `blockquote`,
+ *  `thematicBreak`, `html`, `table`): their raw content can legitimately contain anchor-tag-shaped substrings as illustrative prose about the convention itself (confirmed live — design/linking.md's own "Anchors" section fenced
+ *  examples), which would otherwise read as a real embedded anchor and produce a false collision. [Anchor-Matching Requirement for Resolution](design/linking.md) already treats a genuine embedded anchor as a live resolvable
+ *  target, so a collision against one is real, not just against the block's current title (planning/linking.md's Slice 2 Task 2). The store's own index of anchor names (`anchorIndex.ts`) reads the same two places. */
 function parsedBlockNames(node: ParsedBlockNode, path: string): string[] {
   const names = [path];
   if (node.type === 'heading') {
@@ -948,20 +925,46 @@ function parsedBlockNames(node: ParsedBlockNode, path: string): string[] {
   return names;
 }
 
-/** Every name every still-live `BlockNode` in the store currently answers to, indexed for
- *  `rejectSlugPathCollisions` below — a fresh full scan over `liveIdsOfKind` (the engine keeps no
- *  cheaper index of live ids), acceptable since every caller of this is an occasional CLI-driven write, never a hot
- *  path. First writer wins per name; a real duplicate among *already-live* blocks would itself be
- *  a bug this check exists to prevent from happening in the first place. */
-function buildLiveSlugPathIndex(store: Db, graph?: string): Map<string, string> {
-  const liveIndex = new Map<string, string>();
-  for (const id of liveIdsOfKind(store, 'BlockNode', [graph ?? store.defaultGraph])) { // the slug paths of a graph are a namespace of their own
-    const node = wrap(store, id) as unknown as BlockNode;
-    for (const name of liveBlockNames(node)) {
-      if (!liveIndex.has(name)) liveIndex.set(name, id);
+/** The live `BlockNode` children of a container, each under its slug: what a collision of paths is looked up in. */
+function slugsUnder(store: Db, graph: string, parentId: string, cache: Map<string, Map<string, string[]>>): Map<string, string[]> {
+  const known = cache.get(parentId);
+  if (known) return known;
+  const bySlug = new Map<string, string[]>();
+  const { engine } = store;
+  const containment = engine.schema.roles.containment;
+  const marker = engine.schema.roles.tombstone;
+  if (containment !== undefined) {
+    for (const child of engine.items(graph, parentId, containment)) {
+      if (!child.startsWith('BlockNode:')) continue;
+      if (marker !== undefined && engine.first(graph, child, marker) !== undefined) continue;
+      const title = engine.first(graph, child, 'title');
+      if (typeof title !== 'string') continue; // no title, no path
+      const slug = slugify(title);
+      const list = bySlug.get(slug);
+      if (list) list.push(child); else bySlug.set(slug, [child]);
     }
   }
-  return liveIndex;
+  cache.set(parentId, bySlug);
+  return bySlug;
+}
+
+/** The live blocks whose path is `name`, found from the path down: a path is its container's path and one slug for each block above it, so each split of `name` that names a live artifact or folder is followed, one slug at a time,
+ *  through the children of the blocks that match. The cost is the depth of the name, and no block outside the path is read. */
+function liveBlocksAtPath(store: Db, graph: string, name: string, cache: Map<string, Map<string, string[]>>): string[] {
+  const segments = name.split('/');
+  const found: string[] = [];
+  for (let split = 1; split < segments.length; split++) {
+    const container = store.maps.liveAtPath(segments.slice(0, split).join('/'), { graph });
+    if (container === undefined) continue;
+    let level = [container];
+    for (let at = split; at < segments.length && level.length > 0; at++) {
+      const next: string[] = [];
+      for (const parent of level) next.push(...(slugsUnder(store, graph, parent, cache).get(segments[at]!) ?? []));
+      level = next;
+    }
+    found.push(...level);
+  }
+  return found;
 }
 
 /**
@@ -969,31 +972,46 @@ function buildLiveSlugPathIndex(store: Db, graph?: string): Map<string, string> 
  * linking.md's Slice 2 Task 2) — a writer-facing authoring constraint, not a system-managed
  * lifecycle concept: this only ever detects a violation and refuses the whole write before
  * anything is committed, never fixes or tracks anything on the writer's behalf. `children` are the
- * new (or renamed) top-level `ParsedBlockNode`(s) being introduced, and `ancestorPath` is whatever
+ * new (or renamed, or moved) top-level `ParsedBlockNode`(s) being introduced, and `ancestorPath` is whatever
  * sits directly above them today — an artifact's own path (`ingestFromDisk`, a whole fresh parse),
- * an arbitrary live parent's `toPath()`/`path` (`kg:insert`'s create mode, a new subtree), or a
+ * an arbitrary live parent's `toPath()`/`path` (`kg:insert`'s create mode, a new subtree, and its move mode), or a
  * renamed heading's own *parent's* path (`kg:update`'s heading-replace path, a single node whose
- * title is what's actually changing — passed as its own one-element `children` array). Throws if
- * any name a block would answer to — its own computed path, or an embedded anchor name — is already
+ * title is what's actually changing — passed as its own one-element `children` array, with the live blocks below it).
+ * Throws if any name a block would answer to — its own computed path, or an embedded anchor name — is already
  * claimed by a *different* block: either a sibling within this same call's own `children`, or any
  * other still-live `BlockNode` already in the store. Must run before the caller's own
  * `hydrateFromParsed`/write — after it, these blocks would already be indistinguishable from
  * "other live blocks," including (for a rename) from their own prior self, which is exactly why
  * comparisons below match by id, not by name.
+ *
+ * The live blocks that hold a name are looked up, and never listed (planning/core.md, Batch 21): the holders of an anchor
+ * name come from the store's index of anchor names (`anchorIndex.ts`), and the holders of a path are found from the path down
+ * (`liveBlocksAtPath`), so a write pays for the names of the blocks it changes and not for every block of the graph. The
+ * owner named by a refusal is the first holder in `compareIds` order, as the scan that this replaced named it.
  */
 export function rejectSlugPathCollisions(store: Db, ancestorPath: string, children: ParsedBlockNode[], graph?: string): void {
-  const liveIndex = buildLiveSlugPathIndex(store, graph);
+  const inGraph = graph ?? store.defaultGraph; // the slug paths of a graph are a namespace of their own
   const seenThisCall = new Map<string, string>(); // name -> blockId, within this one call only
+  const slugCache = new Map<string, Map<string, string[]>>();
+
+  /** The first live holder of the name, in `compareIds` order, or `undefined`. */
+  const liveOwnerOf = (name: string): string | undefined => {
+    let owner: string | undefined;
+    for (const id of [...store.anchors.holders(inGraph, name), ...liveBlocksAtPath(store, inGraph, name, slugCache)]) {
+      if (owner === undefined || compareIds(id, owner) < 0) owner = id;
+    }
+    return owner;
+  };
 
   const walk = (node: ParsedBlockNode, parentPath: string): void => {
     const path = `${parentPath}/${slugify(node.title)}`;
     // `node.blockId` is a bare snowflake (`generateNodeId()`'s own return, or `TreeNode.key` for a
-    // renamed live node) — every id in `liveIndex`/`seenThisCall` is the full `BlockNode:<snowflake>`
+    // renamed live node) — every id the store and `seenThisCall` give is the full `BlockNode:<snowflake>`
     // form, so comparisons need the same prefix or a reconciled/renamed node would spuriously
     // "collide" with its own prior self.
     const fullId = `BlockNode:${node.blockId}`;
     for (const name of parsedBlockNames(node, path)) {
-      const liveOwner = liveIndex.get(name);
+      const liveOwner = liveOwnerOf(name);
       if (liveOwner && liveOwner !== fullId) {
         throw new Error(`Full-slug-path collision: '${name}' is already used by another live block (${liveOwner}) — rejected before writing anything. Rename one of the colliding blocks and try again.`);
       }
@@ -1007,6 +1025,32 @@ export function rejectSlugPathCollisions(store: Db, ancestorPath: string, childr
   };
 
   for (const child of children) walk(child, ancestorPath);
+}
+
+/** `node` and the blocks below it as shapes of their paths alone: type, title and id, with no text and no props, so that a check of them asks about paths and no anchor. */
+export function pathShapeOf(node: ParsedBlockNode): ParsedBlockNode {
+  return { '@type': 'BlockNode', blockId: node.blockId, type: node.type, title: node.title, children: (node.children ?? []).map(pathShapeOf) };
+}
+
+/** The shape of a live block and the live blocks below it, for `rejectSlugPathCollisions`: each block carries its type and title and no text and no props, so that the check is of its path alone. `own` gives the block itself
+ *  more, the text and the props it is about to have (a retype): that is the one place a block's anchors are asked about, since a write that moves or renames a block leaves them as they are. `below` (default true) takes the live blocks
+ *  below it too, whose paths change with its own. */
+export function liveShapeOf(store: Db, id: string, own: { type?: string; title?: string; text?: string; props?: PropEntry[] } = {}, below = true): ParsedBlockNode {
+  const block = wrap(store, id) as unknown as BlockNode;
+  const shape: ParsedBlockNode = {
+    '@type': 'BlockNode',
+    blockId: block.key,
+    type: own.type ?? (block.type as string),
+    title: own.title ?? (block.title as string),
+    children: [],
+    ...(own.text !== undefined ? { text: own.text } : {}),
+    ...(own.props !== undefined ? { props: own.props } : {}),
+  };
+  if (!below) return shape;
+  for (const child of block.treeChildren) {
+    if (nodeKindFromId(child.id) === 'BlockNode' && !(child as unknown as BlockNode).tombstonedAt) shape.children.push(liveShapeOf(store, child.id));
+  }
+  return shape;
 }
 
 /** Walks a real (already-persisted) `BlockNode` tree collecting each block's resolved link target

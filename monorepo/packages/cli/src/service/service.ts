@@ -48,6 +48,7 @@
 
 import { createServer, type Socket } from 'node:net';
 import { createServer as createHttpServer } from 'node:http';
+import { performance } from 'node:perf_hooks';
 import { unlinkSync, readFileSync, readdirSync, writeFileSync, existsSync, appendFileSync, mkdirSync } from 'node:fs';
 import { join, resolve, dirname, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -62,11 +63,11 @@ import type { GraphName } from '@aperas/core/apeironNgn/interface';
 import type { GraphSettings } from '@aperas/core/graphConfig';
 import { computeFileHash } from '@aperas/core/artifacts';
 import { sweepTombstones, tombstoneVacuousContainers, wrap, type TreeNode } from '@aperas/core/shell/node';
-import { checkLinkIntegrity, checkArtifactLinkIntegrity, owningArtifactId, repairLinkIntegrity, type LinkIntegrityReport } from '@aperas/core/shell/linkIntegrity';
-import { resolveDeepPath } from '@aperas/core/shell/resolve';
+import { checkLinkIntegrity, repairLinkIntegrity, startWriteWatch, countLiveBlocks, type WriteCheck } from '@aperas/core/shell/linkIntegrity';
 import { defaultMirrorOf, graphSettingsOf, graphsOfProject, resolveEffectiveThreadSizeCap, resolveProjectConfig } from '@aperas/core/graphConfig';
 import { getRunDir, getLockPath, getSocketPath, markReady, clearLock, readLock, writeToken, resolveHttpPort, writeMirrorLock, mirrorLockStanding, mirrorLockStaleReason, clearMirrorLock, mirrorLockPath } from './serviceLock';
 import { projectIdentityOf } from './serviceClient';
+import { PerfAccount, perfDirOf } from './perfAccount';
 import { computeCodeFingerprint } from './codeVersion';
 import { readCliVersion } from '../cliVersion';
 import { encodeMessage, decodeMessage, clientRefusal, CONFLICT_RESOLUTION_HINT, START_ANYWAY_ENV, PROTOCOL, STORED_SHAPE, SERVICE_OPS, type PingResult, type ServiceEnvelope, type ServiceIdentity, type ServiceRequest, type ServiceResponse } from './serviceProtocol';
@@ -113,8 +114,11 @@ type Stamps = Record<string, string | null>;
  *  mirror — the dump writes each file whole, a blind full-file replace and not a merge,
  *  so overwriting a file that changed on disk since this process last read it would silently
  *  destroy whatever landed there (another process's `git pull`, a hand-edit). */
-function fileHash(path: string): string | null {
-  return existsSync(path) ? computeFileHash(readFileSync(path, 'utf-8')) : null;
+function fileHash(path: string, size?: { bytes: number }): string | null {
+  if (!existsSync(path)) return null;
+  const text = readFileSync(path, 'utf-8');
+  if (size) size.bytes += Buffer.byteLength(text);
+  return computeFileHash(text);
 }
 
 /** The files of the mirror that one graph's flush writes, from the mapping. */
@@ -122,10 +126,10 @@ function mirrorFilesOf(db: Db, root: string, graph: GraphName): string[] {
   return db.mapping.filter((m) => m.graph === graph).map((m) => resolve(root, m.file));
 }
 
-/** The stamps of files, keyed by the path of the file. */
-function stampAll(files: readonly string[]): Stamps {
+/** The stamps of files, keyed by the path of the file; `size`, when given, takes the bytes of the files read. */
+function stampAll(files: readonly string[], size?: { bytes: number }): Stamps {
   const stamps: Stamps = {};
-  for (const file of files) stamps[file] = fileHash(file);
+  for (const file of files) stamps[file] = fileHash(file, size);
   return stamps;
 }
 
@@ -166,6 +170,17 @@ export function main(): void {
   const project = resolveProjectConfig();
   const mirror = defaultMirrorOf(project);
   const contentDir = mirror.apeiron;
+
+  // The account of the operations, the flushes and the passes over the whole graph (`perfAccount.ts`): counters in memory, shown by `aperas service status`, and the two files of the performance log in the cache directory.
+  // The detail file, `perf.jsonl`, is written when the setting `perfLog` of the config says so (`APERAS_PERF_LOG=1` or `0` overrides it); the summary file is always written. The event log below gets no line from it.
+  const perfEnv = process.env.APERAS_PERF_LOG;
+  const perf = new PerfAccount({ dir: perfDirOf(project.projectId), detail: perfEnv === '1' ? true : perfEnv === '0' ? false : project.perfLog === true });
+  perf.trimSummary();
+  /** Runs `fn`, gives its result, and counts the time it took as the pass `name` (also when it throws). */
+  function timedPass<T>(name: string, fn: () => T, note?: string): T {
+    const began = performance.now();
+    try { return fn(); } finally { perf.pass(name, performance.now() - began, note); }
+  }
 
   // Per-run trust anchor for the production HTTP+auth listener below (discussion/webapp.md's
   // "Auth for the in-service listener") — fresh every service start, same as the socket itself.
@@ -235,7 +250,7 @@ export function main(): void {
     return written;
   }
 
-  const opened = openDb(contentDir, settings, project.configPath);
+  const opened = timedPass('load', () => openDb(contentDir, settings, project.configPath), 'start');
   let store: Db = opened.db;
   const bootRefusal = loadRefusal(opened.load);
   if (bootRefusal !== undefined && !startAnyway) {
@@ -303,9 +318,11 @@ export function main(): void {
   /** The rules of the sweep, at the boundaries where the service runs them: a container that holds nothing live is tombstoned (the boot rule), then the engine's
    *  sweep deletes the tombstones nothing reaches, graph by graph. A graph written by either is flushed by the caller. */
   function sweeps(): { tombstoned: number; pruned: number } {
-    const { tombstoned } = tombstoneVacuousContainers(store);
-    const { pruned } = sweepTombstones(store);
-    return { tombstoned, pruned };
+    return timedPass('tombstoneGc', () => {
+      const { tombstoned } = tombstoneVacuousContainers(store);
+      const { pruned } = sweepTombstones(store);
+      return { tombstoned, pruned };
+    });
   }
 
   // Startup GC (Aperas-apeironngn-design.md §5) — the same sweeps `reloadStore`/
@@ -334,8 +351,12 @@ export function main(): void {
   /** Writes the files of one graph of the mapping, whole. The graphs of the whole mapping are read
    *  across: a node's container may be in a graph whose files are not written now. */
   function writeGraph(graph: GraphName): void {
+    const began = performance.now();
     dumpMirror(store.engine, contentDir, store.mapping, (m) => m.graph === graph);
-    stamps.set(graph, stampAll(mirrorFilesOf(store, contentDir, graph)));
+    // The stamps are read from the files just written, which gives the size of the flush at no further read.
+    const size = { bytes: 0 };
+    stamps.set(graph, stampAll(mirrorFilesOf(store, contentDir, graph), size));
+    perf.flushed(graph, performance.now() - began, size.bytes);
     store.changed.delete(graph);
     conflicts.set(graph, null);
   }
@@ -376,7 +397,7 @@ export function main(): void {
    *  and a silent auto-retry here would destroy the evidence that bug is still being hunted with. */
   function corpusLinkSweep(context: string): void {
     try {
-      const report = checkLinkIntegrity(store);
+      const report = timedPass('linkSweep', () => checkLinkIntegrity(store), context);
       if (report.discrepancies.length === 0) {
         linkWarning = null;
         return;
@@ -392,71 +413,36 @@ export function main(): void {
     }
   }
 
-  /** Which artifact a mutating op is about to touch, resolved from the same `path`/`base` pair the
-   *  op itself resolves — read-only (`resolveDeepPath` mints nothing without `createHolder`), and
-   *  best-effort: a ref this can't resolve just means no scoped check, never a failed write. */
-  function artifactForRef(ref: string, base?: string): string | null {
-    try {
-      const id = resolveDeepPath(store, ref, { base });
-      return id ? owningArtifactId(store, id) : null;
-    } catch {
-      return null;
-    }
-  }
-
-  function discrepancyKeys(report: LinkIntegrityReport): Set<string> {
-    const keys = new Set<string>();
-    for (const d of report.discrepancies) for (const code of d.missingCodes) keys.add(`${d.blockId}\u0000${code}`);
-    for (const d of report.deadIdTargets) keys.add(`${d.blockId}\u0000aperas://id/${d.targetId}`);
-    return keys;
-  }
-
-  /** Re-checks the written artifact and appends anything *this write* broke to the op's own result,
-   *  right where the caller is already reading its `Links: N resolved…` summary — the exact line
-   *  that reported success while `.links` came back empty in both recorded incidents. Diffed against
-   *  a sweep taken just before the write, so a pre-existing discrepancy elsewhere in the same
-   *  artifact isn't re-reported on every subsequent edit to it.
+  /** Attaches to the op's own result what the write itself broke, right where the caller is already reading its `Links: N resolved…` summary — the exact line that reported success while `.links` came back empty in both recorded
+   *  incidents. The check reads the nodes the write changed and the citers of what it removed (`startWriteWatch`, planning/core.md, Batch 20, piece 1), and not every block of the owning artifact, so a write costs what the write costs
+   *  whichever artifact it is in; what was already wrong in a changed block is not reported again.
    *
-   *  Also splices on a `threadSize` warning (design/aperas-skill.md's Threads) when `artifactId` is
-   *  `.threads/`-scoped and its post-write live-block count is over `threadSizeCap` — reusing
-   *  `after.totalLiveBlocks`, already computed above for the link check, rather than a second
-   *  traversal. Appears on *every* write past the cap, not just the one that crossed it: unlike
-   *  `linkBreakage` (a regression to flag once), a thread over its cap stays worth nagging about
-   *  until it's actually pruned. */
-  function withLinkCheck<T extends object>(result: T, artifactId: string | null, before: LinkIntegrityReport | null): T {
-    if (!artifactId || !before) return result;
-    let after: LinkIntegrityReport;
-    try {
-      after = checkArtifactLinkIntegrity(store, artifactId);
-    } catch {
-      return result;
-    }
-    const known = discrepancyKeys(before);
-    const introduced = after.discrepancies.flatMap((d) =>
-      d.missingCodes
-        .filter((code) => !known.has(`${d.blockId}\u0000${code}`))
-        .map((code) => ({ blockId: d.blockId, blockTitle: d.blockTitle, code }))
-    );
-    // A reference this write left dead (an id of no live node) is a breakage of the same kind. A form other than the id form is not reported here: a code that resolves to nothing yet is routine at a write (`check-links` reports it for the whole graph).
-    const titleOf = (blockId: string): string => {
-      try {
-        return (wrap(store, blockId) as unknown as { title?: string }).title || blockId;
-      } catch {
-        return blockId;
-      }
-    };
-    for (const d of after.deadIdTargets) {
-      const code = `aperas://id/${d.targetId}`;
-      if (!known.has(`${d.blockId}\u0000${code}`)) introduced.push({ blockId: d.blockId, blockTitle: titleOf(d.blockId), code });
-    }
-
+   *  Also splices on a `threadSize` warning (design/aperas-skill.md's Threads) when a changed block stands in a `.threads/`-scoped artifact whose live-block count is over `threadSizeCap`, counted from the lists of containment
+   *  after the write. Appears on *every* write past the cap, not just the one that crossed it: unlike `linkBreakage` (a regression to flag once), a thread over its cap stays worth nagging about until it's actually pruned. */
+  function withLinkCheck<T extends object>(result: T, check: WriteCheck | null): T {
+    if (!check) return result;
     let out = result;
-    if (introduced.length > 0) out = { ...out, linkBreakage: introduced };
-    if (after.totalLiveBlocks > threadSizeCap && isThreadScoped(store, artifactId)) {
-      const artifactPath = (wrap(store, artifactId) as unknown as TreeNode).toDisplayPath();
-      out = { ...out, threadSize: { count: after.totalLiveBlocks, cap: threadSizeCap, artifactPath } };
+    if (check.introduced.length > 0) out = { ...out, linkBreakage: check.introduced };
+    for (const owner of check.owners) {
+      if (!isThreadScoped(store, owner)) continue;
+      const count = countLiveBlocks(store, owner);
+      if (count > threadSizeCap) {
+        const artifactPath = (wrap(store, owner) as unknown as TreeNode).toDisplayPath();
+        out = { ...out, threadSize: { count, cap: threadSizeCap, artifactPath } };
+        break;
+      }
     }
     return out;
+  }
+
+  /** Runs a mutating op under the write layer's record of what it changes, and checks the write: the op's result with what the write broke attached. A check that fails never fails the write. `flush` runs between the two, as the write's own flush always has. */
+  function checkedWrite<T extends object>(run: () => T, flush: boolean): T {
+    const watch = startWriteWatch(store);
+    const { value, touched } = store.write.record(run, watch.before);
+    if (flush) flushAll();
+    let check: WriteCheck | null = null;
+    try { check = watch.finish(touched); } catch { check = null; }
+    return withLinkCheck(value, check);
   }
 
   /** Sweeps and flushes every written graph, then loads a fresh `Db` from disk, swaps it in and frees the old one — see this file's own doc comment for why. A divergence
@@ -468,6 +454,16 @@ export function main(): void {
    *  side effect of silently dropping someone else's pending write). A load that did not read the mirror in full refuses the reload and the graph in memory
    *  (with its pending changes) stays as it is, unless `anyway` accepts it (see the doc comment of this file). */
   function reloadStore(discard = false, anyway = false): {
+    recordCount: number;
+    documentCount: number;
+    prunedTombstones: number;
+    tombstonedContainers: number;
+    freedGraphs: number;
+  } {
+    return timedPass('reload', () => reloadStoreRun(discard, anyway));
+  }
+
+  function reloadStoreRun(discard: boolean, anyway: boolean): {
     recordCount: number;
     documentCount: number;
     prunedTombstones: number;
@@ -489,7 +485,7 @@ export function main(): void {
       flushAll();
     }
     // What is on disk is read after the flush; with `discard` it is read before the pending changes are given up, so that a load that cannot be accepted leaves them.
-    const result = openDb(contentDir, settings, project.configPath);
+    const result = timedPass('load', () => openDb(contentDir, settings, project.configPath), 'reload');
     const refusal = loadRefusal(result.load);
     if (refusal !== undefined && !anyway) {
       closeDb(result.db);
@@ -549,6 +545,11 @@ export function main(): void {
     }, flushIntervalMs)
   );
 
+  // The performance log: the lines held in memory are written on the flush interval of the default mirror, and one line of the summary is closed every minute (`APERAS_TEST_PERF_MINUTE_MS` shortens the minute for the tests).
+  const perfDrainMs = settings.find((g) => g.role === 'default')?.flushIntervalMs ?? 10_000;
+  const perfMinuteMs = Number(process.env.APERAS_TEST_PERF_MINUTE_MS) > 0 ? Number(process.env.APERAS_TEST_PERF_MINUTE_MS) : 60_000;
+  const perfTimers = [setInterval(() => perf.drain(), perfDrainMs), setInterval(() => perf.closeMinute(), perfMinuteMs)];
+
   let shuttingDown = false;
   /** Each graph flushed and caught independently: a divergence on one must not skip the
    *  others (they're unrelated files), and none may throw unhandled here — `.finally()` below
@@ -561,6 +562,7 @@ export function main(): void {
     if (shuttingDown) return;
     shuttingDown = true;
     for (const timer of flushTimers) clearInterval(timer);
+    for (const timer of perfTimers) clearInterval(timer);
     clearTimeout(idleTimer);
     server.close();
     httpServer.close();
@@ -578,14 +580,30 @@ export function main(): void {
         try { flushGraph(graph); } catch (err: any) { logService(`[ApeironNgn service] Shutdown WARNING: ${graph} mirror flush refused — ${err.message}. Discarding un-flushed in-memory changes.`); }
       }
     }).finally(() => {
+      perf.close();
       for (const m of graphsOfProject(project)) clearMirrorLock(m.apeiron);
       clearLock();
       process.exit(code);
     });
   }
 
+  /** One operation, timed for the account (`perfAccount.ts`): the count, the time it took and whether it ended in an error. The two callers, the socket and the HTTP listener, come through here. */
   async function handle(req: ServiceRequest): Promise<unknown> {
+    const began = performance.now();
+    let ok = false;
+    try {
+      const result = await dispatch(req);
+      ok = true;
+      return result;
+    } finally {
+      perf.op(req.op, performance.now() - began, ok);
+    }
+  }
+
+  async function dispatch(req: ServiceRequest): Promise<unknown> {
     switch (req.op) {
+      case 'perf':
+        return perf.snapshot();
       case 'ping': {
         const answer: PingResult = { pong: true, ...identity };
         return answer;
@@ -651,38 +669,22 @@ export function main(): void {
       // correctly, reports its own link stats already, and can span the whole corpus in one call.
       case 'insert': {
         if (req.reload) reloadStore();
-        const artifactId = artifactForRef(req.path, req.base);
-        const before = artifactId ? checkArtifactLinkIntegrity(store, artifactId) : null;
-        const result = runInsert(store, req);
-        if (req.flush) flushAll();
-        return withLinkCheck(result, artifactId, before);
+        return checkedWrite(() => runInsert(store, req), !!req.flush);
       }
       case 'update': {
         if (req.reload) reloadStore();
-        const artifactId = artifactForRef(req.path, req.base);
-        const before = artifactId ? checkArtifactLinkIntegrity(store, artifactId) : null;
-        const result = runUpdate(store, req);
-        if (req.flush) flushAll();
-        return withLinkCheck(result, artifactId, before);
+        return checkedWrite(() => runUpdate(store, req), !!req.flush);
       }
       case 'remove': {
         if (req.reload) reloadStore();
-        const artifactId = artifactForRef(req.path, req.base);
-        const before = artifactId ? checkArtifactLinkIntegrity(store, artifactId) : null;
-        const result = runRemove(store, req);
-        if (req.flush) flushAll();
-        return withLinkCheck(result, artifactId, before);
+        return checkedWrite(() => runRemove(store, req), !!req.flush);
       }
       // Same scoped link-integrity check every other mutating op gets: a retype rewrites `.type`/
       // `.title` and can drop a type-specific prop, but never `.links` — so anything this sweep
       // reports here is a real regression, not expected churn.
       case 'retype': {
         if (req.reload) reloadStore();
-        const artifactId = artifactForRef(req.path, req.base);
-        const before = artifactId ? checkArtifactLinkIntegrity(store, artifactId) : null;
-        const result = runRetype(store, req);
-        if (req.flush) flushAll();
-        return withLinkCheck(result, artifactId, before);
+        return checkedWrite(() => runRetype(store, req), !!req.flush);
       }
       case 'project': {
         if (req.reload) reloadStore();
@@ -888,6 +890,7 @@ export function main(): void {
     if (hold > 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, hold);
     if (process.env.APERAS_TEST_SWEEP_FAULT === '1') throw new Error('a fault injected by APERAS_TEST_SWEEP_FAULT');
     corpusLinkSweep('startup');
+    perf.pass('startupSweep', Date.now() - began);
     logService(`[ApeironNgn service] Startup link-integrity sweep done in ${Date.now() - began} ms.`);
   }
 
@@ -901,6 +904,7 @@ export function main(): void {
   }
 
   function onReady(): void {
+    perf.pass('start', process.uptime() * 1000, 'from the start of the process to ready');
     markReady(identity.projectId, identity.pairs, httpPort);
     resetIdleTimer();
   }

@@ -24,7 +24,7 @@ const WAIVED: Record<string, string> = {};
  */
 const WAIVED_BRANCHES: Record<string, { marker: string; reason: string }> = {
   idleTimeout: { marker: 'IDLE_TIMEOUT_MS = 30 * 60_000', reason: 'the exit after 30 idle minutes calls the `shutdown` that the stop by SIGTERM reaches (lifecycle.test.ts); only the wait is different, and it is thirty minutes' },
-  withLinkCheckThrows: { marker: 'after = checkArtifactLinkIntegrity(store, artifactId);', reason: 'the check of the artifact after a write is wrapped in a `try` that returns the plain result if the check throws; the check does not throw on a folder, on an artifact just removed, or on an id with no node (each was run), so no request reaches the `catch`; it is a guard against a store the write left broken, and it has no case' },
+  withLinkCheckThrows: { marker: 'try { check = watch.finish(touched); } catch { check = null; }', reason: 'the check of a write is wrapped in a `try` that returns the plain result if the check throws; the check reads nodes the write named, each looked up as a live node first, so no request reaches the `catch`; it is a guard against a store the write left broken, and it has no case' },
 };
 
 describe('service: every op of handle()', () => {
@@ -58,6 +58,13 @@ describe('service: every op of handle()', () => {
       const r = await call<{ pong: boolean; codeFingerprint: string }>({ op: 'ping' });
       assert.equal(r.pong, true);
       assert.match(r.codeFingerprint, /^[0-9a-f]{12}$/);
+    });
+
+    test('perf answers with the counters of the account: the passes of the start and the calls so far', async () => {
+      const r = await call<{ detail: boolean; ops: Record<string, { n: number }>; passes: Record<string, { n: number }>; flush: { n: number } }>({ op: 'perf' });
+      assert.equal(r.detail, false);
+      assert.equal(r.ops.ping!.n >= 1, true);
+      assert.deepEqual(['load', 'linkSweep', 'startupSweep', 'start'].filter((p) => !r.passes[p]), []);
     });
 
     test('flush without clobber has nothing to flush on a fresh service', async () => {
@@ -392,12 +399,12 @@ describe('service: every op of handle()', () => {
       assert.deepEqual((await call<{ discrepancies: unknown[] }>({ op: 'checkLinks', repair: false, reload: false, flush: false })).discrepancies, []);
     });
 
-    test('a write that makes a link code resolvable in a block that holds no link for it comes back with linkBreakage', async () => {
+    test('a write that makes a link code resolvable in a block that holds no link for it is left to the sweep of the whole graph: the write is not about that block, and its answer carries no linkBreakage', async () => {
       const first = await call<{ lines: string[]; linkResolution: { dangling: number }; linkBreakage?: unknown }>({ op: 'insert', path: 'cmd_demo/gamma.md/Gamma', markdown: 'Citing [late]([[#late]]).\n', flush: true, reload: false });
       citing = idOfLine(first.lines[0]);
       assert.deepEqual([first.linkResolution.dangling, first.linkBreakage], [1, undefined], 'the code resolves to nothing yet, which is not a breakage');
       const second = await call<{ lines: string[]; linkBreakage?: Array<{ blockId: string; code: string }> }>({ op: 'insert', path: 'cmd_demo/gamma.md', markdown: "# Late <a name='late' class='aperas-anchor aperas-tree'></a>\n", flush: true, reload: false });
-      assert.deepEqual(second.linkBreakage?.map((b) => [b.blockId, b.code]), [[citing, '#late']]);
+      assert.equal(second.linkBreakage, undefined, 'the check of a write reads the blocks the write changed and the citers of what it removed (Batch 20, piece 1); the block that cites #late is neither');
     });
 
     test('the sweep of the whole graph finds it, a repair without flush leaves the file as it is, and the flush arm writes the repair', async () => {
@@ -415,7 +422,7 @@ describe('service: every op of handle()', () => {
     test('a repair with flush: true writes the file before it answers', async () => {
       await call({ op: 'insert', path: 'cmd_demo/gamma.md/Gamma', markdown: 'Citing [again]([[#again]]).\n', flush: true, reload: false });
       const broken = await call<{ linkBreakage?: unknown[] }>({ op: 'insert', path: 'cmd_demo/gamma.md', markdown: "# Again <a name='again' class='aperas-anchor aperas-tree'></a>\n", flush: true, reload: false });
-      assert.equal(broken.linkBreakage?.length, 1);
+      assert.equal(broken.linkBreakage, undefined, 'left to the sweep of the whole graph, which the repair below reads');
       const before = readMirrorFile(iso, 'BlockNode');
       const r = await call<{ repairedArtifacts: unknown[]; reportAfter: { discrepancies: unknown[] } }>({ op: 'checkLinks', repair: true, reload: false, flush: true });
       assert.deepEqual([r.repairedArtifacts.length, r.reportAfter.discrepancies.length], [1, 0]);

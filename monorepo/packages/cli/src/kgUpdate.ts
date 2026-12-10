@@ -48,8 +48,9 @@
 
 import { graphOfId, type Db } from '@aperas/core/shell/db';
 import { resolveDeepPath } from '@aperas/core/shell/resolve';
+import { slugify } from '@aperas/core/nodeRef';
 import {
-  wrap, createNode, applyTombstone, rejectSlugPathCollisions,
+  wrap, createNode, applyTombstone, rejectSlugPathCollisions, liveShapeOf, pathShapeOf,
   collectLinkTargetsByBlock, collectOldWikilinksByBlock, findEnclosingArtifactId,
 } from '@aperas/core/shell/node';
 import type { BlockNode, FolderNode, TreeNode, ApeironNode } from '@aperas/core/shell/node';
@@ -258,8 +259,10 @@ function updateNode(store: Db, req: UpdateReq): UpdateResult {
   if (title !== undefined && target.parent) {
     const parentPath = target.parent.toPath();
     if (parentPath) {
+      // The blocks below the renamed one change their paths with it (Batch 21); a title with the same slug changes no path. With `--text-only` the blocks below stay as they are, so the live ones are checked here; without it the
+      // blocks below are the reconciled ones, which are checked once they are known (after `reconcileTree`).
       rejectSlugPathCollisions(store, parentPath, [
-        { '@type': 'BlockNode', blockId: target.key, type: target.type, title, children: [] } as ParsedBlockNode,
+        liveShapeOf(store, target.id, { title }, req.textOnly && slugify(title) !== slugify(target.title as string)),
       ], graphOfId(store, target.id));
     }
   }
@@ -302,6 +305,12 @@ function updateNode(store: Db, req: UpdateReq): UpdateResult {
     // mutated in place by `reconcileTree` (carried-forward `blockId`s etc.), so it still carries
     // every node's own `linkCodes` from the fresh parse, root included.
     pendingLinks = extractLinkCodes(reconciliation.finalTree as unknown as ParsedBlockNode);
+    // The blocks that stay below a renamed block take its new path with them: each is asked about, by its path alone (its text is as it was or is the writer's own piped text, and a block that is only matched keeps its id, so
+    // it is its own owner), still before anything is written.
+    const parentPath = target.parent?.toPath();
+    if (title !== undefined && parentPath && slugify(title) !== slugify(target.title as string) && ((reconciliation.finalTree as ParsedBlockNode).children ?? []).length > 0) {
+      rejectSlugPathCollisions(store, parentPath, [pathShapeOf(reconciliation.finalTree as ParsedBlockNode)], graphOfId(store, target.id));
+    }
   }
   pendingLinks.push(...artifactDescriptionLinks(store, kind, target, frontmatter));
   assertLinksAcceptable(store, pendingLinks, oldWikilinksByBlock);

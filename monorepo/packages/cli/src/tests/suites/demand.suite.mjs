@@ -14,6 +14,7 @@ export default defineSuite(import.meta.url, [
   './differential.suite.mjs',
   '../corpus/copy.test.ts',
   '../corpus/link-integrity.test.ts',
+  '../corpus/linkFilter.test.ts',
   '../corpus/mirror.test.ts',
   '../corpus/lookups.test.ts',
   '../corpus/derivedPath.test.ts',

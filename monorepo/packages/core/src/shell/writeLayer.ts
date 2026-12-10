@@ -13,6 +13,8 @@
 //     flushes a graph that was written and none other (planning/core.md, Batch 11 step 8). A write of a graph touches that graph; a list splice also touches the graph
 //     of the item, whose document states its container (`parent`); a tombstone, a removal and a sweep that removed something touch every graph, because they leave
 //     the lists and the `unfolds` of the other graphs too (design/core.md, "Reads and rules across graphs"). `undefined` means every graph.
+//   - `record` runs a function and gives the set of nodes the writes it made named (planning/core.md, Batch 20, piece 1), which the check of a write reads; it adds no write and changes no map.
+//   - `watch`, when the caller gives one, is told every node that a write named, as a recording is, whether or not one is open (planning/core.md, Batch 21): the index of anchor names keeps itself in step by it.
 //   - Nothing here reads a map.
 import type { Engine, GraphName, Id, Value } from '@aperas/core/apeironNgn/interface';
 import { graphOfNewNode, type NewNode } from './graphOfPath';
@@ -47,7 +49,16 @@ export interface WriteLayer {
    * undone; a change to a node that was there before is not. A guard inside a guard undoes its own nodes when it throws, and the outer one the rest when it throws in turn.
    */
   guard<T>(fn: () => T): T;
+  /**
+   * Runs `fn` and gives what it gives with the set of nodes it changed (planning/core.md, Batch 20, piece 1): every node a write of the layer named while `fn` ran, as the subject of a pair or a field, the item and the host of a list change, a node created,
+   * tombstoned or removed (each member of a tombstoned subtree). `before` is called once for each node that was there when `fn` began, just before the first write that names it and with `how` saying what kind of write that is
+   * (`change`, or `remove` for a tombstone or a removal), so that a reader can keep what the node was; it is not called for a node `fn` created. Recordings nest: the outer one sees what the inner one saw. A throw passes through and the recording ends.
+   */
+  record<T>(fn: () => T, before?: (id: Id, how: ChangeKind) => void): { value: T; touched: Set<Id> };
 }
+
+/** The kind of write that first names a node in a recording: a change to it or to what it holds, or its removal. */
+export type ChangeKind = 'change' | 'remove';
 
 /** The ids of the subtree of `id` over the containment of the schema, the node first, in pre-order; the members of this graph only, each once. */
 function subtreeIds(engine: Engine, graph: GraphName, id: Id): Id[] {
@@ -72,7 +83,7 @@ export type Touch = (graph: GraphName | undefined) => void;
 
 /** The write layer over an engine and its maps; `touch` is told the graphs each write changed. `graphs` are the graphs of the mapping, which `guard` looks through for the container of a node it takes out; `defaultGraph` is the graph a profile and an
  *  artifact or a folder with no graph given take, and `viewsGraph` the graph of the views. */
-export function createWriteLayer(engine: Engine, maps: Lookups, touch: Touch = () => {}, graphs: readonly GraphName[] = [], defaultGraph: GraphName = graphs[0] ?? 'tree', viewsGraph: GraphName = defaultGraph): WriteLayer {
+export function createWriteLayer(engine: Engine, maps: Lookups, touch: Touch = () => {}, graphs: readonly GraphName[] = [], defaultGraph: GraphName = graphs[0] ?? 'tree', viewsGraph: GraphName = defaultGraph, watch: (id: Id) => void = () => {}): WriteLayer {
   /** The graph of an item whose document states its container; a ghost, which no graph holds, changes no file. */
   const touchItem = (item: Id): void => {
     const graph = engine.graphOf(item);
@@ -121,9 +132,31 @@ export function createWriteLayer(engine: Engine, maps: Lookups, touch: Touch = (
     if (field === undefined) return;
     for (const [id, host] of former) engine.addPair(graph, id, field, host);
   };
+  /** The recordings that are open, the innermost last. */
+  const recordings: Array<{ touched: Set<Id>; before?: (id: Id, how: ChangeKind) => void }> = [];
+  /** Names `id` to every open recording; the first time a recording sees it, and not as a node it created, its reader is called, before the write. */
+  const named = (id: Id, how: ChangeKind): void => {
+    watch(id);
+    for (const rec of recordings) {
+      if (rec.touched.has(id)) continue;
+      rec.touched.add(id);
+      rec.before?.(id, how);
+    }
+  };
   return {
+    record(fn, before) {
+      const rec = { touched: new Set<Id>(), before };
+      recordings.push(rec);
+      try {
+        return { value: fn(), touched: rec.touched };
+      } finally {
+        recordings.pop();
+      }
+    },
     createNode(id, node) {
       const graph = graphOfNewNode(engine, node, { defaultGraph, viewsGraph });
+      watch(id);
+      for (const rec of recordings) rec.touched.add(id); // a node `fn` made: there is nothing of it to keep
       engine.createNode(graph, id, node.kind);
       if (guards > 0) created.push({ graph, id });
       touch(graph);
@@ -144,37 +177,47 @@ export function createWriteLayer(engine: Engine, maps: Lookups, touch: Touch = (
       }
     },
     addPair(graph, subject, field, value) {
+      named(subject, 'change');
       engine.addPair(graph, subject, field, value);
       touch(graph);
       maps.fieldWritten(graph, subject, field);
     },
     clearField(graph, subject, field) {
+      named(subject, 'change');
       engine.clearField(graph, subject, field);
       touch(graph);
       maps.fieldWritten(graph, subject, field);
     },
     removePair(graph, subject, field, value) {
+      named(subject, 'change');
       engine.removePair(graph, subject, field, value);
       touch(graph);
       maps.fieldWritten(graph, subject, field);
     },
     insertItem(graph, host, field, item, at) {
+      named(host, 'change');
+      named(item, 'change');
       engine.insertItem(graph, host, field, item, at);
       touch(graph);
       touchItem(item);
       maps.listChanged(item);
     },
     moveItem(graph, host, field, item, to) {
+      named(host, 'change');
+      named(item, 'change');
       engine.moveItem(graph, host, field, item, to);
       touch(graph);
     },
     removeItem(graph, host, field, item) {
+      named(host, 'change');
+      named(item, 'change');
       engine.removeItem(graph, host, field, item);
       touch(graph);
       touchItem(item);
       maps.listChanged(item);
     },
     tombstone(graph, id, at) {
+      named(id, 'remove');
       const former = formerContainers(graph, [id]);
       engine.tombstone(graph, id, at);
       keepFormer(graph, former);
@@ -183,6 +226,7 @@ export function createWriteLayer(engine: Engine, maps: Lookups, touch: Touch = (
     },
     tombstoneSubtree(graph, id, at) {
       const members = subtreeIds(engine, graph, id);
+      for (const member of members) named(member, 'remove');
       const former = formerContainers(graph, members); // before the write: the first member leaves its container and releases its children, so the containers of the rest are gone after it
       engine.tombstoneSubtree(graph, id, at);
       keepFormer(graph, former);
@@ -191,6 +235,7 @@ export function createWriteLayer(engine: Engine, maps: Lookups, touch: Touch = (
     },
     removeNode(graph, id) {
       if (!engine.exists(graph, id)) return; // no record: the engine changes nothing, and so no file and no map
+      named(id, 'remove');
       engine.removeNode(graph, id);
       touch(undefined);
       maps.removed(graph, id);

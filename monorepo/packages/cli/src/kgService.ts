@@ -13,7 +13,8 @@
  */
 
 import { readLock, mirrorLockPath, getLockPath, isProcessAlive, clearLock, claimLock, recordStartingPid, resolveHttpPort, getRunDir } from './service/serviceLock';
-import { ping, pingAnswer, spawnService, waitForReady, projectIdentityOf, sameProject, lockIdentity, assertLockIsMine } from './service/serviceClient';
+import { ping, pingAnswer, spawnService, waitForReady, projectIdentityOf, sameProject, lockIdentity, assertLockIsMine, perfSnapshot } from './service/serviceClient';
+import type { PerfSnapshot, Tally } from './service/perfAccount';
 import { hasProjectIdentity, sortedPairs, type GraphPair } from './service/serviceProtocol';
 import { computeCodeFingerprint } from './service/codeVersion';
 import { readCliVersion, readBuildInfo, type BuildInfo } from './cliVersion';
@@ -185,6 +186,8 @@ export interface ServiceStatus {
   /** The lock beside each graph of the project, in the order of the shell (the content mirrors in the order of the config, then the threads graph, then the views graph): the graph id, the file (`<apeiron>/.state/service.lock`) and the lock as the file holds it, parsed and otherwise unchanged (the run
    *  directory, and any field a later code adds); null when the mirror has none. A stale lock is dumped as it is and left in place. */
   mirrorLocks: MirrorLockDump[];
+  /** The counters of the account of the running service (`service/perfAccount.ts`), read with one request when the service answers; null otherwise, and for a service of older code. */
+  perf: PerfSnapshot | null;
 }
 
 /** The lock beside one mirror, as `aperas service status` dumps it. */
@@ -213,6 +216,7 @@ export async function serviceStatus(): Promise<ServiceStatus> {
   const served = lock === null ? null : lockIdentity(lock);
   let state: ServiceState = 'stopped';
   let codeFingerprint: string | null = null;
+  let perf: PerfSnapshot | null = null;
   if (lock !== null && alive) {
     if (served !== null && !sameProject(served, mine)) state = 'other';
     else if (lock.status === 'starting') state = 'starting';
@@ -220,6 +224,7 @@ export async function serviceStatus(): Promise<ServiceStatus> {
       const answer = await pingAnswer();
       if (state !== 'other') state = answer ? 'ready' : 'busy';
       codeFingerprint = answer?.codeFingerprint ?? null;
+      if (state === 'ready') perf = await perfSnapshot();
     }
   }
   const currentCodeFingerprint = computeCodeFingerprint();
@@ -248,6 +253,7 @@ export async function serviceStatus(): Promise<ServiceStatus> {
     lockPath: getLockPath(),
     lock: lock as Record<string, unknown> | null, // `readLock` parses the file and changes nothing: the fields are the file's own
     mirrorLocks: graphsOfProject(project).map((m) => ({ graph: m.graphId, path: mirrorLockPath(m.apeiron), lock: readLockFileAsIs(mirrorLockPath(m.apeiron)) })),
+    perf,
   };
 }
 
@@ -270,6 +276,22 @@ function lockDump(label: string, path: string, lock: Record<string, unknown> | n
   const show = (value: unknown): string => (typeof value === 'string' ? value : JSON.stringify(value));
   const fields = typeof lock === 'object' && !Array.isArray(lock) ? Object.entries(lock).map(([name, value]) => `    ${name}: ${show(value)}`) : [`    ${show(lock)}`];
   return [`  ${label} (${path}):`, ...fields];
+}
+
+const ms = (value: number): string => `${value >= 100 ? Math.round(value) : Math.round(value * 10) / 10} ms`;
+const tallyText = (t: Tally): string => `${t.n} call(s), total ${ms(t.totalMs)}, worst ${ms(t.maxMs)}`;
+
+/** The lines of the account of the service (`perf` of the status): the operations and the passes each on a line, the busiest first, then the flushes, the CPU time and where the log is written. */
+export function formatPerf(perf: PerfSnapshot): string[] {
+  const lines = [`  account since ${perf.since} (count, total time, worst time):`];
+  const byTotal = <T extends Tally>(record: Record<string, T>): [string, T][] => Object.entries(record).sort((a, b) => b[1].totalMs - a[1].totalMs);
+  for (const [name, t] of byTotal(perf.ops)) lines.push(`    op ${name}: ${tallyText(t)}${t.errors > 0 ? `, ${t.errors} error(s)` : ''}`);
+  for (const [name, t] of byTotal(perf.passes)) lines.push(`    pass ${name}: ${tallyText(t)}`);
+  const f = perf.flush;
+  lines.push(f.n === 0 ? '    flush: none yet' : `    flush: ${tallyText(f)}, ${f.bytes} byte(s) written; the last ${ms(f.lastMs)}, ${f.lastBytes} byte(s)`);
+  lines.push(`    cpu: ${ms(perf.cpuMs.user)} user, ${ms(perf.cpuMs.system)} system; resident ${perf.rssMb} MB`);
+  lines.push(`    performance log: ${perf.dir} (perf-summary.jsonl always; perf.jsonl ${perf.detail ? 'on' : 'off, the setting perfLog'})`);
+  return lines;
 }
 
 /** The lines `aperas service status` prints: the state word, then one detail per line, then the lock of the run directory and the lock beside each mirror, each field on a line of its own. */
@@ -299,6 +321,7 @@ export function formatStatus(st: ServiceStatus): string {
   if (st.build !== null) {
     detail('build', `${st.build.builtAt} (source ${st.build.sourceHash})${st.currentBuild !== null && st.currentBuild.builtAt !== st.build.builtAt ? ` — a newer build is on disk (${st.currentBuild.builtAt}): the service runs the older one until it is restarted` : ''}`);
   }
+  if (st.perf !== null) lines.push(...formatPerf(st.perf));
   if (st.lock !== null) lines.push(...lockDump('lock', st.lockPath, st.lock)); // no lock in the run directory is said above, with its state
   for (const m of st.mirrorLocks) lines.push(...lockDump(`mirror lock ${m.graph}`, m.path, m.lock));
   return lines.join('\n');

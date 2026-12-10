@@ -151,7 +151,7 @@ describe('the settings of the service', () => {
       runDir: '/r', version: '0', codeFingerprint: null, currentCodeFingerprint: 'x', build: null, currentBuild: null, codeStale: false, configPath: '/p/aperas.config.json', resolvedProjectId: 'p.prj',
       resolvedPairs: [{ apeiron: '/g/Apeiron', artifacts: '/g/artifacts' }, { apeiron: '/g/V', artifacts: '' }],
       settings: { httpPort: settings, runtimeDir: { value: '/r', via: 'environment', source: 'APERAS_RUNTIME_DIR' } },
-      lockPath: '/r/apeironngn.lock', lock: null,
+      lockPath: '/r/apeironngn.lock', lock: null, perf: null,
       mirrorLocks: [{ graph: 'g.kg', path: '/g/Apeiron/.state/service.lock', lock: null }, { graph: 'threads.p.prj', path: '/g/.threads/Apeiron/.state/service.lock', lock: { runDir: '/r' } }, { graph: 'views.p.prj', path: '/g/V/.state/service.lock', lock: null }],
     };
     const text = formatStatus(st);

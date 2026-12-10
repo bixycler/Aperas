@@ -194,15 +194,16 @@ In Step 7, verifying the Coder's work is the Orchestrator's responsibility. You 
    - **For Code/Engine changes**: Execute `npm run verify` from `monorepo/`, which runs the `commit` suite and then the `processes` suite, each against its own budget (60 and 30 seconds); the reporter prints a warning once a run is past its suite's budget.
      If a suite passes its budget, stop and report to the user: the suite has outgrown its budget and needs a split. Do not keep waiting.
      `npm run verify -- --suite demand` runs the corpus checks on a copy of the real mirror and takes more than a minute, with no budget and no warning; run it only when the user asks for it.
+   - **`aperas check-links` in code work**: The orchestrator does not run it as routine. Every write reports link breakage itself, and the Grapher runs the sweep at its finishing turn. Run it once only when a report's claim is doubtful, or to confirm a fix on the real service after a refresh and restart, and record the result.
    - **For Skill-only changes**: Strictly **DO NOT** run `npm run verify`. Instead, run:
      ```bash
      python3 <skills-dir>/aperas/scripts/skill_drift.py   # <skills-dir> is .agents/skills, .claude/skills or skills
      aperas check-links
      ```
-     Run them as two commands. `skill_drift.py` is expected to fail at Step 7, naming the edited units, because the Grapher has not yet recorded the delta; it is expected to pass after the Grapher's Step 8. Do not treat that failure as a Coder defect.
+     Run them as two commands. For `check-links`, no finding reported is the pass: the sweep reports nothing on a clean graph, so a finding means a new one. `skill_drift.py` is expected to fail at Step 7, naming the edited units, because the Grapher has not yet recorded the delta; it is expected to pass after the Grapher's Step 8. Do not treat that failure as a Coder defect.
      Running `npm run verify` on skill modifications is a severe process violation that leads to test timeouts and compute waste.
 3. **Record Verification Findings in Freeflow**:
-   - Document that you inspected the diff and the checks and that the results match expectations (for a skill-only task, `skill_drift.py` names exactly the edited units and `aperas check-links` is clean), citing the file paths and check status.
+   - Document that you inspected the diff and the checks and that the results match expectations (for a skill-only task, `skill_drift.py` names exactly the edited units and `aperas check-links` reports no finding), citing the file paths and check status.
 4. **Never Make Code Corrections Yourself**:
    - If a test fails or the diff is incomplete, **DO NOT** edit the source files.
    - Formulate a follow-up `**Ask**` in `.threads/coder.md` and hand it back to the Coder.

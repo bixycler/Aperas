@@ -3,6 +3,50 @@
 What changed in each release of Aperas, for someone who knows the project. The version numbers are
 those of the npm package `aperas` and of the workspace in this repository, which move together.
 
+## Unreleased
+
+Changes since 0.4.0. No upgrade step; the one change in default behaviour is the tombstone grace window.
+
+### For a user of the package
+
+- **`aperas revive <id> [--after <sibling>]`** brings a tombstoned block back with its own id. It refuses
+  a live node, a tombstone host, a place out of range and a host in another graph. The links are
+  re-derived from the text; a link that cannot be resolved is skipped and printed with its reason. The
+  props and the order of the children are not restored.
+- **A tombstone is kept for 24 hours before the sweep deletes it** (it was deleted at the next stop). The
+  setting is `tombstoneGraceSeconds` (default 86,400; `0` deletes at once; env
+  `APERAS_TOMBSTONE_GRACE_SECONDS`). `aperas service status` shows it as `tombstone window` and
+  `aperas init` writes its hint in the config.
+- **Faster writes.** The first 11-node insert went from 23.9 to 5.6 ms, the first write after a start from
+  9.5 to 5.3 ms and a warm thread write from 3.2 to 1.4 ms (measured on a scratch copy). The service warms
+  the insert and update path before it is ready, so the start is about 0.1 s longer. The flush writes
+  only what changed.
+- **Faster link checks.** The link sweep parses only the blocks that can hold a link: `check-links` went
+  from 5.5 to 2.4 s and the sweep at start from 5.6 to 2.6 s. The check a write runs reads only what the
+  write named and never repairs; a thread write went from 2.8 s to 0.17-0.46 s. `check-links` reports a
+  dead id that a link backs once, among the dead ids.
+- **Slug collisions are found by lookup, and refused in more places.** The guard looks up the holders of
+  a name (the siblings, and an anchor index per graph) instead of deriving every path; an ordinary write
+  went from 450 to about 150 ms. A collision is now also refused on a move into another parent, on a
+  retype and on the blocks below a renamed heading.
+- **A service account.** `aperas service status` shows the count, the total and the worst time of each
+  operation, of the flush and of the passes over the whole graph (the op `perf`).
+- **Performance logs** in `$XDG_CACHE_HOME/aperas/<projectId>/`: `perf-summary.jsonl` is always on (one
+  line a minute, kept 90 days); `perf.jsonl` writes one line for each operation, with an `ids` field, and
+  is off unless the `perfLog` setting or `APERAS_PERF_LOG` is set (10 MB, 5 files). `service.log` is
+  unchanged.
+
+### In the repository only
+
+- The test suite `service` is split into `service` and `servicestate`, both in `demand`; new tests for
+  `revive`, the grace window, the performance work, the link filter, the write check, the slug guard, the
+  anchor index and the service account and logs.
+- The test runner gives each run its own `XDG_CACHE_HOME`.
+- `bindScratchProject` refuses a scratch run that would reach the real service.
+- Skills 4.10.0: a warning that `update --text-only` prepends overflow raw, `revive` in the Prune step,
+  and `skill_drift.py` also reading `aperas/references/`; `check-links` is the grapher's net at the
+  finishing turn, the write check is the primary check, and no finding is the pass.
+
 ## 0.4.0 - 2026-12-09
 
 This release changes how a project is found and configured, what a client and the service must agree

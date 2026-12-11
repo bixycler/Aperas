@@ -91,10 +91,21 @@ export interface EngineWrites {
   /** Tombstone a node and its subtree over containment, with the timestamp the shell passes in. */
   tombstoneSubtree(graph: GraphName, id: Id, at: string): void;
   /**
+   * Make a tombstone a live node again, listed in the containment field of `host` at `at` (the end when omitted); its marker and its former container (the role,
+   * when the schema assigns it) are cleared. `Refused` for the role of the marker or of the containment unassigned, a node with no record, a kind without the marker,
+   * a node that is not a tombstone, a host with no record in `graph` (one in another graph is refused by name), a host that is a tombstone, and every refusal of
+   * `insertItem`; all are checked before the first change. What the tombstone released (its list, its references and its embedded nodes) does not come back.
+   */
+  revive(graph: GraphName, id: Id, host: Id, at?: number): void;
+  /**
    * Delete outright every tombstone that the mark from the live nodes of the schema's root kinds, through the schema's followed
    * fields, does not reach. Gives the ids removed, sorted by code point. When it runs is the service's.
+   *
+   * With `olderThan`, an unreached tombstone is deleted only when its marker is older than that stamp: the marker value, a string, is less than `olderThan` by the order of
+   * the stamps themselves (code-point order, which for ISO-8601 UTC stamps is time order); a marker that is not a string is older than any `olderThan`. A tombstone that is
+   * kept is reached by nothing and stays for a later sweep; the mark is the same, and an embedded tombstone goes with its owner whatever its age. Without it every unreached tombstone is deleted.
    */
-  sweep(graph: GraphName): Id[];
+  sweep(graph: GraphName, olderThan?: string): Id[];
   /** Create a graph. `Refused` for a name that fails the grammar of a graph's name (`graphName.ts`), for `id`, and for a name taken. */
   createGraph(graph: GraphName): void;
   /** Drop a graph, which the engine does only if no pair from the remaining graphs points into it. */
@@ -104,6 +115,13 @@ export interface EngineWrites {
 export interface EnginePersistence {
   /** Build: create a node with a given id, kind and graph and set its fields, accepting a reference to a node not built yet. */
   build(graph: GraphName, record: BuildRecord): void;
+  /**
+   * Build the reverses (design/core.md, "Build the reverses"): for `graph`, the reverse of every reference or embed field of the schema that some record of the graph
+   * holds a pair of and whose reverse is not built yet; gives the names it built, in the order of the schema. A reverse is built on first use otherwise (a read of the
+   * field, or the first write of a partitioning one), which costs that first request the build; the shell calls this for each graph after the load, so that no request
+   * pays. It names no field of its own. A graph that holds no pair of a field builds nothing for it, and a reverse already built is left.
+   */
+  buildReverses(graph: GraphName): string[];
   /** Read out: the record of a node, its fields in the order the schema declares them. (All ids of a kind: `idsOfKind`.) */
   record(graph: GraphName, id: Id): NodeRecord | undefined;
   /** The ids referenced from a graph and never defined, which the shell asks once it has built a graph. Sorted by code point. */
@@ -140,9 +158,24 @@ export interface EnginePorts {
 }
 
 /**
+ * Told of every node whose record, as `record` reads it, a write may have changed: the record written, a record created or removed, and the item of a
+ * pair whose reverse side a derived entry reads (the item's `parent`). `id` is `undefined` when a whole graph was created or dropped. A node may be told
+ * more than once, and of a write that changed nothing in the end; never left out of one that changed it. The graph is the node's own.
+ */
+export type ChangeObserver = (graph: GraphName, id: Id | undefined) => void;
+
+export interface EngineObservers {
+  /**
+   * Change observers (design/core.md, "Change observers"): registers `observer`, told of each change from now on (`ChangeObserver`) until the function it gives is
+   * called. The one callback of the interface, kept by the rule "No abuse of callbacks": the shell's dump cache and the live block counts follow the graph by it.
+   */
+  observeChanges(observer: ChangeObserver): () => void;
+}
+
+/**
  * The engine, constructed with a schema it closes. Not offered, and so absent: a read over an unbound field, a match
  * on the object alone, a graph position, a query language, a load or a dump. No operation marks a field partitioning.
  */
-export interface Engine extends EngineReads, EngineWrites, EnginePersistence, EnginePorts {
+export interface Engine extends EngineReads, EngineWrites, EnginePersistence, EnginePorts, EngineObservers {
   readonly schema: Schema;
 }

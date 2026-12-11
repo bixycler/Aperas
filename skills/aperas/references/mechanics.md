@@ -1,6 +1,6 @@
 # Aperas CLI Mechanics Reference
 
-Status: **v4.9.0** — On-demand reference manual for advanced graph mutations, AST parsing rules, CLI syntax subtleties, and troubleshooting. Consulted by subagents when executing non-trivial graph operations.
+Status: **v4.10.0** — On-demand reference manual for advanced graph mutations, AST parsing rules, CLI syntax subtleties, and troubleshooting. Consulted by subagents when executing non-trivial graph operations.
 
 ---
 
@@ -106,6 +106,8 @@ aperas insert <node-id> --after <anchor-id> --flush < /dev/null
   echo "updated text" | aperas update <item-id> --text-only --flush
   ```
   `--text-only` updates the item's `.text` (and `.title` if a lead-in exists) while leaving all existing child blocks completely untouched.
+  > [!WARNING]
+  > **Pipe the item's text alone**: `--text-only` takes the first line as the text and prepends any overflow raw, so a piped list (or any further blocks) as the text makes new children and leaves the item with no text. A tombstoned block comes back with `aperas revive <id> [--after <sibling>]`, which restores that block alone (its tombstoned children stay so).
 - **Ordinary text change without `--text-only`**:
   Pipe bare text with **no bullet marker**:
   ```bash
@@ -184,6 +186,8 @@ aperas service status --json      # the same as one JSON object on one line
 ## Working on the Aperas Checkout
 Only in the repository that develops Aperas (the checkout, `monorepo/`); a project that installs Aperas does not have this.
 - **Two commands**: The bare `aperas` is the shim of the built copy, which runs `monorepo/.built/current/aperas.js` (with `refresh:built` it is the code the real service runs), and `aperas-src` is the shim of the source, which runs `monorepo/packages/cli/src/aperas.ts` through `tsx` so that every edit is live on the next command. Both keep the caller's directory in `APERAS_CWD`. Use `aperas-src` to try a recipe against the code under change, in a scratch project (`aperas init` in a new directory, with its own `httpPort` and `runtimeDir` turned on in its config, so that its service does not meet the real one).
+- **Scratch variables in every call**: Every shell call that reaches a scratch service sets its own `APERAS_CWD` (and `XDG_CACHE_HOME` and `APERAS_RUNTIME_DIR`), because exports do not carry from one call to the next and a call without them reaches the real project; read the output of a scratch run whole, never through `tail`.
+- **A bench or scratch-driver script binds itself**: Its first call is `bindScratchProject(<dir>)` from `monorepo/packages/cli/src/tests/support/scratchGuard.ts`, which sets those variables in the process and refuses to run unless the project it resolves is the scratch one, sharing no config, `projectId`, mirror, run directory or port with the checkout's project.
 - **The workflow of a change**: Verify with `npm run verify` (the `commit` suite and then the `processes` suite), then `npm run refresh:built` in `monorepo/` to build the change into the built copy, then `aperas service restart`, which the user approves. A refresh whose build or smoke test fails changes nothing, and it never changes the running service, which holds its bundle open.
 - **Prefix**: Where the host exports a `LD_LIBRARY_PATH` of its own libraries, a bare `npm` or `node` call fails with an OpenSSL error; run them as `env -u LD_LIBRARY_PATH npm ...`. The shims do this themselves.
 

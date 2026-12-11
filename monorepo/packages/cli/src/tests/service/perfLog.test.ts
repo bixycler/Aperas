@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { makeFixtureStore, type FixtureStore } from '../support/fixture.ts';
-import { buildCorpus } from '../support/commandsCorpus.ts';
+import { buildCorpus, type Corpus } from '../support/commandsCorpus.ts';
 import { dumpMirror, isolateService, leftoverProcesses, serviceLog, startService, stopService, updateScratchConfig, type ServiceIsolation } from '../support/serviceHarness.ts';
 import { request } from '../../service/serviceClient';
 import { perfDirOf, PERF_DETAIL_FILE, PERF_SUMMARY_FILE, type PerfSnapshot } from '../../service/perfAccount';
@@ -19,12 +19,13 @@ describe('the account of the service, running', () => {
   let fx: FixtureStore;
   let iso: ServiceIsolation;
   let dir: string;
+  let c: Corpus;
   const perf = (): Promise<PerfSnapshot> => request<PerfSnapshot>({ op: 'perf' });
   const hasLine = (name: string): boolean => existsSync(join(dir, name));
 
   before(async () => {
     fx = makeFixtureStore('cmd_demo');
-    buildCorpus(fx);
+    c = buildCorpus(fx);
     dumpMirror(fx);
     iso = await isolateService(fx);
     dir = perfDirOf(resolveProjectConfig().projectId);
@@ -97,11 +98,20 @@ describe('the account of the service, running', () => {
     await startService(iso);
     assert.equal((await perf()).detail, true);
     await request({ op: 'tree', pathArg: 'design/linked.md', noHolders: false, showTombstoned: false, reload: false }).catch(() => undefined);
+    await request({ op: 'insert', path: c.beta, markdown: '- traced one\n- traced two\n', after: c.betaSec, flush: false, reload: false });
+    await request({ op: 'update', path: c.betaOther, markdown: '## Other', textOnly: true, flush: false, reload: false });
     await request({ op: 'flush', clobber: true });
     assert.equal(await stopService(iso), true);
     const detail = jsonl(join(dir, PERF_DETAIL_FILE));
+    // Each line of an operation names the nodes it acted on (`perfTrace.ts`): a reference that does not resolve as given, an insert its parent, its anchor and what it created.
+    const opLine = (n: string): Record<string, any> => detail.find((l) => l.k === 'op' && l.n === n)!;
+    assert.deepEqual(opLine('tree').ids, { target: 'design/linked.md' });
+    assert.deepEqual(opLine('update').ids, { target: c.betaOther });
+    const ins = opLine('insert').ids;
+    assert.ok(ins.parent === c.beta && ins.anchor === c.betaSec && ins.created.n >= 2 && ins.created.first.every((id: string) => id.startsWith('BlockNode:')), JSON.stringify(ins));
+    assert.equal(opLine('flush').ids, undefined, 'a flush names no node');
     const kinds = (k: string, n?: string): number => detail.filter((l) => l.k === k && (n === undefined || l.n === n)).length;
-    assert.ok(kinds('op', 'tree') === 1 && kinds('op', 'flush') === 1 && kinds('op', 'perf') === 1, JSON.stringify(detail.filter((l) => l.k === 'op')));
+    assert.ok(kinds('op', 'tree') === 1 && kinds('op', 'insert') === 1 && kinds('op', 'flush') === 1 && kinds('op', 'perf') === 1, JSON.stringify(detail.filter((l) => l.k === 'op')));
     assert.ok(kinds('pass', 'load') >= 1 && kinds('pass', 'linkSweep') >= 1 && kinds('pass', 'start') === 1 && kinds('pass', 'tombstoneGc') >= 1);
     assert.ok(kinds('flush') >= 3, 'the clobber writes each graph');
     for (const l of detail) {

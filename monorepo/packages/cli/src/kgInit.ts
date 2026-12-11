@@ -5,8 +5,8 @@
  * main graph's, from the mirror's mapping (`mirrorFiles.ts`): a fresh directory with none would
  * load as an empty graph all the same, but a directory that holds them says it was initialized.
  *
- * The config carries, besides `projectId`, `name` and `graphs`, four hint keys (`"//httpPort"`, `"//runtimeDir"`,
- * `"//threadSizeCap"` and `"//perfLog"`): valid JSON that no reader looks at (`isHintKey`), which the user turns
+ * The config carries, besides `projectId`, `name` and `graphs`, five hint keys (`"//httpPort"`, `"//runtimeDir"`,
+ * `"//threadSizeCap"`, `"//perfLog"` and `"//tombstoneGraceSeconds"`): valid JSON that no reader looks at (`isHintKey`), which the user turns
  * on by renaming the key, because JSON has no comments.
  *
  * The thread documents, `coder.md` and `grapher.md` of the threads graph (`.threads/artifacts/coder.md` on disk, `.threads/coder.md` as the recipes of the skills address it), are made the way the shell
@@ -24,7 +24,7 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, basename, relative } from 'node:path';
 import { EMPTY_FILE_TEXT, fileNameOfKind, KINDS_OF_ROLE } from '@aperas/core/shell/mirrorFiles';
-import { DEFAULT_THREAD_SIZE_CAP, SUGGESTED_HTTP_PORT, callerDirectory, defaultRuntimeDir, graphSettingsOf, readProjectConfig } from '@aperas/core/graphConfig';
+import { DEFAULT_THREAD_SIZE_CAP, DEFAULT_TOMBSTONE_GRACE_SECONDS, SUGGESTED_HTTP_PORT, callerDirectory, defaultRuntimeDir, graphSettingsOf, readProjectConfig } from '@aperas/core/graphConfig';
 import { isGraphName } from '@aperas/core/apeironNgn/graphName';
 import { closeDb, openDb } from '@aperas/core/shell/db';
 import { THREADS_ALIAS } from '@aperas/core/shell/address';
@@ -172,6 +172,7 @@ export function configOf(projectId: string, name: string): Record<string, unknow
     '//runtimeDir': defaultRuntimeDir(projectId).path,
     '//threadSizeCap': DEFAULT_THREAD_SIZE_CAP,
     '//perfLog': false,
+    '//tombstoneGraceSeconds': DEFAULT_TOMBSTONE_GRACE_SECONDS,
   };
 }
 

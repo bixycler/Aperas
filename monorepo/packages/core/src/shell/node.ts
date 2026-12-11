@@ -47,7 +47,7 @@ import { computeFileHash, countBlocks, extractLinkCodes, type PendingLinkCodes }
 import { serializeBlock, renderChildren, withFrontmatter, type LinkDestinations } from '../project';
 import { carryForwardProp, getProp, getProps, type PropEntry, type HasProps } from '../props';
 import type { ParsedFolderNode } from '../folders';
-import { convertParsedTree, convertParsedTreeAgain, convertTextLinks } from './artifacts';
+import { convertParsedTree, convertParsedTreeAgain, convertTextLinks, resolveBlockLinks } from './artifacts';
 import { linkDestinationsFrom } from './projectLinks';
 import { resolveGivenIds, placeholderHeadings, takeOverPlaceholders, type DroppedGivenId, type IngestRun } from './givenIds';
 
@@ -851,6 +851,46 @@ export interface IngestResult {
 export function tombstoneNode(db: Db, id: string, at: string): void {
   const graph = graphOfId(db, id);
   if (graph !== undefined) db.write.tombstone(graph, id, at);
+}
+
+/** Makes a tombstoned block live again with its own id (`aperas revive`): its marker and its former container are cleared, and it is listed again, after `anchorId` when
+ *  one is given (in the container of the anchor, which must be a live block), else at the end of the container it was removed from (`formerParent`). It is refused
+ *  when the node is no block, is live already, or the container it would be listed in is gone or a tombstone. Only the node itself returns, with its `links` made again from its text (its `props` stay lost): a tombstone released
+ *  its children, which stay tombstones, each with the node as its former container, and each is revived on its own once its container is live. Every check is made
+ *  before the first write, so a refusal changes nothing; a container in another graph than the node is refused (the engine refuses it too). The engine's `revive` does the writing. Gives the id of the container the node is listed in (`parent`) and the links of its text that were skipped, each with the reason (`skipped`). */
+export function reviveNode(store: Db, id: string, anchorId?: string): { parent: string; skipped: Array<{ link: string; reason: string }> } {
+  if (nodeKindFromId(id) !== 'BlockNode' || !nodeExists(store, id)) throw new Error(`'${id}' is not a block that exists, and only a block is revived.`);
+  const node = wrap(store, id) as unknown as BlockNode;
+  if (node.tombstonedAt === undefined) throw new Error(`'${id}' is live: there is nothing to revive.`);
+  let hostId: string | undefined;
+  if (anchorId !== undefined) {
+    if (anchorId === id) throw new Error('The anchor cannot be the same node as the one revived.');
+    if (nodeKindFromId(anchorId) !== 'BlockNode' || !nodeExists(store, anchorId)) throw new Error(`Anchor '${anchorId}' is not a block that exists.`);
+    const anchor = wrap(store, anchorId) as unknown as BlockNode;
+    if (anchor.tombstonedAt !== undefined) throw new Error(`Anchor '${anchorId}' is a tombstone: a node is revived after a live block.`);
+    hostId = anchor.parent?.id;
+    if (hostId === undefined) throw new Error(`Anchor '${anchorId}' has no container to list the node in.`);
+    if (nodeKindFromId(hostId) !== 'BlockNode') throw new Error(`Anchor '${anchorId}' is the root block of its artifact: a node is revived after a block that has a block above it.`);
+  } else {
+    hostId = node.formerParent;
+    if (hostId === undefined) throw new Error(`'${id}' keeps no former container: name a live block to revive it after.`);
+    if (!nodeExists(store, hostId)) throw new Error(`The container '${hostId}' that listed '${id}' is gone: name a live block to revive it after.`);
+    if (nodeKindFromId(hostId) !== 'BlockNode') throw new Error(`'${id}' was listed by '${hostId}', which is no block (an artifact lists its first block as its root): name a live block to revive it after.`);
+    if ((wrap(store, hostId) as unknown as TreeNode).tombstonedAt !== undefined) throw new Error(`The container '${hostId}' that listed '${id}' is a tombstone itself: revive it first, or name a live block to revive '${id}' after.`);
+  }
+  const graph = graphOfId(store, id);
+  if (graph === undefined) throw new Error(`'${id}' is in no graph.`);
+  if (graphOfId(store, hostId) !== graph) throw new Error(`The container '${hostId}' is in another graph than '${id}': a node is revived in the graph it is in.`);
+  const host = wrap(store, hostId) as unknown as BlockNode;
+  const parentPath = host.toPath();
+  if (parentPath) rejectSlugPathCollisions(store, parentPath, [liveShapeOf(store, id)], graphOfId(store, hostId));
+  // The tombstone released the block's `links`; they are made again from its text, with the extraction an update and an ingest use. A link the text holds that cannot point anywhere (a node that is gone) is skipped, not refused, so that a block can always be recovered: it is warned of and left unlinked, and `check-links` names it afterwards.
+  const codes = node.text ? collectLinkCodesFromText(node.text) : [];
+  const pendingLinks: PendingLinkCodes[] = codes.length > 0 ? [{ blockId: node.key, codes }] : [];
+  const at = anchorId === undefined ? undefined : (store.engine.values(graph, hostId, CONTAINMENT) as string[]).indexOf(anchorId) + 1;
+  store.write.revive(graph, id, hostId, at);
+  const skipped = pendingLinks.length > 0 ? resolveBlockLinks(store, pendingLinks, new Map(), new Map(), findEnclosingArtifactId(node) ?? undefined, 'skip').skipped : [];
+  return { parent: hostId, skipped };
 }
 
 /** Applies one `reconcile.ts` tombstone record — an unmatched old subtree node, already fully
@@ -2128,12 +2168,14 @@ export function backlinks(store: Db, id: string, field: string): ApeironNode[] {
  *  `FolderNode` of its own graph reaches it; the mark and the sweep read one graph at a time. Removing a node drops it from the `unfolds` of the views of every
  *  graph (the engine's role `dropWithTarget`), so no separate sweep of the views is made. Gives the number of ids removed and the count for each graph.
  *
+ *  With `olderThan` (the grace window: the service gives the stamp of now less the window), a tombstone stamped at or after it is kept, whatever its reach; without it every unreached tombstone goes.
+ *
  *  Meant to run as an explicit sweep (the service's boot, reload, `flush --clobber` and stop), not after every mutation: it walks every graph. */
-export function sweepTombstones(store: Db): { pruned: number; byGraph: Record<string, number> } {
+export function sweepTombstones(store: Db, olderThan?: string): { pruned: number; byGraph: Record<string, number> } {
   const byGraph: Record<string, number> = {};
   let pruned = 0;
   for (const graph of store.graphs) {
-    const removed = store.write.sweep(graph).length;
+    const removed = store.write.sweep(graph, olderThan).length;
     byGraph[graph] = removed;
     pruned += removed;
   }

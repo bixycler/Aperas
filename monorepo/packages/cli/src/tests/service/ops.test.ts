@@ -252,6 +252,14 @@ describe('service: every op of handle()', () => {
       assert.ok(byId.some((l) => l.includes(c.betaOther) && l.includes('(tombstoned)')));
     });
 
+    test('revive makes the removed node live again through the service, listed after the anchor, and a refusal reaches the caller', async () => {
+      assert.deepEqual(await call({ op: 'revive', path: c.betaOther, after: c.betaSec, flush: false, reload: false }), { id: c.betaOther, parent: c.beta, skipped: [] });
+      const lines = await treeLines('cmd_demo/beta.md');
+      assert.ok(lines.findIndex((l) => l.includes(c.betaOther)) === lines.findIndex((l) => l.includes(c.betaSec)) + 1);
+      await refused({ op: 'revive', path: c.betaOther, flush: false, reload: false }, /is live: there is nothing to revive/);
+      await call({ op: 'remove', path: c.betaOther, flush: false, reload: false }); // the cases that follow rely on it removed
+    });
+
     test('a write the engine refuses is an error to the caller and changes nothing', async () => {
       await refused({ op: 'remove', path: '.', flush: false, reload: false }, /Refusing to remove the artifacts root/);
       await refused({ op: 'update', path: 'cmd_demo/nothing', markdown: 'x', textOnly: true, flush: false, reload: false }, /isn't a tracked artifact\/folder path/);

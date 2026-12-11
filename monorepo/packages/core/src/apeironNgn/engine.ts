@@ -8,12 +8,13 @@
 import { Refused } from './errors.ts';
 import { isGraphName } from './graphName.ts';
 import { fieldOfId, kindOfId, ownerOfId } from './ids.ts';
-import { DEFAULT_GRAPH, type Engine, type GraphName, type Id, type NodeRecord, type Value } from './interface.ts';
+import { DEFAULT_GRAPH, type ChangeObserver, type Engine, type GraphName, type Id, type NodeRecord, type Value } from './interface.ts';
 import { compareIds } from './order.ts';
 import { Registry, type Rec } from './records.ts';
 import { closeSchema, type FieldDef, type LiteralValue, type Schema, type SchemaSpec } from './schema.ts';
 
 export { Refused } from './errors.ts';
+export type { ChangeObserver } from './interface.ts';
 
 /** The error of an operation whose batch has not been done. */
 export class NotBuiltError extends Error {
@@ -52,10 +53,13 @@ export const BUILT_BY: Readonly<Record<Exclude<keyof Engine, 'schema'>, string>>
   removeItem: 'Batch 6',
   tombstone: 'Batch 7',
   tombstoneSubtree: 'Batch 7',
+  revive: 'the revive',
   sweep: 'Batch 7',
   createGraph: 'Batch 8',
   dropGraph: 'Batch 8',
   danglingRefs: 'Batch 9',
+  buildReverses: 'the write profile, item 5',
+  observeChanges: 'the cheaper flush',
   setPortCap: 'Batch 14',
   portTree: 'Batch 14',
   capturePortView: 'Batch 14',
@@ -64,7 +68,7 @@ export const BUILT_BY: Readonly<Record<Exclude<keyof Engine, 'schema'>, string>>
 };
 
 /** The operations that a batch has built. */
-export const BUILT: ReadonlySet<keyof typeof BUILT_BY> = new Set(['createNode', 'addPair', 'removePair', 'clearField', 'values', 'first', 'subjectsOf', 'firstSubjectOf', 'countSubjectsOf', 'removeNode', 'build', 'idsOfKind', 'record', 'items', 'placeOf', 'insertItem', 'moveItem', 'removeItem', 'tombstone', 'tombstoneSubtree', 'sweep', 'createGraph', 'dropGraph', 'graphOf', 'danglingRefs', 'exists', 'size']);
+export const BUILT: ReadonlySet<keyof typeof BUILT_BY> = new Set(['createNode', 'addPair', 'removePair', 'clearField', 'values', 'first', 'subjectsOf', 'firstSubjectOf', 'countSubjectsOf', 'removeNode', 'build', 'idsOfKind', 'record', 'items', 'placeOf', 'insertItem', 'moveItem', 'removeItem', 'tombstone', 'tombstoneSubtree', 'revive', 'sweep', 'createGraph', 'dropGraph', 'graphOf', 'danglingRefs', 'exists', 'size', 'buildReverses', 'observeChanges']);
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const unbuilt = (operation: keyof typeof BUILT_BY) => (..._args: any[]): never => { throw new NotBuiltError(operation, BUILT_BY[operation]); };
@@ -87,7 +91,16 @@ export function createEngine(spec: SchemaSpec): Engine {
   const schema = closeSchema(spec);
   const unbuiltOps = Object.fromEntries((Object.keys(BUILT_BY) as (keyof typeof BUILT_BY)[]).filter((name) => !BUILT.has(name)).map((name) => [name, unbuilt(name)]));
   const registry = new Registry([DEFAULT_GRAPH]);
-  const engine = { schema, ...unbuiltOps, ...built(schema, registry) } as unknown as Engine;
+  const observers: ChangeObserver[] = [];
+  const notify = (graph: GraphName, id: Id | undefined): void => { for (const observer of observers) observer(graph, id); };
+  const observeChanges = (observer: ChangeObserver): (() => void) => {
+    observers.push(observer);
+    return () => {
+      const at = observers.indexOf(observer);
+      if (at >= 0) observers.splice(at, 1);
+    };
+  };
+  const engine = { schema, ...unbuiltOps, ...built(schema, registry, notify), observeChanges } as unknown as Engine;
   registries.set(engine, registry);
   return engine;
 }
@@ -113,9 +126,18 @@ export function inspectEngine(engine: Engine): { reversesBuilt(): string[]; wait
 }
 
 /** The operations of Batches 4 to 9, over one registry. */
-function built(schema: Schema, registry: Registry): Pick<Engine, 'createNode' | 'addPair' | 'removePair' | 'removeNode' | 'clearField' | 'build' | 'values' | 'first' | 'subjectsOf' | 'firstSubjectOf' | 'countSubjectsOf' | 'idsOfKind' | 'record' | 'exists' | 'size' | 'items' | 'placeOf' | 'insertItem' | 'moveItem' | 'removeItem' | 'tombstone' | 'tombstoneSubtree' | 'sweep' | 'createGraph' | 'dropGraph' | 'graphOf' | 'danglingRefs'> {
+function built(schema: Schema, registry: Registry, notify: (graph: GraphName, id: Id | undefined) => void): Pick<Engine, 'createNode' | 'addPair' | 'removePair' | 'removeNode' | 'clearField' | 'build' | 'buildReverses' | 'values' | 'first' | 'subjectsOf' | 'firstSubjectOf' | 'countSubjectsOf' | 'idsOfKind' | 'record' | 'exists' | 'size' | 'items' | 'placeOf' | 'insertItem' | 'moveItem' | 'removeItem' | 'tombstone' | 'tombstoneSubtree' | 'revive' | 'sweep' | 'createGraph' | 'dropGraph' | 'graphOf' | 'danglingRefs'> {
   const kinds = new Map(schema.kinds.map((k) => [k.name, { def: k, fields: new Map(k.fields.map((f) => [f.name, f])) }]));
   const fieldOf = (rec: Rec, name: string): FieldDef | undefined => kinds.get(rec.kind)!.fields.get(name);
+
+  /** A record was written, created or removed. */
+  const changed = (rec: Rec): void => notify(rec.graph, rec.id);
+  /** A pair of `field` naming `value` came or went: when a derived entry reads the reverse side of the field, the record of the value reads otherwise. */
+  const changedItem = (field: FieldDef, value: Value): void => {
+    if (field.reverse === undefined || field.storage === 'literal') return;
+    const item = registry.byId(value as Id);
+    if (item !== undefined) changed(item);
+  };
 
   /** Whether a kind is the kind `of` or one of its descendants. */
   const isKindOrBelow = (kind: string | undefined, of: string): boolean => {
@@ -169,7 +191,9 @@ function built(schema: Schema, registry: Registry): Pick<Engine, 'createNode' | 
   /** The create of a record. */
   const create = (graph: GraphName, id: Id, kind: string): void => {
     checkCreate(graph, id, kind);
-    place(registry.add(graph, id, kind));
+    const rec = registry.add(graph, id, kind);
+    place(rec);
+    changed(rec);
   };
 
   /** The field a read names, or `undefined` when the subject or the field is not there. */
@@ -205,10 +229,29 @@ function built(schema: Schema, registry: Registry): Pick<Engine, 'createNode' | 
     const info = reverseKinds.get(name);
     if (info === undefined) return false;
     if (!registry.isReverseBuilt(name)) {
-      for (const kind of info.kinds) for (const rec of registry.recordsOfKind(kind)) for (const v of rec.fields.get(name) ?? []) registry.addToBucket(v as Id, name, rec.id);
+      for (const kind of info.kinds) {
+        for (const rec of registry.recordsOfKind(kind)) {
+          const field = fieldOf(rec, name)!;
+          for (const v of rec.fields.get(name) ?? []) { registry.addToBucket(v as Id, name, rec.id); changedItem(field, v); }
+        }
+      }
       registry.markReverseBuilt(name);
     }
     return true;
+  };
+
+  /** `buildReverses` (`interface.ts`): the fields, in the order of the schema, whose reverse is not built and that a record of `graph` holds a value of. */
+  const buildReverses = (graph: GraphName): string[] => {
+    const done: string[] = [];
+    for (const [name, info] of reverseKinds) {
+      if (registry.isReverseBuilt(name)) continue;
+      const held = info.kinds.some((kind) => {
+        for (const rec of registry.recordsOf(graph, kind)) if ((rec.fields.get(name)?.length ?? 0) > 0) return true;
+        return false;
+      });
+      if (held && reverseOf(name)) done.push(name);
+    }
+    return done;
   };
 
   /** A pair put in a field of a record: the bucket of its object, if the reverse of the field is built. */
@@ -277,6 +320,8 @@ function built(schema: Schema, registry: Registry): Pick<Engine, 'createNode' | 
     else held.splice(at, 0, value);
     link(rec, field, value);
     replace(rec, field, value);
+    changed(rec);
+    changedItem(field, value);
   };
 
   /** Take a value out of a field of a record, and its entry out of a built reverse. Gives whether it was there; a field left with no value has no entry. */
@@ -288,6 +333,8 @@ function built(schema: Schema, registry: Registry): Pick<Engine, 'createNode' | 
     if (held!.length === 0) rec.fields.delete(field.name);
     if (field.storage !== 'literal' && registry.isReverseBuilt(field.name)) registry.removeFromBucket(value as Id, field.name, rec.id);
     replace(rec, field, value);
+    changed(rec);
+    changedItem(field, value);
     return true;
   };
 
@@ -302,6 +349,8 @@ function built(schema: Schema, registry: Registry): Pick<Engine, 'createNode' | 
     rec.fields.delete(field.name);
     if (field.storage !== 'literal' && registry.isReverseBuilt(field.name)) for (const v of held) registry.removeFromBucket(v as Id, field.name, rec.id);
     for (const v of held) replace(rec, field, v);
+    changed(rec);
+    for (const v of held) changedItem(field, v);
     return held;
   };
 
@@ -332,6 +381,7 @@ function built(schema: Schema, registry: Registry): Pick<Engine, 'createNode' | 
       }
     }
     registry.remove(rec);
+    changed(rec);
     for (const id of embedded) {
       const child = registry.get(rec.graph, id);
       if (child !== undefined) drop(child);
@@ -386,6 +436,7 @@ function built(schema: Schema, registry: Registry): Pick<Engine, 'createNode' | 
       if (child !== undefined) drop(child);
     }
     rec.fields.set(marker, [at]);
+    changed(rec);
   };
 
   /** The tombstone of a node: the checks in their order (the role, the record, the marker of the kind), then nothing more when it is one already. */
@@ -424,12 +475,19 @@ function built(schema: Schema, registry: Registry): Pick<Engine, 'createNode' | 
     for (const rec of members) if (!isTombstone(rec, marker)) makeTombstone(rec, marker, at); // one that is a tombstone keeps its stamp
   };
 
+  /** Whether a tombstone may be swept under a grace window: with no `olderThan` always; else its marker is a string less than `olderThan`, or is not a string (code-point order of the stamps). */
+  const oldEnough = (rec: Rec, marker: string, olderThan: string | undefined): boolean => {
+    if (olderThan === undefined) return true;
+    const stamp = rec.fields.get(marker)?.[0];
+    return typeof stamp !== 'string' || stamp < olderThan;
+  };
+
   /**
    * The sweep: the mark from the live records of the root kinds (and the kinds below them) through the followed fields, with an
    * explicit stack and each record visited once; it goes through a tombstone it reaches. Then every tombstone of this graph that
    * is not marked is dropped, collected before the first removal. Gives their ids, sorted by code point.
    */
-  const sweep = (graph: GraphName): Id[] => {
+  const sweep = (graph: GraphName, olderThan?: string): Id[] => {
     if (!registry.hasGraph(graph)) throw new Refused(`no graph ${graph}`);
     const roles = schema.roles.sweep;
     if (roles === undefined) throw new Refused('the schema assigns no sweep');
@@ -452,7 +510,7 @@ function built(schema: Schema, registry: Registry): Pick<Engine, 'createNode' | 
     const doomed: Rec[] = [];
     for (const kind of schema.kinds) {
       if (!kind.fields.some((f) => f.name === marker)) continue;
-      for (const rec of registry.recordsOf(graph, kind.name)) if (isTombstone(rec, marker) && !marked.has(rec)) doomed.push(rec);
+      for (const rec of registry.recordsOf(graph, kind.name)) if (isTombstone(rec, marker) && !marked.has(rec) && oldEnough(rec, marker, olderThan)) doomed.push(rec);
     }
     if (doomed.length > 0) prepareRemoval();
     const ids = doomed.map((rec) => rec.id).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
@@ -501,7 +559,51 @@ function built(schema: Schema, registry: Registry): Pick<Engine, 'createNode' | 
     return field;
   };
 
+  /** An item into the list of an ordered field at `at` (the end when omitted): the host and the field are in the shape, the value is allowed, the item is owned by no other, not in the list yet, and the place is one the list has. */
+  const insertItem = (graph: GraphName, host: Id, name: string, item: Id, at?: number): void => {
+    const { rec, field } = listOf(graph, host, name);
+    inShape(rec.kind, name, item, host);
+    notOwned(field, item);
+    const list = rec.fields.get(name) ?? [];
+    if (list.includes(item)) throw new Refused(`${item} is already in ${name} of ${host}`);
+    const place = at ?? list.length;
+    if (!Number.isInteger(place) || place < 0 || place > list.length) throw new Refused(`no place ${place} in a list of ${list.length}`);
+    if (field.partitioning) partition(host, field, item);
+    attach(rec, field, item, place);
+  };
+
+  /**
+   * The revive of a tombstone: it is a live node again, listed in the containment field of `host` (a live node of the same graph whose kind declares the
+   * field) at `at`, the end when omitted. The checks come first, in this order: the role of the marker, the record, the kind declares the marker, the node IS a
+   * tombstone (a live one is refused, where `tombstone` of one is a no-op: a silent no-op would hide the mistake), the role of the containment, the host (a
+   * record of this graph and not of another, not a tombstone, a kind with the list), and then those of `insertItem`. The listing is the first write, so a
+   * refusal changes nothing; then the marker and the former container (when the schema assigns the role and the kind declares the field) are cleared. What
+   * the tombstone released (its list, its references and its embedded nodes) does not come back.
+   */
+  const revive = (graph: GraphName, id: Id, host: Id, at?: number): void => {
+    const marker = markerOf();
+    const rec = registry.get(graph, id);
+    if (rec === undefined) return existence(graph, id);
+    if (fieldOf(rec, marker) === undefined) throw new Refused(`${rec.kind} has no tombstone marker ${marker}`);
+    if (!isTombstone(rec, marker)) throw new Refused(`${id} is not a tombstone`);
+    const containment = schema.roles.containment;
+    if (containment === undefined) throw new Refused('the schema assigns no containment');
+    const hostRec = registry.get(graph, host);
+    if (hostRec === undefined) {
+      const elsewhere = registry.byId(host);
+      if (elsewhere !== undefined) throw new Refused(`${host} is in the graph ${elsewhere.graph}, not in ${graph}`);
+      return existence(graph, host);
+    }
+    if (fieldOf(hostRec, marker) !== undefined && isTombstone(hostRec, marker)) throw new Refused(`${host} is a tombstone`);
+    insertItem(graph, host, containment, id, at); // the checks of the list, then the first write
+    release(rec, fieldOf(rec, marker)!);
+    const former = schema.roles.formerContainer;
+    const formerField = former === undefined ? undefined : fieldOf(rec, former);
+    if (formerField !== undefined) release(rec, formerField);
+  };
+
   return {
+    buildReverses,
     createNode: create,
 
     addPair(graph, subject, name, value) {
@@ -569,6 +671,7 @@ function built(schema: Schema, registry: Registry): Pick<Engine, 'createNode' | 
       }
       const rec = registry.add(graph, record.id, record.kind);
       place(rec);
+      changed(rec);
       for (const [field, values] of plan) for (const value of values) attach(rec, field, value);
     },
 
@@ -618,17 +721,7 @@ function built(schema: Schema, registry: Registry): Pick<Engine, 'createNode' | 
       return at < 0 ? undefined : at;
     },
 
-    insertItem(graph, host, name, item, at) {
-      const { rec, field } = listOf(graph, host, name);
-      inShape(rec.kind, name, item, host);
-      notOwned(field, item);
-      const list = rec.fields.get(name) ?? [];
-      if (list.includes(item)) throw new Refused(`${item} is already in ${name} of ${host}`);
-      const place = at ?? list.length;
-      if (!Number.isInteger(place) || place < 0 || place > list.length) throw new Refused(`no place ${place} in a list of ${list.length}`);
-      if (field.partitioning) partition(host, field, item);
-      attach(rec, field, item, place);
-    },
+    insertItem,
 
     moveItem(graph, host, name, item, to) {
       const { rec, field } = listOf(graph, host, name);
@@ -639,6 +732,7 @@ function built(schema: Schema, registry: Registry): Pick<Engine, 'createNode' | 
       if (!Number.isInteger(to) || to < 0 || to >= list.length) throw new Refused(`no place ${to} in a list of ${list.length}`);
       list.splice(from, 1);
       list.splice(to, 0, item);
+      changed(rec);
     },
 
     removeItem(graph, host, name, item) {
@@ -648,6 +742,7 @@ function built(schema: Schema, registry: Registry): Pick<Engine, 'createNode' | 
 
     tombstone,
     tombstoneSubtree,
+    revive,
     sweep,
 
     dropGraph(graph) {
@@ -671,12 +766,14 @@ function built(schema: Schema, registry: Registry): Pick<Engine, 'createNode' | 
         }
       }
       registry.removeGraph(graph);
+      notify(graph, undefined);
     },
 
     createGraph(graph) {
       if (!isGraphName(graph)) throw new Refused(`${JSON.stringify(graph)} is not a graph name`);
       if (registry.hasGraph(graph)) throw new Refused(`the graph ${graph} exists`);
       registry.addGraph(graph);
+      notify(graph, undefined);
     },
 
     /**

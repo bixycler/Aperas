@@ -39,10 +39,12 @@ export interface WriteLayer {
   tombstone(graph: GraphName, id: Id, at: string): void;
   /** Tombstone a node and its subtree over containment, and tell the maps of each member by id. */
   tombstoneSubtree(graph: GraphName, id: Id, at: string): void;
+  /** Make a tombstone live again, listed in the container `host` of the same graph at `at` (the end when omitted), and tell the maps. */
+  revive(graph: GraphName, id: Id, host: Id, at?: number): void;
   /** Remove a node outright and tell the maps. */
   removeNode(graph: GraphName, id: Id): void;
   /** Sweep the unreachable tombstones of a graph and tell the maps of each id removed; gives the ids. */
-  sweep(graph: GraphName): Id[];
+  sweep(graph: GraphName, olderThan?: string): Id[];
   /**
    * Runs `fn` and gives what it gives. When `fn` throws, the nodes created through this layer while it ran are taken out, newest first (the list that holds one lets it go, the
    * maps are told), and the error passes on: a command that made records and then met a refusal leaves no record of its own behind. Only the nodes `fn` created are
@@ -224,6 +226,14 @@ export function createWriteLayer(engine: Engine, maps: Lookups, touch: Touch = (
       touch(undefined);
       maps.tombstoned(graph, id);
     },
+    revive(graph, id, host, at) {
+      named(id, 'change');
+      named(host, 'change');
+      engine.revive(graph, id, host, at);
+      touch(graph);
+      maps.revived(graph, id);
+      maps.listChanged(id);
+    },
     tombstoneSubtree(graph, id, at) {
       const members = subtreeIds(engine, graph, id);
       for (const member of members) named(member, 'remove');
@@ -240,8 +250,8 @@ export function createWriteLayer(engine: Engine, maps: Lookups, touch: Touch = (
       touch(undefined);
       maps.removed(graph, id);
     },
-    sweep(graph) {
-      const ids = engine.sweep(graph);
+    sweep(graph, olderThan) {
+      const ids = engine.sweep(graph, olderThan);
       if (ids.length > 0) touch(undefined);
       maps.swept(graph, ids);
       return ids;

@@ -48,6 +48,7 @@ type Op =
   | { op: 'setTo'; ref: string; to: string }
   | { op: 'dropRef'; owner: string; ref: string }
   | { op: 'tombstone' | 'subtree'; id: string; at: string }
+  | { op: 'revive'; id: string; host: string; at?: number }
   | { op: 'sweep' }
   | { op: 'removeNode'; id: string }
   | { op: 'build'; record: BuildRecord }
@@ -74,6 +75,7 @@ function run(x: Engine, o: Op): Outcome {
       case 'dropRef': x.removePair(G, o.owner, 'refs', o.ref); return { value: undefined };
       case 'tombstone': x.tombstone(G, o.id, o.at); return { value: undefined };
       case 'subtree': x.tombstoneSubtree(G, o.id, o.at); return { value: undefined };
+      case 'revive': x.revive(G, o.id, o.host, o.at); return { value: undefined };
       case 'sweep': return { value: x.sweep(G) };
       case 'removeNode': x.removeNode(G, o.id); return { value: undefined };
       case 'build': x.build(G, o.record); return { value: undefined };
@@ -197,6 +199,10 @@ function generate(seed: number): Plan {
       const how = g.pick(['add', 'add', 'clear', 'remove'] as const);
       const id = how === 'add' ? g.pick(live([...boxes, ...leaves]).length > 0 && g.chance(0.8) ? live([...boxes, ...leaves]) : nodes) : g.pick(tombs().length > 0 && g.chance(0.8) ? tombs() : nodes);
       record({ op: 'marker', how, id, at: how === 'remove' && exists(id) ? String(probe.first(G, id, MARKER) ?? 'x') : stamp() });
+    } else if (t >= 96) { // a revive: a tombstone more often than not, into a live box more often than not, at the end or at a place the list may not have
+      const id = g.chance(0.8) && tombs().length > 0 ? g.pick(tombs()) : anyNode();
+      const host = g.chance(0.85) && live(boxes).length > 0 ? g.pick(live(boxes)) : anyNode();
+      record({ op: 'revive', id, host, ...(g.chance(0.7) ? {} : { at: g.int(listOf(host).length + 2) }) });
     } else { // reads
       const r = g.int(8);
       const id = g.pick(g.chance(0.85) ? [...boxes, ...leaves] : [...nodes, ...refs]);
@@ -215,6 +221,7 @@ function touched(o: Op): string[] {
   switch (o.op) {
     case 'create': case 'removeNode': case 'record': case 'tombstone': case 'subtree': case 'items': case 'marker': return [o.id];
     case 'insert': case 'removeItem': return [o.host, o.item];
+    case 'revive': return [o.id, o.host];
     case 'pair': return [o.host, ...(typeof o.value === 'string' ? [o.value] : [])];
     case 'clear': return [o.host];
     case 'makeRef': return [o.owner, o.ref, ...(o.to !== undefined ? [o.to] : [])];
@@ -336,7 +343,7 @@ describe('the engine against the oracle: the tombstone and the sweep', () => {
       ops.forEach((op, i) => {
         const at = `seed ${seed}, operation ${i}: ${JSON.stringify(op)}`;
         const stamped = op.op === 'tombstone' || op.op === 'subtree';
-        const before = stamped || op.op === 'sweep' ? snap(engine, universe) : undefined;
+        const before = stamped || op.op === 'sweep' || op.op === 'revive' ? snap(engine, universe) : undefined;
         const swept = op.op === 'sweep' ? expectedSweep(engine, universe) : undefined;
         const a = run(engine, op);
         const b = run(oracle, op);
@@ -352,6 +359,20 @@ describe('the engine against the oracle: the tombstone and the sweep', () => {
           const againOracle = run(oracle, { ...(op as Extract<Op, { op: 'tombstone' | 'subtree' }>), at: 'again' });
           assert.deepEqual(again, againOracle, `${at}: the second tombstone`);
           assert.equal(asJson(snap(engine, universe)), asJson(after), `${at}: a second tombstone changed something`);
+        }
+        if (before !== undefined && op.op === 'revive' && !('error' in a)) {
+          const after = snap(engine, universe);
+          assert.equal(fieldOf(after.rec.get(op.id), MARKER).length, 0, `${at}: the marker is still set`);
+          assert.ok(fieldOf(before.rec.get(op.id), MARKER).length > 0, `${at}: a node that was live was revived`);
+          const was = fieldOf(before.rec.get(op.host), 'items');
+          const now = fieldOf(after.rec.get(op.host), 'items');
+          const place = op.at ?? was.length;
+          assert.deepEqual(now, [...was.slice(0, place), op.id, ...was.slice(place)], `${at}: the list of the host is the old one with the node at its place`);
+          assert.deepEqual(engine.values(G, op.id, 'up'), [op.host], `${at}: the node is listed in the host and nowhere else`);
+          for (const id of universe) {
+            if (id === op.id || id === op.host) continue;
+            assert.equal(JSON.stringify(after.rec.get(id)), JSON.stringify(before.rec.get(id)), `${at}: ${id} changed by the revive`);
+          }
         }
         if (before !== undefined && swept !== undefined && !('error' in a)) {
           const after = snap(engine, universe);
@@ -395,7 +416,7 @@ describe('the engine against the oracle: the tombstone and the sweep', () => {
   }
 
   test('the sequences reach what they are for', () => {
-    const seen = { tombstoned: 0, subtrees: 0, severalMembers: 0, subtreeRefused: 0, stampKept: 0, builtTombstones: 0, markerAdded: 0, revived: 0, sweeps: 0, sweptSome: 0, sweptWithRefs: 0, markedTombstones: 0, islands: 0, errors: new Set<string>() };
+    const seen = { revives: 0, reviveRefused: 0, tombstoned: 0, subtrees: 0, severalMembers: 0, subtreeRefused: 0, stampKept: 0, builtTombstones: 0, markerAdded: 0, revived: 0, sweeps: 0, sweptSome: 0, sweptWithRefs: 0, markedTombstones: 0, islands: 0, errors: new Set<string>() };
     for (const seed of SEEDS) {
       const { all, refs, ops } = generate(seed);
       const universe = [...all, ...refs];
@@ -407,11 +428,13 @@ describe('the engine against the oracle: the tombstone and the sweep', () => {
         if ('error' in r) {
           seen.errors.add(`${r.error}:${r.rule ?? ''}`);
           if (op.op === 'subtree' && r.error === 'Refused') seen.subtreeRefused++;
+          if (op.op === 'revive' && r.error === 'Refused') seen.reviveRefused++;
           continue;
         }
         const after = snap(engine, universe);
         const newly = universe.filter((id) => before.rec.get(id) !== undefined && fieldOf(before.rec.get(id), MARKER).length === 0 && fieldOf(after.rec.get(id), MARKER).length > 0);
-        if (op.op === 'tombstone') { seen.tombstoned += newly.length; if (newly.length === 0 && before.rec.get(op.id) !== undefined && fieldOf(before.rec.get(op.id), MARKER).length > 0) seen.stampKept++; }
+        if (op.op === 'revive') seen.revives++;
+        else if (op.op === 'tombstone') { seen.tombstoned += newly.length; if (newly.length === 0 && before.rec.get(op.id) !== undefined && fieldOf(before.rec.get(op.id), MARKER).length > 0) seen.stampKept++; }
         else if (op.op === 'subtree') { seen.subtrees++; seen.tombstoned += newly.length; if (newly.length > 1) seen.severalMembers++; }
         else if (op.op === 'build' && MARKER in op.record.fields && Object.keys(op.record.fields).some((f) => ['likes', 'items', 'refs'].includes(f))) seen.builtTombstones++;
         else if (op.op === 'marker' && op.how === 'add' && newly.length > 0) seen.markerAdded++;
@@ -429,6 +452,8 @@ describe('the engine against the oracle: the tombstone and the sweep', () => {
     }
     assert.ok(seen.tombstoned > 100, `nodes newly tombstoned: ${seen.tombstoned}`);
     assert.ok(seen.subtrees > 50, `subtrees that went through: ${seen.subtrees}`);
+    assert.ok(seen.revives > 20, `revives that went through: ${seen.revives}`);
+    assert.ok(seen.reviveRefused > 20, `revives refused: ${seen.reviveRefused}`);
     assert.ok(seen.severalMembers > 8, `subtrees of several members: ${seen.severalMembers}`);
     assert.ok(seen.subtreeRefused > 4, `subtrees refused: ${seen.subtreeRefused}`);
     assert.ok(seen.stampKept > 20, `tombstones of a tombstone: ${seen.stampKept}`);

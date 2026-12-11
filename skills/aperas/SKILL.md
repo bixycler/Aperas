@@ -7,7 +7,7 @@ description: >-
 
 # aperas
 
-Status: **v4.9.0** — Base skill for all Aperas roles.
+Status: **v4.10.0** — Base skill for all Aperas roles.
 
 Aperas is an evidence-based knowledge-graph documentation system. This skill establishes the common mental model, traversal discipline, multi-agent protocol, and CLI mechanics used across all roles (`aperas-orchestrator`, `aperas-grapher`, `aperas-coder`).
 

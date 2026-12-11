@@ -9,7 +9,7 @@ description: >-
 
 # aperas-orchestrator
 
-Status: **v4.9.0** — Orchestrator role skill.
+Status: **v4.10.0** — Orchestrator role skill.
 
 You are the **Orchestrator**. You manage the conversation with the user and drive the multi-agent task loop.
 

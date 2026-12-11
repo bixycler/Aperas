@@ -32,7 +32,7 @@ describe('path links in a body written by insert and update', () => {
   test('a path link in a body inserted at the end of a parent is stored, and check-links is clean', () => {
     const r = runInsert(fx.store, { path: 'cmd_demo/dup.md/Dup', markdown: '## Cites\n\nSee [beta](./beta.md) and [alpha](./alpha.md).\n' });
     const id = createdIdOf(r.lines[0]);
-    assert.deepEqual(r.linkResolution, { resolved: 2, dangling: 0, changed: 1 });
+    assert.deepEqual(r.linkResolution, { resolved: 2, dangling: 0, changed: 1, skipped: [] });
     assert.deepEqual(targets(id), [c.alphaArt, c.betaArt].sort());
     assert.equal(discrepancies(), 0);
   });
@@ -76,11 +76,11 @@ describe('path links in a body written by insert and update', () => {
     const one = idOf(fx, 'cmd_demo/upd.md/Upd/One');
     const text = 'Now [beta](./beta.md).\n';
     const r1 = runUpdate(fx.store, { path: one, markdown: text, textOnly: false });
-    assert.deepEqual(r1.linkResolution, { resolved: 1, dangling: 0, changed: 1 });
+    assert.deepEqual(r1.linkResolution, { resolved: 1, dangling: 0, changed: 1, skipped: [] });
     const ids = linkIdsOf(fx, one);
     assert.equal(ids.length, 1);
     assert.equal(discrepancies(), 0);
-    assert.deepEqual(runUpdate(fx.store, { path: one, markdown: text, textOnly: false }).linkResolution, { resolved: 1, dangling: 0, changed: 0 });
+    assert.deepEqual(runUpdate(fx.store, { path: one, markdown: text, textOnly: false }).linkResolution, { resolved: 1, dangling: 0, changed: 0, skipped: [] });
     assert.deepEqual(linkIdsOf(fx, one), ids);
   });
 

@@ -12,7 +12,7 @@ import { nodeExists, allIdsOfKind, pathGraphs, backlinksOf, graphOfId, type Db }
 import type { ChangeKind } from './writeLayer';
 import { graphPathOf } from './address';
 import { wrap, collectOldWikilinksByBlock, linksInOrder, ownerOfLink, type ApeironNode, type BlockNode, type Link, type TreeNode } from './node';
-import { collectLinkCodesFromText, collectLinkCodesFiltered, type LinkOccurrence } from '../astParser';
+import { collectLinkCodesFromText, collectLinkCodesFiltered, collectLinkCodesRemembered, type LinkOccurrence } from '../astParser';
 import { resolveBlockLinks, retryDanglingRefs, resolveOneCode, artifactPathOfBlock } from './artifacts';
 import { nodeKindFromId } from './nodeIds';
 import { getProp, getProps, type HasProps } from '../props';
@@ -202,7 +202,7 @@ export interface WriteCheck {
 interface Snapshot { live: boolean; text?: string; targetIds?: Set<string> }
 
 export function startWriteWatch(store: Db, options: SweepOptions = {}): WriteWatch {
-  const occurrencesOf = options.occurrencesOf ?? collectLinkCodesFiltered;
+  const occurrencesOf = options.occurrencesOf ?? collectLinkCodesRemembered; // the occurrences the write itself read are not parsed again
   const snapshots = new Map<string, Snapshot>();
   const liveNow = (id: string): boolean => {
     try {
@@ -275,9 +275,14 @@ export function startWriteWatch(store: Db, options: SweepOptions = {}): WriteWat
       acc.deadIdTargets.push(...citerDead);
       acc.totalLiveBlocks += citerAcc.totalLiveBlocks;
 
-      // What was there before: the changed blocks as they were.
+      // What was there before: the changed blocks as they were. Only a block with a finding now has anything to be known by, since `introduced` is the findings the write made that were not there before: the old text of a block
+      // with none is not read (and so not parsed), which is every block of a write that breaks nothing.
       const pastAcc = newAccumulator();
+      const withFinding = new Set<string>();
+      for (const d of acc.discrepancies) withFinding.add(d.blockId);
+      for (const d of acc.deadIdTargets) withFinding.add(d.blockId);
       for (const id of changed) {
+        if (!withFinding.has(id)) continue;
         const was = snapshots.get(id);
         if (!was?.live || was.targetIds === undefined) continue;
         sweepBlock(store, wrap(store, id) as unknown as BlockNode, pastAcc, occurrencesOf, { text: was.text, targetIds: was.targetIds, removed });

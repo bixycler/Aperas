@@ -34,7 +34,7 @@ export { STORED_SHAPE };
  * the check of types after the list fails to compile while the list and `ServiceRequest` differ. A change of the shape of a request or of a result that keeps its operation's name still raises `PROTOCOL`.
  */
 export const SERVICE_OPS = [
-  'ping', 'reload', 'flush', 'track', 'trackReverse', 'ingest', 'unfold', 'fold', 'zoom', 'resolve', 'insert', 'update', 'remove', 'retype', 'project', 'tree', 'path', 'backlinks', 'show',
+  'ping', 'reload', 'flush', 'track', 'trackReverse', 'ingest', 'unfold', 'fold', 'zoom', 'resolve', 'insert', 'update', 'remove', 'revive', 'retype', 'project', 'tree', 'path', 'backlinks', 'show',
   'profileCreate', 'profileList', 'profileRemove', 'profileCreateView', 'profileListView', 'profileRemoveView', 'checkLinks', 'perf',
 ] as const;
 
@@ -212,6 +212,8 @@ export type ServiceRequest =
   | { op: 'update'; path: string; base?: string; markdown: string; textOnly: boolean; flush: boolean; reload: boolean }
   // `kg:remove` (Aperas-crud-design.md §10) — recursive soft-tombstone, not a hard delete.
   | { op: 'remove'; path: string; base?: string; flush: boolean; reload: boolean }
+  // `aperas revive` — a tombstoned block made live again with its own id (`reviveNode`, node.ts).
+  | { op: 'revive'; path: string; base?: string; after?: string; flush: boolean; reload: boolean }
   // `aperas retype` — identity-preserving block type conversion (`to` is `h1`..`h6` or a bare type
   // name), the refactoring/migration escape hatch from the `type: target.type` pin every ordinary
   // write applies. Never touches `.text`; changing that stays `update`'s own job.

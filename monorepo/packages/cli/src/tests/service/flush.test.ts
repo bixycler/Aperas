@@ -5,7 +5,7 @@
 // service (an `update` of a thread node marked only the content mirror, so the threads graph was not written until something else marked it), and they share the service and run in order.
 import { describe, test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
+import { readFileSync, readdirSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { makeFixtureStore, type FixtureStore } from '../support/fixture.ts';
 import { buildCorpus, ingestThreadDocument, type Corpus } from '../support/commandsCorpus.ts';
@@ -99,6 +99,19 @@ describe('the flush of each graph', () => {
     assert.ok(!text(mainFile()).includes('Refused main text.'), 'and the file changed outside is as the outside left it');
     assert.equal((await req<{ clobbered: boolean }>({ op: 'flush', clobber: true })).clobbered, true, 'flush --clobber is the way out');
     assert.ok(text(mainFile()).includes('Refused main text.'));
+  });
+
+  test('an outside change that keeps the size of the file is refused too, and a file touched with its bytes unchanged is not', async () => {
+    await req({ op: 'update', path: 'Item One', base: c.dup, markdown: 'Same size main text.', textOnly: true, flush: false, reload: false });
+    const outside = text(mainFile()).replace('Refused main text.', 'Refused mainXtext.');
+    assert.equal(outside.length, text(mainFile()).length);
+    writeFileSync(mainFile(), outside);
+    await assert.rejects(req({ op: 'flush', clobber: false }), /Refusing to flush: BlockNode\.jsonld changed on disk/);
+    assert.equal((await req<{ clobbered: boolean }>({ op: 'flush', clobber: true })).clobbered, true);
+    const later = new Date(Date.now() + 60_000);
+    utimesSync(mainFile(), later, later);
+    await req({ op: 'update', path: 'Item One', base: c.dup, markdown: 'Touched main text.', textOnly: true, flush: true, reload: false });
+    assert.ok(text(mainFile()).includes('Touched main text.'), 'the flush wrote over a file whose bytes were as the service wrote them');
   });
 
   test('a view op writes the views graph (and the main graph, where a first-use profile is made), and not the threads graph', async () => {

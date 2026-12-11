@@ -12,7 +12,7 @@ import { join } from 'node:path';
 import { SCRATCH_PROJECT_ID, makeFixtureStore, type FixtureStore } from '../support/fixture.ts';
 import { buildCorpus, ingestThreadDocument, writeArtifact, type Corpus } from '../support/commandsCorpus.ts';
 import {
-  assertIsolated, dumpMirror, isolateService, leftoverProcesses, rawRequest, readMirrorFile, serviceLog, startService, stopService, withStderr, writeMirrorFile,
+  assertIsolated, dumpMirror, isolateService, leftoverProcesses, rawRequest, readMirrorFile, serviceLog, startService, stopService, updateScratchConfig, withStderr, writeMirrorFile,
   type ServiceIsolation,
 } from '../support/serviceHarness.ts';
 import { runIngest } from '../../kgIngest';
@@ -133,6 +133,7 @@ describe('service lifecycle', () => {
   before(async () => {
     fx = makeFixtureStore('cmd_demo');
     seed = buildSeed(fx);
+    updateScratchConfig(fx, { tombstoneGraceSeconds: 0 }); // the window of the sweep is 0: a tombstone is deleted at once, as these cases count; `graceWindow.test.ts` runs the default window
     iso = await isolateService(fx, { threadSizeCap: THREAD_CAP });
     assert.deepEqual(leftoverProcesses(iso), [], 'no service of this scratch directory runs before the test starts one');
   });

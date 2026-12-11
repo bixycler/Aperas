@@ -1,4 +1,4 @@
-// Run on demand: everything in `commit`, `models`, `service`, `processes`, `tools`, `cutover` and `differential`, then the corpus checks. The corpus checks run on a copy of the real
+// Run on demand: everything in `commit`, `models`, `service`, `servicestate`, `processes`, `tools`, `cutover` and `differential`, then the corpus checks. The corpus checks run on a copy of the real
 // mirror (`makeCorpusCopy()`), each at real size in its own process, and take from seconds to minutes; they are
 // not part of `commit`. The helper's own test comes first, so a broken copy fails before the long files start.
 // It declares no budget, so the reporter never warns, and its per-file timeout default is 900 s.
@@ -8,6 +8,7 @@ export default defineSuite(import.meta.url, [
   './commit.suite.mjs',
   './models.suite.mjs',
   './service.suite.mjs',
+  './servicestate.suite.mjs',
   './processes.suite.mjs',
   './tools.suite.mjs',
   './cutover.suite.mjs',

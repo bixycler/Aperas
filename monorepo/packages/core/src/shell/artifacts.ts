@@ -19,8 +19,9 @@ import { resolveDeepPathDetail, makeRootFolder } from './resolveCreate';
 import { derivePath, tryDerivePath, NO_PARENT } from './derivedPath';
 import { generateNodeId } from '../snowflake';
 import { listArtifactFiles, expandArtifactPaths, type PendingLinkCodes } from '../artifacts';
-import { parseMarkdownTree, extractAbstract, stripInlineAnchors, findLeadInSpliceOffset, collectLinkCodesFromText, extractLangFromFrontmatter, HEADING_TREE_ANCHOR_PROP, type ParsedBlockNode, type DocLang, type LinkOccurrence } from '../astParser';
+import { parseMarkdownTree, extractAbstract, stripInlineAnchors, findLeadInSpliceOffset, collectLinkCodesFromText, rememberLinkCodes, rememberTreeLinkCodes, textMayHoldLink, extractLangFromFrontmatter, HEADING_TREE_ANCHOR_PROP, type ParsedBlockNode, type DocLang, type LinkOccurrence } from '../astParser';
 import { convertLinks, type LinkPlace } from '../linkConvert';
+import { isStoredForm } from '../storedForm';
 import { getProp, getProps, type PropEntry, type HasProps } from '../props';
 import { matchLeftoverByAbstract } from '../reconcile';
 import { planIngestRun, type IngestRun } from './givenIds';
@@ -134,6 +135,7 @@ export function convertTextLinks(store: Db, text: string, artifactPath: string |
 /** Converts the text of one parsed block in place; when it changes, the title of a list item or paragraph is re-derived from it (the lead-in term, as the parser takes it) and the link occurrences are read again. Returns `null` for a block with no text, else whether links were left as written. */
 function convertParsedBlock(store: Db, node: ParsedBlockNode, artifactPath: string | null, basePath: string | null, lang: DocLang, mint = false): { unresolved: boolean; changed: boolean } | null {
   if (!node.text) return null;
+  if (isStoredForm(node.text, node.linkCodes)) return { unresolved: false, changed: false }; // the parse found nothing but references in the stored form: converting would give the text back
   const result = convertTextLinks(store, node.text, artifactPath, basePath, mint);
   const changed = result.text !== node.text;
   if (changed) {
@@ -176,6 +178,7 @@ export function pipedPlaceOf(store: Db, owner: TreeNode): { artifactPath: string
 export function convertPipedTree(store: Db, root: ParsedBlockNode, owner: TreeNode): void {
   const { artifactPath, lang } = pipedPlaceOf(store, owner);
   convertParsedTree(store, root, artifactPath, lang);
+  rememberTreeLinkCodes(root); // the check of the write reads the stored text of these blocks, which is this text, with the occurrences found here
 }
 
 /** The pass after the write of `insert` and `update`, the counterpart of `convertParsedTreeAgain`: for each block of `pending` whose stored text still holds a reference left as written, converts it again, now with a placeholder for a target that is still not there, and replaces its entry in `pending` with the link codes of the new text. A target the draft itself created is found by this pass, and a target that never exists gets its placeholder. */
@@ -198,6 +201,7 @@ export function convertStoredBlocksAgain(store: Db, pending: PendingLinkCodes[])
       }
     }
     entry.codes = collectLinkCodesFromText(result.text);
+    if (textMayHoldLink(result.text)) rememberLinkCodes(result.text, entry.codes);
   }
 }
 
@@ -555,6 +559,8 @@ export interface LinkResolutionStats {
    *  folded into that count (Aperas-apeironngn-design.md's ingest rollout notes — a link's
    *  resolution outcome and a block's own authored content are orthogonal facts). */
   changed: number;
+  /** The links `findRefusedLinks` flagged that the `'skip'` policy left unlinked (not those set aside for a retry within an ingest run), each with the reason for the refusal. */
+  skipped: Array<{ link: string; reason: string }>;
 }
 
 /** Whether two position lists hold the same occurrences, whatever order they were read in — purely a
@@ -677,13 +683,18 @@ export interface RefusedLink {
   problem: LinkCodeProblem;
 }
 
+/** Why a link is refused, as a clause that follows its label. */
+export function refusalReason(r: RefusedLink): string {
+  if (r.problem.kind === 'repeated-anchor') {
+    return `repeats the anchor ${r.problem.fragment} in "${r.problem.code}" — an address carries its id once; use "${r.problem.suggestion}"`;
+  }
+  return `points to id "${r.problem.id}", which names no node in the graph ("${r.problem.code}")`;
+}
+
 function describeRefusal(r: RefusedLink): string {
   const where = `block ${r.blockId}${r.artifactPath ? ` (${r.artifactPath})` : ''}`;
   const label = r.linkText !== undefined ? `link "${r.linkText}"` : 'a link';
-  if (r.problem.kind === 'repeated-anchor') {
-    return `${where}: ${label} repeats the anchor ${r.problem.fragment} in "${r.problem.code}" — an address carries its id once; use "${r.problem.suggestion}".`;
-  }
-  return `${where}: ${label} points to id "${r.problem.id}", which names no node in the graph ("${r.problem.code}").`;
+  return `${where}: ${label} ${refusalReason(r)}.`;
 }
 
 /** The links among `pending` that must not become a `Link`: each classified by `classifyLinkCode`,
@@ -766,6 +777,7 @@ export function resolveBlockLinks(
   const awaiting = new Set<string>(refused.filter(awaited).map((r) => `${r.blockId}\u0000${r.problem.code}`));
   const skipped = new Set<string>(refused.filter((r) => !awaited(r)).map((r) => `${r.blockId}\u0000${r.problem.code}`));
   for (const r of refused) if (!awaited(r)) console.warn(`[ApeironNgn Artifacts] Link not stored — ${describeRefusal(r)}`);
+  const skippedLinks = refused.filter((r) => !awaited(r)).map((r) => ({ link: r.linkText ?? r.problem.code, reason: refusalReason(r) }));
   const codesByBlock = new Map(pending.map((p) => [p.blockId, p.codes]));
   const blockIds = new Set([...codesByBlock.keys(), ...oldWikilinksByBlock.keys()]);
   for (const blockId of blockIds) {
@@ -842,7 +854,7 @@ export function resolveBlockLinks(
     artifact.props = merged.length ? (merged as unknown as ApeironNode[]) : undefined;
   }
 
-  return { resolved, dangling, changed };
+  return { resolved, dangling, changed, skipped: skippedLinks };
 }
 
 /**

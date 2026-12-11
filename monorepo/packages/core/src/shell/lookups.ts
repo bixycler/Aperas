@@ -143,6 +143,8 @@ export interface Lookups {
   listChanged(item: Id): void;
   /** After `tombstone` of a node. */
   tombstoned(graph: GraphName, id: Id): void;
+  /** After `revive` of a node. */
+  revived(graph: GraphName, id: Id): void;
   /** After `removeNode`. */
   removed(graph: GraphName, id: Id): void;
   /** After `sweep`, with the ids it returned. */
@@ -256,6 +258,7 @@ export function createLookups(engine: Engine, graphs: readonly GraphName[], shar
       if (isPathKindId(item)) pathsStale = true;
     },
     tombstoned: sync,
+    revived: sync,
     removed,
     swept(graph, ids) {
       for (const id of ids) removed(graph, id);

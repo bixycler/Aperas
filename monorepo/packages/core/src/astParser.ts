@@ -565,6 +565,41 @@ export function collectLinkCodesFiltered(text: string): LinkOccurrence[] {
 }
 
 /**
+ * The link occurrences a write has read already (planning/core.md, the write profile): a write parses its input once, and the check of the write reads the stored text of each block it changed, which is that same text, so
+ * the occurrences of the input are handed to the check by the text itself and the check parses a text only when nobody has. `rememberLinkCodes` is told by the write (the occurrences the parse of a block found, or none),
+ * `collectLinkCodesRemembered` answers from it and parses what it was not told. The occurrences of a text are a function of the text, so an entry is never out of date; the table is bounded, and emptied when it is full.
+ */
+const rememberedLinkCodes = new Map<string, LinkOccurrence[]>();
+const REMEMBERED_LINK_CODES_MAX = 2048;
+
+/** Tells that the link occurrences of `text` are `codes` (empty for a text that holds none). */
+export function rememberLinkCodes(text: string, codes: readonly LinkOccurrence[]): void {
+  if (rememberedLinkCodes.size >= REMEMBERED_LINK_CODES_MAX) rememberedLinkCodes.clear();
+  rememberedLinkCodes.set(text, codes as LinkOccurrence[]);
+}
+
+/** Tells the occurrences of every block text of a parsed tree, each node by its own text, before anything strips `linkCodes` off it. */
+export function rememberTreeLinkCodes(root: ParsedBlockNode): void {
+  const walk = (node: ParsedBlockNode): void => {
+    // A text that cannot hold a link is answered without a parse; a label with markup in it (an inline anchor that the parse strips from the text after reading the label) is the one case where the label read in the tree is not the
+    // label of the text on its own, so that text is left to be parsed.
+    if (node.text && textMayHoldLink(node.text) && !(node.linkCodes ?? []).some((c) => c.text?.includes('<'))) rememberLinkCodes(node.text, node.linkCodes ?? []);
+    for (const child of node.children ?? []) walk(child);
+  };
+  for (const child of root.children ?? []) walk(child);
+}
+
+/** `collectLinkCodesFiltered` that reads first what a write has told (`rememberLinkCodes`). */
+export function collectLinkCodesRemembered(text: string): LinkOccurrence[] {
+  return rememberedLinkCodes.get(text) ?? collectLinkCodesFiltered(text);
+}
+
+/** Forgets what was told, for the tests. */
+export function forgetLinkCodes(): void {
+  rememberedLinkCodes.clear();
+}
+
+/**
  * Parses a standalone text string as a markdown AST and extracts all internal link occurrences
  * (`[[code]]`, `aperas://...`, `path#fragment`). Used by `checkLinkIntegrity` to scan stored block text.
  */

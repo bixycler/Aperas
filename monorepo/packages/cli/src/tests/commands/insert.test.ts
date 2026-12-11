@@ -67,7 +67,7 @@ describe('insert, update and retype', () => {
       assert.deepEqual(kids('cmd_demo/dup.md/Dup'), [c.itemOne, c.itemTwo, three]);
       assert.equal(stored(three).text, 'Three.');
       assert.equal(stored(three).parent, c.dup);
-      assert.deepEqual(r.linkResolution, { resolved: 0, dangling: 0, changed: 0 });
+      assert.deepEqual(r.linkResolution, { resolved: 0, dangling: 0, changed: 0, skipped: [] });
     });
 
     test('--before and --after an anchor place the block next to it', () => {
@@ -313,12 +313,12 @@ describe('insert, update and retype', () => {
     test('links in the text: one is resolved and made a link, and the same text again keeps the link\'s id', () => {
       const text = `Links to [alpha]([[${bare(c.alphaArt)}]]).\n`;
       const r1 = runUpdate(fx.store, { path: three(), markdown: text, textOnly: false });
-      assert.deepEqual(r1.linkResolution, { resolved: 1, dangling: 0, changed: 1 });
+      assert.deepEqual(r1.linkResolution, { resolved: 1, dangling: 0, changed: 1, skipped: [] });
       const ids = linkIdsOf(fx, three());
       assert.equal(ids.length, 1);
       assert.equal(linkTargetOf(fx, three(), ids[0]), c.alphaArt);
       const r2 = runUpdate(fx.store, { path: three(), markdown: text, textOnly: false });
-      assert.deepEqual(r2.linkResolution, { resolved: 1, dangling: 0, changed: 0 });
+      assert.deepEqual(r2.linkResolution, { resolved: 1, dangling: 0, changed: 0, skipped: [] });
       assert.deepEqual(linkIdsOf(fx, three()), ids);
     });
 

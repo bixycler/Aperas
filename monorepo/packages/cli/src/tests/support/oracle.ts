@@ -11,9 +11,9 @@
 //     of another kind than the field embeds) is refused, and so is a second value for a single-valued field.
 // The id grammar is the oracle's own, written apart from the engine's (a regular expression and a split on `:`).
 // Not built: the order of links without a position (the oracle sorts nothing: a set comes back in insertion order, which is
-// promised to no reader) and the ports (Batch 14). The sweep is written by scan: a mark over the pairs, then one drop of every
+// promised to no reader), the ports (Batch 14) and the change observers (the oracle reads every reverse side by scan, so `buildReverses` builds none). The sweep is written by scan: a mark over the pairs, then one drop of every
 // tombstone that the mark did not reach.
-import type { BuildRecord, Bucket, CapturedView, Engine, FieldInput, GraphName, Id, NodeRecord, PortTreeRow, Value } from '@aperas/core/apeironNgn/interface';
+import type { BuildRecord, Bucket, CapturedView, ChangeObserver, Engine, FieldInput, GraphName, Id, NodeRecord, PortTreeRow, Value } from '@aperas/core/apeironNgn/interface';
 import type { FieldDef, Schema } from '@aperas/core/apeironNgn/schema';
 
 /** The graph that exists from the start. */
@@ -319,6 +319,28 @@ export class Oracle implements Engine {
     this.pairs.push({ graph, subject: id, field: marker, value: at });
   }
 
+  /** The revive: the checks in the engine's order (the marker role, the node, the marker of its kind, a tombstone, the containment role, the host in this graph and live), the listing, then the marker and the former container cleared. */
+  revive(graph: GraphName, id: Id, host: Id, at?: number): void {
+    const marker = this.schema.roles.tombstone;
+    if (marker === undefined) throw new Refused('the schema assigns no tombstone marker');
+    const node = this.node(graph, id);
+    if (node === undefined) return this.existence(graph, id);
+    if (this.field(node.kind, marker) === undefined) throw new Refused(`${node.kind} has no tombstone marker ${marker}`);
+    if (this.pairsOf(graph, id, marker).length === 0) throw new Refused(`${id} is not a tombstone`);
+    const containment = this.schema.roles.containment;
+    if (containment === undefined) throw new Refused('the schema assigns no containment');
+    const hostNode = this.node(graph, host);
+    if (hostNode === undefined) {
+      const elsewhere = this.nodes.find((n) => n.id === host);
+      if (elsewhere !== undefined) throw new Refused(`${host} is in the graph ${elsewhere.graph}, not in ${graph}`);
+      return this.existence(graph, host);
+    }
+    if (this.field(hostNode.kind, marker) !== undefined && this.pairsOf(graph, host, marker).length > 0) throw new Refused(`${host} is a tombstone`);
+    this.insertItem(graph, host, containment, id, at);
+    const former = this.schema.roles.formerContainer;
+    this.pairs = this.pairs.filter((p) => !(p.graph === graph && p.subject === id && (p.field === marker || (former !== undefined && p.field === former))));
+  }
+
   /** A tombstone and its subtree over containment: all the members are checked before the first change, so a refusal changes nothing. */
   tombstoneSubtree(graph: GraphName, id: Id, at: string): void {
     const marker = this.schema.roles.tombstone;
@@ -345,7 +367,7 @@ export class Oracle implements Engine {
    * kinds and of the kinds below them, and follows the pairs of the followed fields in this graph; it goes through a tombstone it
    * reaches. The tombstones that are not marked are collected, then dropped one by one as `drop` drops a node. Gives their ids, sorted.
    */
-  sweep(graph: GraphName): Id[] {
+  sweep(graph: GraphName, olderThan?: string): Id[] {
     this.mustHaveGraph(graph);
     const sweep = this.schema.roles.sweep;
     if (sweep === undefined) throw new Refused('the schema assigns no sweep');
@@ -367,9 +389,15 @@ export class Oracle implements Engine {
         work.push(p.value as Id);
       }
     }
-    const doomed = this.nodes.filter((n) => n.graph === graph && isTombstone(n) && !marked.has(n.id)).map((n) => n.id).sort(byCodePoint);
+    const doomed = this.nodes.filter((n) => n.graph === graph && isTombstone(n) && !marked.has(n.id) && this.oldEnough(graph, n, marker, olderThan)).map((n) => n.id).sort(byCodePoint);
     for (const id of doomed) this.drop(graph, id);
     return doomed;
+  }
+
+  private oldEnough(graph: GraphName, n: NodeRow, marker: string, olderThan: string | undefined): boolean {
+    if (olderThan === undefined) return true;
+    const stamp = this.pairsOf(graph, n.id, marker)[0]?.value;
+    return typeof stamp !== 'string' || stamp < olderThan;
   }
 
   createGraph(graph: GraphName): void {
@@ -454,5 +482,17 @@ export class Oracle implements Engine {
 
   removePortView(_view: CapturedView): void {
     throw new NotBuilt('the ports are Batch 14');
+  }
+
+  // -- the reverses and the observers -------------------------------------------------------------------------------
+
+  /** The oracle reads every reverse side by scan and keeps none, so there is no reverse to build: it builds none. */
+  buildReverses(_graph: GraphName): string[] {
+    return [];
+  }
+
+  /** The oracle tells no observer: the engine's tests of the observer read the engine alone. */
+  observeChanges(_observer: ChangeObserver): () => void {
+    throw new NotBuilt('the oracle keeps no change observers');
   }
 }

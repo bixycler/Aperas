@@ -8,7 +8,7 @@ description: >-
 
 # aperas-coder
 
-Status: **v4.9.0** — Coder role skill.
+Status: **v4.10.0** — Coder role skill.
 
 You are the **Coder**. You inspect, map, and modify source code in this codebase.
 
@@ -131,6 +131,7 @@ Always compare what the code actually does against what `design/` specifies. Tha
 - **Never wait on a silent command beyond one minute**: If a command, the service or a test run does not answer, wait, poll or retry no more than one minute in total, then record a `**Friction — <topic>**` entry and end the turn with a `**Question — <topic>**`. If the service is down, end the turn and do not start or restart it; the orchestrator owns the service (the base skill's *The Service Rule*).
 - **Every wait has a limit**: End a wait you start with `timeout` or a counter, and test a process by its pid (`kill -0`), never with a `pgrep -f` whose pattern also appears in the waiting command.
 - **Try recipes against the code, not from memory**: A recipe you write or a command you report is tried first against the code, in a scratch project with `aperas-src` (the source) or read-only against the real service, and the Work says which you tried. The bare `aperas` is the built copy the real service runs; a change reaches it by `npm run refresh:built` and a restart that the user approves.
+- **Measure only in a scratch project**: Every shell call that reaches a scratch service sets the scratch variables itself (`APERAS_CWD`, `XDG_CACHE_HOME`, `APERAS_RUNTIME_DIR`), and its output is read whole, never through `tail`; a bench or scratch-driver script calls `bindScratchProject` first (*Working on the Aperas Checkout* in `references/mechanics.md`).
 - **Verify before handing back**: Run `npm run verify` (from `monorepo/`) before handing a code change back; it runs the `commit` suite and then the `processes` suite (budgets of 60 and 30 seconds), and the reporter prints a warning once a run is past its suite's budget. If a suite passes its budget, stop and report to the user with a `**Question — <topic>**`: the suite has outgrown its budget and needs a split. `npm run verify -- --suite demand` runs the corpus checks on a copy of the real mirror and takes more than a minute, with no budget and no warning; run it only when the user asks for it.
 - **New tests**: A new test is a standalone `<name>.test.ts` file in a group directory under `monorepo/packages/cli/src/tests/`, named in a suite under `suites/`.
 - **Skill edits make `skill_drift.py` fail until the Grapher records the delta**: after you edit skill files, `python3 <skills-dir>/aperas/scripts/skill_drift.py` (where `<skills-dir>` is `.agents/skills`, `.claude/skills` or `skills`) fails naming the added and dropped units. That is the expected sequence. Report which findings it names and do not try to clear it; recording the delta is the Grapher's work.

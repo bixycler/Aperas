@@ -78,6 +78,12 @@ export function documentOf(engine: Engine, graph: GraphName, id: Id): MirrorDocu
   return new Reader(engine).document(graph, id);
 }
 
+/** A reader of documents over one engine, for a caller that reads many (`dumpCache.ts`): the document of a node as the dump writes it, nothing for an id with no record in the graph. */
+export function documentReader(engine: Engine): (graph: GraphName, id: Id) => MirrorDocument | undefined {
+  const reader = new Reader(engine);
+  return (graph, id) => reader.document(graph, id);
+}
+
 /** The documents of one kind in one graph, sorted by `@id` by code point. */
 export function dumpDocuments(engine: Engine, graph: GraphName, kind: string): MirrorDocument[] {
   const reader = new Reader(engine);

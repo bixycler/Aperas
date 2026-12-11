@@ -14,7 +14,7 @@ import type { ServiceStatus } from '../../kgService';
 import { sortedPairs } from '../../service/serviceProtocol';
 
 const APERAS = join(import.meta.dirname, '..', '..', 'aperas.ts');
-const VARS = ['APERAS_CWD', 'APERAS_HTTP_PORT', 'APERAS_RUNTIME_DIR', 'XDG_RUNTIME_DIR'] as const;
+const VARS = ['APERAS_CWD', 'APERAS_HTTP_PORT', 'APERAS_RUNTIME_DIR', 'XDG_RUNTIME_DIR', 'APERAS_TOMBSTONE_GRACE_SECONDS'] as const;
 const uid = typeof process.getuid === 'function' ? `-${process.getuid()}` : '';
 
 describe('the settings of the service', () => {
@@ -109,6 +109,29 @@ describe('the settings of the service', () => {
     assert.equal(path, join(scratch, 'hint', 'aperas.config.json'));
   });
 
+  test('the window of the sweep: 86400 seconds by default, `tombstoneGraceSeconds` of the config over it, `APERAS_TOMBSTONE_GRACE_SECONDS` over both, 0 allowed; a value that is no count of seconds is an error that names the file', () => {
+    env();
+    const dir = join(scratch, 'grace');
+    const path = config(dir, {});
+    assert.deepEqual(resolveServiceSettings(dir).tombstoneGraceSeconds, { value: 86400, via: 'default', source: 'the built-in 86400' });
+    config(dir, { tombstoneGraceSeconds: 3600 });
+    assert.deepEqual(resolveServiceSettings(dir).tombstoneGraceSeconds, { value: 3600, via: 'config', source: path });
+    config(dir, { tombstoneGraceSeconds: 0 });
+    assert.equal(resolveServiceSettings(dir).tombstoneGraceSeconds.value, 0, 'zero is the immediate delete');
+    config(dir, { '//tombstoneGraceSeconds': 5 });
+    assert.equal(resolveServiceSettings(dir).tombstoneGraceSeconds.via, 'default', 'a hint key is a comment');
+    config(dir, { tombstoneGraceSeconds: 3600 });
+    env({ APERAS_TOMBSTONE_GRACE_SECONDS: '60' });
+    assert.deepEqual(resolveServiceSettings(dir).tombstoneGraceSeconds, { value: 60, via: 'environment', source: 'APERAS_TOMBSTONE_GRACE_SECONDS' });
+    env({ APERAS_TOMBSTONE_GRACE_SECONDS: 'soon' });
+    assert.equal(resolveServiceSettings(dir).tombstoneGraceSeconds.via, 'config', 'an environment value that is no count is passed over');
+    env();
+    for (const bad of [-1, '1d', true]) {
+      config(dir, { tombstoneGraceSeconds: bad });
+      assert.throws(() => resolveServiceSettings(dir), (err: Error) => err.message.includes(path) && err.message.includes('tombstoneGraceSeconds'));
+    }
+  });
+
   test('`aperas service status --json` run from a directory with no config above it refuses and creates nothing; run with APERAS_CWD in a project it names the config, the project id, the pairs and the run directory of the projectId', () => {
     const project = join(scratch, 'status-proj');
     const path = config(project, { projectId: 'status.prj', name: 'Status Project' });
@@ -137,6 +160,7 @@ describe('the settings of the service', () => {
     assert.equal(st.runDir, join(scratch, 'xdg', `status.prj-aperas${uid}`));
     assert.equal(st.settings.runtimeDir.via, 'default');
     assert.deepEqual([st.settings.httpPort.value, st.settings.httpPort.via], [DEFAULT_HTTP_PORT, 'default']);
+    assert.deepEqual([st.settings.tombstoneGraceSeconds.value, st.settings.tombstoneGraceSeconds.via], [86400, 'default']);
     assert.equal(existsSync(join(scratch, 'xdg')), false, 'the status created no run directory');
   });
 
@@ -150,12 +174,13 @@ describe('the settings of the service', () => {
       state: 'stopped', staleLock: false, lockStatus: null, pid: null, startedAt: null, uptimeSeconds: null, httpPort: null, projectId: null, pairs: null,
       runDir: '/r', version: '0', codeFingerprint: null, currentCodeFingerprint: 'x', build: null, currentBuild: null, codeStale: false, configPath: '/p/aperas.config.json', resolvedProjectId: 'p.prj',
       resolvedPairs: [{ apeiron: '/g/Apeiron', artifacts: '/g/artifacts' }, { apeiron: '/g/V', artifacts: '' }],
-      settings: { httpPort: settings, runtimeDir: { value: '/r', via: 'environment', source: 'APERAS_RUNTIME_DIR' } },
+      settings: { httpPort: settings, runtimeDir: { value: '/r', via: 'environment', source: 'APERAS_RUNTIME_DIR' }, tombstoneGraceSeconds: { value: 86400, via: 'default', source: 'the built-in 86400' } },
       lockPath: '/r/apeironngn.lock', lock: null, perf: null,
       mirrorLocks: [{ graph: 'g.kg', path: '/g/Apeiron/.state/service.lock', lock: null }, { graph: 'threads.p.prj', path: '/g/.threads/Apeiron/.state/service.lock', lock: { runDir: '/r' } }, { graph: 'views.p.prj', path: '/g/V/.state/service.lock', lock: null }],
     };
     const text = formatStatus(st);
     assert.ok(text.includes('  http port: 52736 (config /p/aperas.config.json)'), text);
+    assert.ok(text.includes('  tombstone window: 86400 s (default: the built-in 86400)'), text);
     assert.ok(text.includes('  run directory: /r (environment APERAS_RUNTIME_DIR)'), text);
     assert.ok(text.includes('  config: /p/aperas.config.json'), text);
     assert.ok(text.includes('  project id: p.prj'), text);

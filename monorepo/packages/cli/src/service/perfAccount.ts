@@ -10,7 +10,8 @@
  * Lines are held in memory and written by `drain`, which the service calls on its flush interval, so no write is made for an operation.
  *
  * A line of `perf.jsonl` (one JSON object):
- *   {"t":"2026-12-09T10:00:00.123Z","k":"op","n":"insert","ms":12.34,"ok":true}
+ *   {"t":"2026-12-09T10:00:00.123Z","k":"op","n":"insert","ms":12.34,"ok":true,"ids":{"parent":"BlockNode:…","created":{"n":3,"first":["BlockNode:…", …]}}}
+ *   (`ids`, the nodes the operation acted on, is `perfTrace.ts`'s, and absent for an operation that names none.)
  *   {"t":"...","k":"flush","n":"content","ms":8.5,"bytes":4194304}
  *   {"t":"...","k":"pass","n":"linkSweep","ms":2310.2,"note":"startup"}
  * A line of `perf-summary.jsonl`, for the minute that ends at `t`:
@@ -20,6 +21,7 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync, openSync, readSync, closeSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
+import type { TraceIds } from './perfTrace';
 
 export const PERF_DETAIL_FILE = 'perf.jsonl';
 export const PERF_SUMMARY_FILE = 'perf-summary.jsonl';
@@ -153,11 +155,14 @@ export class PerfAccount {
     this.detailBuf.push(`{"t":"${new Date(this.now()).toISOString()}","k":"${kind}","n":${JSON.stringify(name)},"ms":${round(ms)}${extra}}\n`);
   }
 
-  /** One operation of the service ended after `ms`, in an error or not. */
-  op(name: string, ms: number, ok: boolean): void {
+  /** Whether `perf.jsonl` is written, so that a caller makes what only its lines carry (`perfTrace.ts`) only then. */
+  get detailOn(): boolean { return this.detail; }
+
+  /** One operation of the service ended after `ms`, in an error or not; `ids` are the nodes it acted on (`perfTrace.ts`), for its line of `perf.jsonl` only. */
+  op(name: string, ms: number, ok: boolean, ids?: TraceIds): void {
     this.run.op(name, ms, ok);
     this.minute.op(name, ms, ok);
-    if (this.detail) this.line('op', name, ms, `,"ok":${ok}`);
+    if (this.detail) this.line('op', name, ms, `,"ok":${ok}${ids === undefined ? '' : `,"ids":${JSON.stringify(ids)}`}`);
   }
 
   /** One flush of the graph `graph` took `ms` and wrote `bytes`. */

@@ -100,6 +100,8 @@ export interface ProjectConfig {
   threadSizeCap?: number;
   /** Whether the service writes the detail of the performance log, `perf.jsonl` (one line for each operation); undefined when the config does not set it, which is off. */
   perfLog?: boolean;
+  /** The grace window of the sweep in seconds (a tombstone younger than it is kept); undefined when the config does not set it, which is `DEFAULT_TOMBSTONE_GRACE_SECONDS`. 0 deletes at once. */
+  tombstoneGraceSeconds?: number;
   /** The port of the service's HTTP listener; undefined when the config does not set it. */
   httpPort?: number;
   /** The run directory of the service, absolute (a relative value is taken from the config's directory); undefined when the config does not set it. */
@@ -123,6 +125,14 @@ function readPerfLog(raw: Record<string, unknown>, configPath: string): boolean 
   if (raw.perfLog === undefined) return undefined;
   if (typeof raw.perfLog !== 'boolean') throw new Error(`${configPath}: "perfLog" must be true or false, not ${JSON.stringify(raw.perfLog)}`);
   return raw.perfLog;
+}
+
+/** `tombstoneGraceSeconds` as a config may set it: a finite number of seconds, zero or more, or absent. Anything else is an error that names the file. */
+function readTombstoneGraceSeconds(raw: Record<string, unknown>, configPath: string): number | undefined {
+  if (raw.tombstoneGraceSeconds === undefined) return undefined;
+  const v = raw.tombstoneGraceSeconds;
+  if (typeof v !== 'number' || !Number.isFinite(v) || v < 0) throw new Error(`${configPath}: "tombstoneGraceSeconds" must be a number of seconds, zero or more, not ${JSON.stringify(v)}`);
+  return v;
 }
 
 /** `runtimeDir` as a config may set it: a non-empty string, made absolute from the config's directory, or absent. */
@@ -298,7 +308,7 @@ export function readProjectConfig(configPath: string): ProjectConfig {
     ? undefined
     : (typeof raw.parent === 'string' ? (isUrl(raw.parent) ? raw.parent : resolve(projectDir, raw.parent)) : (() => { throw new Error(`${configPath}: "parent" must be a path or a URL, not ${JSON.stringify(raw.parent)}`); })());
   const threadSizeCap = typeof raw.threadSizeCap === 'number' ? raw.threadSizeCap : undefined;
-  return { configPath, projectDir, projectId, name, mirrors, threads, views, defaultGraph, parent, threadSizeCap, perfLog: readPerfLog(raw, configPath), httpPort: readHttpPort(raw, configPath), runtimeDir: readRuntimeDir(raw, configPath) };
+  return { configPath, projectDir, projectId, name, mirrors, threads, views, defaultGraph, parent, threadSizeCap, perfLog: readPerfLog(raw, configPath), tombstoneGraceSeconds: readTombstoneGraceSeconds(raw, configPath), httpPort: readHttpPort(raw, configPath), runtimeDir: readRuntimeDir(raw, configPath) };
 }
 
 /**
@@ -354,7 +364,7 @@ export function resolveEffectiveThreadSizeCap(startDir?: string): number {
 }
 
 // -- The settings of the service (design/packaging.md, "Settings of the service") ------------------------------------------------------------------------
-// `httpPort` and `runtimeDir`, each read with one precedence: the environment, then the config the walk-up finds, then the default.
+// `httpPort`, `runtimeDir` and `tombstoneGraceSeconds`, each read with one precedence: the environment, then the config the walk-up finds, then the default.
 
 /** The built-in port of the HTTP listener when nothing sets one: it spells "apeo" on a phone keypad, as the dev ports of `packages/web/vite.config.ts` spell "aper" and "apei". */
 export const DEFAULT_HTTP_PORT = 2736;
@@ -362,6 +372,9 @@ export const DEFAULT_HTTP_PORT = 2736;
 export const SUGGESTED_HTTP_PORT = 52736;
 export const HTTP_PORT_ENV = 'APERAS_HTTP_PORT';
 export const RUNTIME_DIR_ENV = 'APERAS_RUNTIME_DIR';
+/** The built-in grace window of the sweep, in seconds (24 hours): a tombstone younger than it survives the sweep, so that a removal can be revived. 0 keeps the immediate delete. */
+export const DEFAULT_TOMBSTONE_GRACE_SECONDS = 86_400;
+export const TOMBSTONE_GRACE_ENV = 'APERAS_TOMBSTONE_GRACE_SECONDS';
 
 /** Where the value of one setting came from: `environment` (the variable named in `source`), `config` (the file named in `source`) or `default` (`source` says what the default was made of). */
 export interface SettingSource<T> {
@@ -373,6 +386,8 @@ export interface SettingSource<T> {
 export interface ServiceSettings {
   httpPort: SettingSource<number>;
   runtimeDir: SettingSource<string>;
+  /** The grace window of the sweep, in seconds. */
+  tombstoneGraceSeconds: SettingSource<number>;
   /** The config the settings were read from. */
   configPath: string;
   /** The project: its id (which names the default run directory) and its name (which a UI shows). */
@@ -410,7 +425,13 @@ export function resolveServiceSettings(startDir?: string): ServiceSettings {
     const fallback = defaultRuntimeDir(config.projectId);
     runtimeDir = { value: fallback.path, via: 'default', source: `${fallback.base}/<projectId>-aperas-<uid>, the projectId being ${config.projectId}` };
   }
-  return { httpPort, runtimeDir, configPath: config.configPath, projectId: config.projectId, name: config.name };
+  let tombstoneGraceSeconds: SettingSource<number>;
+  const envGrace = process.env[TOMBSTONE_GRACE_ENV];
+  const parsedGrace = Number(envGrace);
+  if (envGrace?.trim() && Number.isFinite(parsedGrace) && parsedGrace >= 0) tombstoneGraceSeconds = { value: parsedGrace, via: 'environment', source: TOMBSTONE_GRACE_ENV };
+  else if (config.tombstoneGraceSeconds !== undefined) tombstoneGraceSeconds = { value: config.tombstoneGraceSeconds, via: 'config', source: config.configPath };
+  else tombstoneGraceSeconds = { value: DEFAULT_TOMBSTONE_GRACE_SECONDS, via: 'default', source: `the built-in ${DEFAULT_TOMBSTONE_GRACE_SECONDS}` };
+  return { httpPort, runtimeDir, tombstoneGraceSeconds, configPath: config.configPath, projectId: config.projectId, name: config.name };
 }
 
 // -- The graphs of the shell (design/core.md, "Addressing"; design/packaging.md, "The project graphs") ----------------------------------------------------

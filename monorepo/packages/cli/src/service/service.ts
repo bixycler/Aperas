@@ -56,18 +56,22 @@ import { legacyRefusal, legacyWarning } from '@aperas/core/legacyState';
 import { storedShapeRefusal } from '@aperas/core/storedShape';
 import { migrationScriptPath } from '../migrationScript';
 import { openDb, closeDb, loadRefusal, REFUSAL_SHOWN_IDS, isThreadScoped, type Db, type Opened } from '@aperas/core/shell/db';
-import { dumpMirror } from '@aperas/core/shell/mirrorDump';
+import { DumpCache } from '@aperas/core/shell/dumpCache';
+import { LiveBlockCounts } from '@aperas/core/shell/liveCounts';
+import { warmUp } from './warmUp';
+import { stampIfUnstamped } from '@aperas/core/storedShape';
 import { skippedDocuments } from '@aperas/core/shell/mirrorLoad';
 import { documentsText } from '@aperas/core/shell/mirrorFiles';
 import type { GraphName } from '@aperas/core/apeironNgn/interface';
 import type { GraphSettings } from '@aperas/core/graphConfig';
-import { computeFileHash } from '@aperas/core/artifacts';
+import { divergedFiles, stampBytes, stampOfFile, stampOfWrite, type Stamps } from './mirrorStamps';
 import { sweepTombstones, tombstoneVacuousContainers, wrap, type TreeNode } from '@aperas/core/shell/node';
 import { checkLinkIntegrity, repairLinkIntegrity, startWriteWatch, countLiveBlocks, type WriteCheck } from '@aperas/core/shell/linkIntegrity';
-import { defaultMirrorOf, graphSettingsOf, graphsOfProject, resolveEffectiveThreadSizeCap, resolveProjectConfig } from '@aperas/core/graphConfig';
+import { defaultMirrorOf, graphSettingsOf, graphsOfProject, resolveEffectiveThreadSizeCap, resolveProjectConfig, resolveServiceSettings } from '@aperas/core/graphConfig';
 import { getRunDir, getLockPath, getSocketPath, markReady, clearLock, readLock, writeToken, resolveHttpPort, writeMirrorLock, mirrorLockStanding, mirrorLockStaleReason, clearMirrorLock, mirrorLockPath } from './serviceLock';
 import { projectIdentityOf } from './serviceClient';
 import { PerfAccount, perfDirOf } from './perfAccount';
+import { OpTrace, type TraceIds } from './perfTrace';
 import { computeCodeFingerprint } from './codeVersion';
 import { readCliVersion } from '../cliVersion';
 import { encodeMessage, decodeMessage, clientRefusal, CONFLICT_RESOLUTION_HINT, START_ANYWAY_ENV, PROTOCOL, STORED_SHAPE, SERVICE_OPS, type PingResult, type ServiceEnvelope, type ServiceIdentity, type ServiceRequest, type ServiceResponse } from './serviceProtocol';
@@ -97,6 +101,7 @@ import { runResolve } from '../kgResolve';
 import { runInsert } from '../kgInsert';
 import { runUpdate } from '../kgUpdate';
 import { runRemove } from '../kgRemove';
+import { runRevive } from '../kgRevive';
 import { runRetype } from '../kgRetype';
 import { runProject } from '../kgProject';
 import { runTree } from '../kgTree';
@@ -107,36 +112,17 @@ import { runProfileCreate, runProfileList, runProfileRemove, runProfileCreateVie
 
 const IDLE_TIMEOUT_MS = 30 * 60_000;
 
-type Stamps = Record<string, string | null>;
-
-/** Content hash of one managed `.jsonld` file, or `null` if it doesn't exist yet (a fresh
- *  `.state/` before anything's ever been unfolded). Used to detect an external write to the
- *  mirror — the dump writes each file whole, a blind full-file replace and not a merge,
- *  so overwriting a file that changed on disk since this process last read it would silently
- *  destroy whatever landed there (another process's `git pull`, a hand-edit). */
-function fileHash(path: string, size?: { bytes: number }): string | null {
-  if (!existsSync(path)) return null;
-  const text = readFileSync(path, 'utf-8');
-  if (size) size.bytes += Buffer.byteLength(text);
-  return computeFileHash(text);
-}
-
 /** The files of the mirror that one graph's flush writes, from the mapping. */
 function mirrorFilesOf(db: Db, root: string, graph: GraphName): string[] {
   return db.mapping.filter((m) => m.graph === graph).map((m) => resolve(root, m.file));
 }
 
-/** The stamps of files, keyed by the path of the file; `size`, when given, takes the bytes of the files read. */
-function stampAll(files: readonly string[], size?: { bytes: number }): Stamps {
+/** The stamps of files as they are on disk, keyed by the path of the file (`mirrorStamps.ts`). The dump writes each file whole, a blind full-file replace and not a merge,
+ *  so overwriting a file that changed on disk since this process last read it would silently destroy whatever landed there (another process's `git pull`, a hand-edit). */
+function stampAll(files: readonly string[]): Stamps {
   const stamps: Stamps = {};
-  for (const file of files) stamps[file] = fileHash(file, size);
+  for (const file of files) stamps[file] = stampOfFile(file);
   return stamps;
-}
-
-/** Which of `files` no longer match their last-known stamp — empty when nothing external touched
- *  the mirror since this process last read or wrote it, regardless of how long ago that was. */
-function diverged(files: readonly string[], known: Stamps): string[] {
-  return files.filter((file) => fileHash(file) !== known[file]);
 }
 
 /** Durable fallback for events that matter after the fact but would otherwise only ever reach
@@ -252,6 +238,10 @@ export function main(): void {
 
   const opened = timedPass('load', () => openDb(contentDir, settings, project.configPath), 'start');
   let store: Db = opened.db;
+  /** The serialized documents of the store's files (`dumpCache.ts`): a flush serializes again only what was written since the last one. Made again with each store. */
+  let dumpCache = new DumpCache(store.engine);
+  /** The count of live blocks of each document of the threads graph (`liveCounts.ts`), taken once and moved by each write: the `threadSize` warning reads it. Made again with each store. */
+  let liveCounts = new LiveBlockCounts(store);
   const bootRefusal = loadRefusal(opened.load);
   if (bootRefusal !== undefined && !startAnyway) {
     logService(`[ApeironNgn service] Loaded ${opened.load.documents + opened.load.embedded} record(s) from ${contentDir}.`);
@@ -293,12 +283,16 @@ export function main(): void {
     }
   };
   stampGraphs();
+  const tombstoneGraceSeconds = resolveServiceSettings().tombstoneGraceSeconds.value;
+  logService(`[ApeironNgn service] Tombstone window: ${tombstoneGraceSeconds} s.`);
   const threadSizeCap = resolveEffectiveThreadSizeCap();
   logService(`[ApeironNgn service] Thread size cap: ${threadSizeCap} blocks.`);
 
   // Standing result of the last corpus-wide link-integrity sweep (startup/reload), attached to every
   // response the same way the conflicts are — see `serviceProtocol.ts#ServiceResponse`.
   let linkWarning: string | null = null;
+  /** The trace of the operation running, while the detail log is on (`handle`); `checkedWrite` adds what the write created to it. */
+  let opTrace: OpTrace | undefined;
 
   /** The conflicts as a response carries them: `content` is those of the content mirrors (each text names its graph), `state` those of the two legacy graphs. Recorded at the service level, rather than only thrown to whichever
    *  single request happened to hit it: the timers hit `flushGraph` too, with no request behind them to surface an error to — without this, a conflict the *timer*
@@ -320,7 +314,8 @@ export function main(): void {
   function sweeps(): { tombstoned: number; pruned: number } {
     return timedPass('tombstoneGc', () => {
       const { tombstoned } = tombstoneVacuousContainers(store);
-      const { pruned } = sweepTombstones(store);
+      // the grace window: a tombstone stamped within it stays (the cutoff is made once for the call; 0 deletes at once)
+      const { pruned } = sweepTombstones(store, tombstoneGraceSeconds > 0 ? new Date(Date.now() - tombstoneGraceSeconds * 1000).toISOString() : undefined);
       return { tombstoned, pruned };
     });
   }
@@ -348,15 +343,24 @@ export function main(): void {
     return result;
   }
 
-  /** Writes the files of one graph of the mapping, whole. The graphs of the whole mapping are read
-   *  across: a node's container may be in a graph whose files are not written now. */
+  /** Writes the files of one graph of the mapping, whole, from the cache of serialized documents: the bytes `dumpMirror` writes. The graphs of the whole mapping are read
+   *  across: a node's container may be in a graph whose files are not written now. A directory written into that has no `storedShape` gets the current one, as `dumpMirror` does. */
   function writeGraph(graph: GraphName): void {
     const began = performance.now();
-    dumpMirror(store.engine, contentDir, store.mapping, (m) => m.graph === graph);
-    // The stamps are read from the files just written, which gives the size of the flush at no further read.
-    const size = { bytes: 0 };
-    stamps.set(graph, stampAll(mirrorFilesOf(store, contentDir, graph), size));
-    perf.flushed(graph, performance.now() - began, size.bytes);
+    const written: Stamps = {};
+    let bytes = 0;
+    for (const { kind, file } of store.mapping.filter((m) => m.graph === graph)) {
+      const path = resolve(contentDir, file);
+      const text = dumpCache.text(graph, kind);
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, text);
+      stampIfUnstamped(dirname(path));
+      // The stamp is the hash of the text just written and the facts of the file the write left; nothing is read back.
+      written[path] = stampOfWrite(path, text);
+      bytes += stampBytes(written[path]!);
+    }
+    stamps.set(graph, written);
+    perf.flushed(graph, performance.now() - began, bytes);
     store.changed.delete(graph);
     conflicts.set(graph, null);
   }
@@ -367,7 +371,7 @@ export function main(): void {
    *  mutation stays pending in memory (the graph still written) for the caller to resolve and retry. */
   function flushGraph(graph: GraphName): void {
     if (!store.changed.has(graph)) return;
-    const bad = diverged(mirrorFilesOf(store, contentDir, graph), stamps.get(graph) ?? {});
+    const bad = divergedFiles(mirrorFilesOf(store, contentDir, graph), stamps.get(graph) ?? {});
     if (bad.length > 0) {
       // A file is named relative to the directory of its graph; a project graph (the threads graph, the views graph) and one of several content mirrors are named by their id too, since the name of a kind file alone is no place.
       const directory = store.settings.find((g) => g.graph === graph)!.directory;
@@ -425,7 +429,7 @@ export function main(): void {
     if (check.introduced.length > 0) out = { ...out, linkBreakage: check.introduced };
     for (const owner of check.owners) {
       if (!isThreadScoped(store, owner)) continue;
-      const count = countLiveBlocks(store, owner);
+      const count = liveCounts.count(owner) ?? countLiveBlocks(store, owner);
       if (count > threadSizeCap) {
         const artifactPath = (wrap(store, owner) as unknown as TreeNode).toDisplayPath();
         out = { ...out, threadSize: { count, cap: threadSizeCap, artifactPath } };
@@ -438,7 +442,12 @@ export function main(): void {
   /** Runs a mutating op under the write layer's record of what it changes, and checks the write: the op's result with what the write broke attached. A check that fails never fails the write. `flush` runs between the two, as the write's own flush always has. */
   function checkedWrite<T extends object>(run: () => T, flush: boolean): T {
     const watch = startWriteWatch(store);
-    const { value, touched } = store.write.record(run, watch.before);
+    // While an operation is traced (`perfTrace.ts`), the nodes that were there before the write are kept, so that what it created is the rest of what it touched.
+    const trace = opTrace;
+    const existed = new Set<string>();
+    const before = trace === undefined ? watch.before : (id: string, how: Parameters<typeof watch.before>[1]) => { existed.add(id); watch.before(id, how); };
+    const { value, touched } = store.write.record(run, before);
+    if (trace !== undefined) { try { trace.created(touched, existed); } catch { /* a trace never fails a write */ } }
     if (flush) flushAll();
     let check: WriteCheck | null = null;
     try { check = watch.finish(touched); } catch { check = null; }
@@ -495,6 +504,10 @@ export function main(): void {
     }
     const old = store;
     store = result.db;
+    dumpCache.dispose();
+    dumpCache = new DumpCache(store.engine);
+    liveCounts.dispose();
+    liveCounts = new LiveBlockCounts(store);
     const freed = closeDb(old);
     stampGraphs();
     acceptLoad(result, false);
@@ -591,12 +604,19 @@ export function main(): void {
   async function handle(req: ServiceRequest): Promise<unknown> {
     const began = performance.now();
     let ok = false;
+    // The nodes the operation acts on, for its line of `perf.jsonl` (`perfTrace.ts`), only while that file is written. A trace that cannot be made never fails the operation.
+    let trace: OpTrace | undefined;
+    if (perf.detailOn) { try { trace = new OpTrace(store, req); } catch { trace = undefined; } }
+    opTrace = trace;
     try {
       const result = await dispatch(req);
       ok = true;
       return result;
     } finally {
-      perf.op(req.op, performance.now() - began, ok);
+      opTrace = undefined;
+      let ids: TraceIds | undefined;
+      try { ids = trace?.finish(store); } catch { ids = undefined; }
+      perf.op(req.op, performance.now() - began, ok, ids);
     }
   }
 
@@ -678,6 +698,10 @@ export function main(): void {
       case 'remove': {
         if (req.reload) reloadStore();
         return checkedWrite(() => runRemove(store, req), !!req.flush);
+      }
+      case 'revive': {
+        if (req.reload) reloadStore();
+        return checkedWrite(() => runRevive(store, req), !!req.flush);
       }
       // Same scoped link-integrity check every other mutating op gets: a retype rewrites `.type`/
       // `.title` and can drop a type-specific prop, but never `.links` — so anything this sweep
@@ -892,6 +916,12 @@ export function main(): void {
     corpusLinkSweep('startup');
     perf.pass('startupSweep', Date.now() - began);
     logService(`[ApeironNgn service] Startup link-integrity sweep done in ${Date.now() - began} ms.`);
+    // The write path is run once on a throwaway store (`warmUp.ts`), so that the first write of a user does not pay the JIT of it. It touches nothing of the project.
+    if (process.env.APERAS_TEST_NO_WARMUP !== '1') {
+      const warmed = warmUp();
+      perf.pass('warmUp', warmed.ms);
+      logService(`[ApeironNgn service] Write path warmed in ${Math.round(warmed.ms)} ms${warmed.error === undefined ? '' : ` (stopped by: ${warmed.error})`}.`);
+    }
   }
 
   function listenOnSocket(): void {

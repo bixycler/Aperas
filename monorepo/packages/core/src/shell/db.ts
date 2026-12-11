@@ -146,6 +146,8 @@ export function openDb(root: string, settings: readonly GraphSettings[] = defaul
   const load = loadMirror(db.engine, root, db.mapping, options);
   const duplicates = db.maps.rebuild();
   db.anchors.rebuild();
+  // The reverses the loaded graphs hold pairs of are built now, graph by graph and by the schema alone, and not by the first request that reads or writes the field (13 to 22 ms each).
+  for (const graph of db.graphs) db.engine.buildReverses(graph);
   const underivable = warningOfUnderivable(db);
   return { db, load, warnings: [...load.warnings, ...(underivable === undefined ? [] : [underivable]), ...duplicates.map(warningOfDuplicate)], duplicates };
 }

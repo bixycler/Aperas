@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""Detect drift between the skill file and what the graph has recorded about it.
+"""Detect drift between the skill files and what the graph has recorded about them.
+
+The files are the four `SKILL.md` files and the references of the base skill
+(`aperas/references/*.md`), which count as one text against one record.
 
 `SKILL.md` is a *generative* projection of the `aperas-skill` concern, not a
 mechanical one: no command serializes design into it, so unlike an
@@ -17,8 +20,8 @@ A third check runs in every mode: each skill's `Status:` line must carry the
 same version as the newest recorded delta (or the snapshot, when there are no
 deltas). The versions compare as tuples with trailing zeros trimmed, so v4 equals
 v4.0; a `Status:` line ahead of the graph's record is a finding as well as one
-behind it. Only the four skill files the checker already receives are read, and
-only a line that begins `Status: **vN**`.
+behind it. Every file the checker receives is read (the four `SKILL.md` files and the
+files under `aperas/references/`), and only a line that begins `Status: **vN**`.
 
 Exit status: nonzero (1) when any check in the modes that ran has a finding — a
 Status mismatch, an ADDED-but-unrecorded unit, or a DROPPED-unaccounted item. The
@@ -104,10 +107,19 @@ def find_skill_files() -> list[Path]:
     skills_dir = Path(__file__).resolve().parents[2]
     files = [skills_dir / "aperas" / "SKILL.md"]
     files += sorted(skills_dir.glob("aperas-*/SKILL.md"))
+    # The references of the base skill are read like its SKILL.md: their units and Status line are checked too.
+    files += sorted((skills_dir / "aperas" / "references").glob("*.md"))
     missing = [f for f in files if not f.is_file()]
     if missing:
         sys.exit(f"missing skill file(s): {', '.join(str(f) for f in missing)}")
     return files
+
+
+def label_of(path: Path) -> str:
+    """How a finding names a file: the skill's directory for a SKILL.md, `skill/references/file` for a reference."""
+    if path.name == "SKILL.md":
+        return path.parent.name
+    return f"{path.parent.parent.name}/{path.parent.name}/{path.stem}"
 
 
 def norm(text: str) -> str:
@@ -220,12 +232,12 @@ def status_findings(skills: list[Path], roots: list[tuple[str, str]]) -> tuple[t
     for s in skills:
         m = STATUS_RE.search(s.read_text())
         if not m:
-            found.append(f"{s.parent.name}: no `Status: **vN**` line")
+            found.append(f"{label_of(s)}: no `Status: **vN**` line")
             continue
         ver = tuple(int(x) for x in m.group(1).split("."))
         if trimmed(ver) != trimmed(newest):
             side = "ahead of" if trimmed(ver) > trimmed(newest) else "behind"
-            found.append(f"{s.parent.name}: Status v{m.group(1)} is {side} the newest recorded v{'.'.join(map(str, newest))}")
+            found.append(f"{label_of(s)}: Status v{m.group(1)} is {side} the newest recorded v{'.'.join(map(str, newest))}")
     return newest, found
 
 
@@ -254,7 +266,7 @@ def file_units(path: Path) -> list[tuple[str, str]]:
             para = re.sub(r"^\s*(?:[-*+]|\d+\.)\s+(?:\[[ xX]?\]\s+)?", "", para, flags=re.M)
             para = norm(re.sub(r"```\w*", "", para))  # fences match the stripped graph side
             if len(para) > 40:  # skip stubs: headings-only, one-liners, fence edges
-                units.append((f"{path.parent.name}: {heading}", para))
+                units.append((f"{label_of(path)}: {heading}", para))
     return units
 
 

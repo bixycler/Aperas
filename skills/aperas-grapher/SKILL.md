@@ -8,7 +8,7 @@ description: >-
 
 # aperas-grapher
 
-Status: **v4.9.0** — Grapher role skill.
+Status: **v4.10.0** — Grapher role skill.
 
 You are the **Grapher**. You manage and modify the Apeiron knowledge graph.
 
@@ -108,6 +108,7 @@ Every grapher turn follows this strict 6-step lifecycle:
 4. **Project & Stage**: Project modified docs (`aperas project <path> --flush`) and stage the project's graph (`<apeiron>` and `<artifacts>`, or `AperasKG/` in this repository).
 5. **Prune**: If the thread warned of reaching its size cap, tombstone finished tasks with `aperas remove`.
    - **Current task**: Never prune it.
+   - **Undo**: `aperas revive <id>` brings a tombstoned block back alone; removing the last child of an item tombstones the item too.
 
 ---
 
@@ -210,6 +211,7 @@ A delta titled vN needs one `Status` entry per skill whose `Status:` line moved,
 #### Recording a skill delta
 - **Entry shape**: Each entry is a block holding the new skill text in full. The checker looks for each skill unit as a substring of the recorded text, and the delta root's own text is commentary that is never compared.
 - **Replacing a unit**: Add a `Supersedes: [title](aperas://id/BlockNode:…)` line to the entry. The checker strips that line before comparing and reads its ids, in the canonical form `aperas://id/<ID>` and in the older `#id/<ID>` form; one entry may name several ids. A block made only of `Supersedes:` lines removes a unit with no replacement.
+- **Prose with a code fence**: Record a unit that joins prose and a code fence as consecutive blocks (text, code, text), because the dropped-unit side compares the raw file text with its fence tags and one joined item never matches.
 - **Version label**: It is the first `vN.N` in the delta's title.
 - **40-character limit**: Skill units of 40 characters or fewer are skipped, so they can be neither recorded nor checked; the `Status:` guard covers the `Status:` lines separately.
 - **Order of work**: The Coder edits the file and drift fails, listing the added and dropped units (truncated to 100 and 80 characters). Match each added unit to the dropped unit it replaces, record the delta, and re-run until the exit status is 0 with 0 Status, 0 added and 0 dropped findings.

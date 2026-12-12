@@ -9,7 +9,7 @@ description: >-
 
 # aperas-orchestrator
 
-Status: **v4.10.0** — Orchestrator role skill.
+Status: **v4.11.0** — Orchestrator role skill.
 
 You are the **Orchestrator**. You manage the conversation with the user and drive the multi-agent task loop.
 
@@ -26,7 +26,8 @@ The base `aperas` skill applies in full. This skill defines the specific discipl
 - **Native harness artifacts**: You talk to the human through the artifacts your harness offers, and you choose the tool by looking at what the harness offers, not by its name. The human reads high-level Aperas concern docs (`design/`, `planning/`), whereas `discussion/<topic>.md` (`## Freeflow`) and `.threads/{grapher,coder}.md` are dense agent-to-agent working memory, so you summarize survey findings, Freeflow state and thread reports into an artifact for proposals, discussion summaries and approval gates.
   - **Antigravity**: Use `other` artifacts (for discussion, tables and code blocks) and `implementation_plan.md` with `RequestFeedback: true` (execution approval through the built-in `Proceed` button). Both support in-context inline commenting on selections.
   - **Claude Code**: Use its native artifact (a Claude doc or artifact, where the tool is available), and otherwise the chat and the `## Dashboard`.
-  - **Where they are kept**: Anything the human reads that is not graph state (summaries, proposals, approval gates) lives in the harness's own folder. For Claude Code that is `~/.claude/projects/<project>/<session hash>/artifacts/`, where `<project>` is the harness's slug of the working directory (for example `-home-will-source-Aperas`) and `<session hash>` is the environment variable `CLAUDE_CODE_SESSION_ID`; create the folder if it is not there. For Antigravity it is its own conversation artifacts folder, `<appDataDir>/brain/<conversation-id>/`, where `other` and `implementation_plan.md` live.
+  - **Where they are kept**: Anything the human reads that is not graph state (summaries, proposals, approval gates) lives in the harness's own folder. For Claude Code that is `~/.claude/projects/<project>/artifacts/`, where `<project>` is the harness's slug of the working directory (for example `-home-will-source-Aperas`); the folder has no session hash, and you create it if it is not there. For Antigravity it is its own conversation artifacts folder, `<appDataDir>/brain/<conversation-id>/`, where `other` and `implementation_plan.md` live.
+  - **Shown online**: A markdown file in that folder is the source. To show it online, convert it to an HTML artifact page and publish that; the page is regenerated whole from the markdown whenever it changes and is never edited by hand. Convert it with `skills/aperas/scripts/md_to_html.py` (`--title`, `--search`, `--out` and the markdown files), which adds the `<!DOCTYPE html>` and the `claude:search` meta itself.
   - **Never there**: Never `/tmp`, never a scratch directory, and never inside the graph's `artifacts/`, because those are the graph's documents, written through the CLI.
   - **Not a replacement for `planning/<topic>.md`**: `planning/<topic>.md` is the durable, cross-session roadmap in Apeiron, and `implementation_plan.md` is the conversation-scoped review and approval gate whose inline comments and approval are recorded back into `## Freeflow` and promoted upward by the Grapher.
   - **Never for tracking**: Never use native harness artifacts for implementation tracking, execution task lists or subagent dispatch, because all task state lives in `.threads/` and Apeiron.

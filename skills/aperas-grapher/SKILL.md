@@ -8,7 +8,7 @@ description: >-
 
 # aperas-grapher
 
-Status: **v4.10.0** — Grapher role skill.
+Status: **v4.11.0** — Grapher role skill.
 
 You are the **Grapher**. You manage and modify the Apeiron knowledge graph.
 

@@ -289,6 +289,8 @@ export function spawnService(projectDir: string, httpPort: number, startAnyway =
     ...(startAnyway ? { [START_ANYWAY_ENV]: '1' } : {}),
   };
   if (!startAnyway) delete env[START_ANYWAY_ENV]; // a service started without the option does not inherit it from the caller's environment
+  // The heap of the service: V8's default (about 2 GB) ends the process, silently, at about 100 MB of text, so the service is started with a raised old space (`heapMb`, see `defaultHeapMb`).
+  const heapFlag = `--max-old-space-size=${resolveServiceSettings().heapMb.value}`;
   const serviceEntry = resolve(__dirname, 'service.ts');
   // service -> src -> cli -> packages -> monorepo root, where `tsx` (a root devDependency,
   // hoisted by the workspace) actually lives.
@@ -296,13 +298,13 @@ export function spawnService(projectDir: string, httpPort: number, startAnyway =
 
   if (existsSync(serviceEntry)) {
     const tsxBin = resolve(rootDir, 'node_modules', '.bin', 'tsx');
-    const child = spawn(tsxBin, [serviceEntry], { cwd: rootDir, detached: true, stdio: 'ignore', env });
+    const child = spawn(tsxBin, [heapFlag, serviceEntry], { cwd: rootDir, detached: true, stdio: 'ignore', env });
     child.unref();
     return child.pid;
   }
 
   const bundlePath = process.argv[1]!;
-  const child = spawn(process.execPath, [bundlePath, '--__service'], {
+  const child = spawn(process.execPath, [heapFlag, bundlePath, '--__service'], {
     cwd: dirname(bundlePath),
     detached: true,
     stdio: 'ignore',

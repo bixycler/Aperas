@@ -15,4 +15,5 @@ export default defineSuite(import.meta.url, [
   '../service/projectHandoff.test.ts',
   '../service/graceWindow.test.ts',
   '../service/settings.test.ts',
+  '../service/socketModes.test.ts',
 ], 29);

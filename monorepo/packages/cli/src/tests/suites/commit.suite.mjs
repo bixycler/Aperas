@@ -57,6 +57,7 @@ export default defineSuite(import.meta.url, [
   '../mirror/files.test.ts',
   '../mirror/dumpCache.test.ts',
   '../mirror/settings.test.ts',
+  '../mirror/heapSetting.test.ts',
   '../mirror/callerDirectory.test.ts',
   '../mirror/graphOfPath.test.ts',
   '../mirror/alias.test.ts',

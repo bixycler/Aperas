@@ -17,7 +17,7 @@
  */
 
 import { existsSync, readFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { tmpdir, totalmem } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { isGraphName } from './apeironNgn/graphName';
 
@@ -102,6 +102,8 @@ export interface ProjectConfig {
   perfLog?: boolean;
   /** The grace window of the sweep in seconds (a tombstone younger than it is kept); undefined when the config does not set it, which is `DEFAULT_TOMBSTONE_GRACE_SECONDS`. 0 deletes at once. */
   tombstoneGraceSeconds?: number;
+  /** The old-space heap of the service process in MB (`--max-old-space-size`); undefined when the config does not set it, which is `defaultHeapMb()`. */
+  heapMb?: number;
   /** The port of the service's HTTP listener; undefined when the config does not set it. */
   httpPort?: number;
   /** The run directory of the service, absolute (a relative value is taken from the config's directory); undefined when the config does not set it. */
@@ -132,6 +134,14 @@ function readTombstoneGraceSeconds(raw: Record<string, unknown>, configPath: str
   if (raw.tombstoneGraceSeconds === undefined) return undefined;
   const v = raw.tombstoneGraceSeconds;
   if (typeof v !== 'number' || !Number.isFinite(v) || v < 0) throw new Error(`${configPath}: "tombstoneGraceSeconds" must be a number of seconds, zero or more, not ${JSON.stringify(v)}`);
+  return v;
+}
+
+/** `heapMb` as a config may set it: a whole number of MB, 256 or more, or absent. Anything else is an error that names the file. */
+function readHeapMb(raw: Record<string, unknown>, configPath: string): number | undefined {
+  if (raw.heapMb === undefined) return undefined;
+  const v = raw.heapMb;
+  if (typeof v !== 'number' || !Number.isInteger(v) || v < MIN_HEAP_MB) throw new Error(`${configPath}: "heapMb" must be a whole number of MB, ${MIN_HEAP_MB} or more, not ${JSON.stringify(v)}`);
   return v;
 }
 
@@ -308,7 +318,7 @@ export function readProjectConfig(configPath: string): ProjectConfig {
     ? undefined
     : (typeof raw.parent === 'string' ? (isUrl(raw.parent) ? raw.parent : resolve(projectDir, raw.parent)) : (() => { throw new Error(`${configPath}: "parent" must be a path or a URL, not ${JSON.stringify(raw.parent)}`); })());
   const threadSizeCap = typeof raw.threadSizeCap === 'number' ? raw.threadSizeCap : undefined;
-  return { configPath, projectDir, projectId, name, mirrors, threads, views, defaultGraph, parent, threadSizeCap, perfLog: readPerfLog(raw, configPath), tombstoneGraceSeconds: readTombstoneGraceSeconds(raw, configPath), httpPort: readHttpPort(raw, configPath), runtimeDir: readRuntimeDir(raw, configPath) };
+  return { configPath, projectDir, projectId, name, mirrors, threads, views, defaultGraph, parent, threadSizeCap, perfLog: readPerfLog(raw, configPath), tombstoneGraceSeconds: readTombstoneGraceSeconds(raw, configPath), heapMb: readHeapMb(raw, configPath), httpPort: readHttpPort(raw, configPath), runtimeDir: readRuntimeDir(raw, configPath) };
 }
 
 /**
@@ -364,7 +374,7 @@ export function resolveEffectiveThreadSizeCap(startDir?: string): number {
 }
 
 // -- The settings of the service (design/packaging.md, "Settings of the service") ------------------------------------------------------------------------
-// `httpPort`, `runtimeDir` and `tombstoneGraceSeconds`, each read with one precedence: the environment, then the config the walk-up finds, then the default.
+// `httpPort`, `runtimeDir`, `tombstoneGraceSeconds` and `heapMb`, each read with one precedence: the environment, then the config the walk-up finds, then the default.
 
 /** The built-in port of the HTTP listener when nothing sets one: it spells "apeo" on a phone keypad, as the dev ports of `packages/web/vite.config.ts` spell "aper" and "apei". */
 export const DEFAULT_HTTP_PORT = 2736;
@@ -375,6 +385,21 @@ export const RUNTIME_DIR_ENV = 'APERAS_RUNTIME_DIR';
 /** The built-in grace window of the sweep, in seconds (24 hours): a tombstone younger than it survives the sweep, so that a removal can be revived. 0 keeps the immediate delete. */
 export const DEFAULT_TOMBSTONE_GRACE_SECONDS = 86_400;
 export const TOMBSTONE_GRACE_ENV = 'APERAS_TOMBSTONE_GRACE_SECONDS';
+export const HEAP_MB_ENV = 'APERAS_HEAP_MB';
+/** The smallest heap a setting may name, in MB. */
+export const MIN_HEAP_MB = 256;
+/** The floor of the built-in heap, in MB: about the default of V8 on a machine of a few GB. */
+export const HEAP_FLOOR_MB = 2048;
+/** The cap of the built-in heap, in MB: the survey of the scale held 150 MB of text at about 4 GB, and the engine's format wall is near 205 MB of text in one graph, so 8 GB is room enough. */
+export const HEAP_CAP_MB = 8192;
+/** The share of the machine's memory the built-in heap takes. */
+export const HEAP_SHARE = 0.5;
+
+/** The built-in heap of the service process in MB for a machine of `totalMemBytes`: `HEAP_SHARE` of it, never under `HEAP_FLOOR_MB` and never over `HEAP_CAP_MB`. */
+export function defaultHeapMb(totalMemBytes: number = totalmem()): number {
+  const share = Math.floor((totalMemBytes / (1024 * 1024)) * HEAP_SHARE);
+  return Math.min(HEAP_CAP_MB, Math.max(HEAP_FLOOR_MB, share));
+}
 
 /** Where the value of one setting came from: `environment` (the variable named in `source`), `config` (the file named in `source`) or `default` (`source` says what the default was made of). */
 export interface SettingSource<T> {
@@ -388,6 +413,8 @@ export interface ServiceSettings {
   runtimeDir: SettingSource<string>;
   /** The grace window of the sweep, in seconds. */
   tombstoneGraceSeconds: SettingSource<number>;
+  /** The old-space heap the service process is started with, in MB. */
+  heapMb: SettingSource<number>;
   /** The config the settings were read from. */
   configPath: string;
   /** The project: its id (which names the default run directory) and its name (which a UI shows). */
@@ -431,7 +458,13 @@ export function resolveServiceSettings(startDir?: string): ServiceSettings {
   if (envGrace?.trim() && Number.isFinite(parsedGrace) && parsedGrace >= 0) tombstoneGraceSeconds = { value: parsedGrace, via: 'environment', source: TOMBSTONE_GRACE_ENV };
   else if (config.tombstoneGraceSeconds !== undefined) tombstoneGraceSeconds = { value: config.tombstoneGraceSeconds, via: 'config', source: config.configPath };
   else tombstoneGraceSeconds = { value: DEFAULT_TOMBSTONE_GRACE_SECONDS, via: 'default', source: `the built-in ${DEFAULT_TOMBSTONE_GRACE_SECONDS}` };
-  return { httpPort, runtimeDir, tombstoneGraceSeconds, configPath: config.configPath, projectId: config.projectId, name: config.name };
+  let heapMb: SettingSource<number>;
+  const envHeap = process.env[HEAP_MB_ENV];
+  const parsedHeap = Number(envHeap);
+  if (envHeap?.trim() && Number.isInteger(parsedHeap) && parsedHeap >= MIN_HEAP_MB) heapMb = { value: parsedHeap, via: 'environment', source: HEAP_MB_ENV };
+  else if (config.heapMb !== undefined) heapMb = { value: config.heapMb, via: 'config', source: config.configPath };
+  else heapMb = { value: defaultHeapMb(), via: 'default', source: `${HEAP_SHARE * 100}% of ${Math.floor(totalmem() / (1024 * 1024))} MB of memory, between ${HEAP_FLOOR_MB} and ${HEAP_CAP_MB}` };
+  return { httpPort, runtimeDir, tombstoneGraceSeconds, heapMb, configPath: config.configPath, projectId: config.projectId, name: config.name };
 }
 
 // -- The graphs of the shell (design/core.md, "Addressing"; design/packaging.md, "The project graphs") ----------------------------------------------------

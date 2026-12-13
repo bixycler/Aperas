@@ -12,7 +12,7 @@
  * the same graph). Who holds a mirror, and whether the lock is stale, is read from the runtime lock of the run directory the mirror lock names.
  */
 
-import { existsSync, mkdirSync, openSync, writeSync, closeSync, writeFileSync, readFileSync, unlinkSync, realpathSync } from 'node:fs';
+import { existsSync, mkdirSync, statSync, chmodSync, openSync, writeSync, closeSync, writeFileSync, readFileSync, unlinkSync, realpathSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { resolve, join, dirname, basename } from 'node:path';
 import { resolveServiceSettings, STATE_DIRECTORY } from '@aperas/core/graphConfig';
@@ -86,10 +86,20 @@ export function resolveHttpPort(): number {
   return resolveServiceSettings().httpPort.value;
 }
 
-function ensureRunDir(): void {
+/** Makes the run directory owner-only: created at 0700, and a directory that already exists with a wider mode (one an older service made) is tightened to it. The lock, the token, the log and the socket
+ *  inside it follow the directory, so no other user can reach them. A directory that is not ours to chmod (EPERM) is left, and the files in it keep their own modes. */
+export function ensureRunDir(): void {
   const dir = getRunDir();
-  if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
+  if (!existsSync(dir)) mkdirSync(dir, { recursive: true, mode: RUN_DIR_MODE });
+  try {
+    if ((statSync(dir).mode & 0o777) !== RUN_DIR_MODE) chmodSync(dir, RUN_DIR_MODE);
+  } catch (err: any) {
+    if (err.code !== 'EPERM') throw err;
+  }
 }
+
+export const RUN_DIR_MODE = 0o700;
+export const SOCKET_MODE = 0o600;
 
 export const RUNTIME_LOCK_NAME = 'apeironngn.lock';
 

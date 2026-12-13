@@ -70,7 +70,7 @@ Markdown piped into `aperas insert <parent-id> [--after <anchor-id>]` parses int
 ## Moving a Node (`insert` with No Body)
 `aperas insert <node-id> --after <anchor-id>` (or `--before <anchor-id>`) with no body moves the existing node next to the anchor, keeping its ID, backlinks and history; the anchor's parent becomes the node's new parent:
 ```bash
-aperas insert <node-id> --after <anchor-id> --flush < /dev/null
+aperas insert <node-id> --after <anchor-id> < /dev/null
 ```
 - **Close standard input**: A move reads standard input to its end before acting, and a harness can leave standard input open, so a move without `< /dev/null` can wait on it indefinitely.
 - **`< /dev/null` is for a move only**: Never put it on an insert that has a body or a pipe. The redirect replaces the pipe, the body is empty and the CLI takes the insert for a move, so the content is never inserted:
@@ -79,7 +79,7 @@ aperas insert <node-id> --after <anchor-id> --flush < /dev/null
   cat file | aperas insert <id> </dev/null
 
   # RIGHT: an insert with a body takes the pipe and no redirect
-  cat file | aperas insert <id> --flush
+  cat file | aperas insert <id>
   ```
 
 ---
@@ -89,7 +89,7 @@ aperas insert <node-id> --after <anchor-id> --flush < /dev/null
 - **Unordered Lists**:
   - Pipe bare text **with its bullet marker**:
     ```bash
-    echo "- new item" | aperas insert <parent-id> --after <sibling-id> --flush
+    echo "- new item" | aperas insert <parent-id> --after <sibling-id>
     ```
   - **Never pipe plain text without a bullet**: it parses as a paragraph, breaking the list run.
 
@@ -103,7 +103,7 @@ aperas insert <node-id> --after <anchor-id> --flush < /dev/null
 
 - **Preserving Children with `--text-only`**:
   ```bash
-  echo "updated text" | aperas update <item-id> --text-only --flush
+  echo "updated text" | aperas update <item-id> --text-only
   ```
   `--text-only` updates the item's `.text` (and `.title` if a lead-in exists) while leaving all existing child blocks completely untouched.
   > [!WARNING]
@@ -111,14 +111,14 @@ aperas insert <node-id> --after <anchor-id> --flush < /dev/null
 - **Ordinary text change without `--text-only`**:
   Pipe bare text with **no bullet marker**:
   ```bash
-  echo "updated text" | aperas update <item-id> --flush
+  echo "updated text" | aperas update <item-id>
   ```
   *Note*: Without `--text-only`, this replaces the item's text **and reconciles its children** (tombstoning any unstated child blocks).
 - **Checkboxes**:
   - Marker `- [x]` or `- [ ]` sets checkbox state.
   - Bare `- ` with text (marker-less bullet) **removes an existing checkbox entirely**.
 - **Ordered List Items**:
-  - Use `n.` marker when updating an ordered item (e.g. `echo "1. updated text" | aperas update <item-id> --flush`).
+  - Use `n.` marker when updating an ordered item (e.g. `echo "1. updated text" | aperas update <item-id>`).
   - Updating an item never changes its position in the list (ordered or unordered, its sequence position is preserved). To reorder or renumber, update the parent heading with the complete list.
 - **Deliberately blank text**: A bare `- ` (bullet with nothing after it) clears the item's text while allowing children to be attached.
 - **Title Tracking**: The title updates if text has a bold lead-in (`**Term**: ...`). Without one, title falls back to the item's ID.
@@ -130,7 +130,7 @@ aperas insert <node-id> --after <anchor-id> --flush < /dev/null
 - Calling `aperas update <heading-id>` without `--text-only` reconciles children against piped input. Piping just `## Title` tombstones all existing child blocks!
 - **Always use `--text-only`** when retitling headings:
   ```bash
-  echo "## Corrected Heading" | aperas update <heading-id> --text-only --flush
+  echo "## Corrected Heading" | aperas update <heading-id> --text-only
   ```
   `--text-only` updates `.title` and `.text` while leaving child blocks completely untouched.
 
@@ -150,7 +150,7 @@ aperas retype <ref> --to <type>   # h1..h6, paragraph, listItem, code, blockquot
 - **Single Artifact**:
   ```bash
   git mv old.md new.md
-  aperas ingest <new-path> --track --flush
+  aperas ingest <new-path> --track
   ```
   Rename detection matches by abstract-text equality against tracked nodes whose old path vanished.
 - **Cross-Referencing Docs**: Complete all internal content/heading/path updates first while files remain at old names; verify with `check-links`, then execute `git mv`.
@@ -161,7 +161,7 @@ aperas retype <ref> --to <type>   # h1..h6, paragraph, listItem, code, blockquot
 A piped `echo "..."` silently drops nested double quotes in bash (`"foo "bar" baz"` becomes `foo bar baz`).
 - For content with quotes, write to a temporary file first and pipe via `cat`:
   ```bash
-  cat <temp-file>.md | aperas update <id> --flush
+  cat <temp-file>.md | aperas update <id>
   ```
 
 ---
@@ -212,13 +212,13 @@ Preview commands (`tree`, `unfold`, `backlinks`) display truncated abstracts. To
 aperas show <ref>          # Full record: props, tombstonedAt, parent, children, links, text
 aperas show <ref> --text   # Exact stored text only, undecorated
 ```
-To edit safely: dump `aperas show <ref> --text > edit.txt`, modify what is needed, and `cat edit.txt | aperas update <ref> --flush`.
+To edit safely: dump `aperas show <ref> --text > edit.txt`, modify what is needed, and `cat edit.txt | aperas update <ref>`.
 
 ---
 
 ## `aperas unfold` — Bare vs. `--view`
 - Bare `aperas unfold <ref>`: Read-only peek; does not mutate any view.
-- `aperas unfold <ref> --view <name> --flush`: Adds `<ref>` to `<name>`'s `unfolds` set for persistent rendering in `aperas tree --view <name>`.
+- `aperas unfold <ref> --view <name>`: Adds `<ref>` to `<name>`'s `unfolds` set for persistent rendering in `aperas tree --view <name>`.
 
 ---
 
@@ -232,6 +232,7 @@ Tombstoned nodes and their subtrees are hidden everywhere by default:
 ## Full-Text Search via Raw Store
 Grep the JSON-LD mirror directly for fast, untruncated content search, where `<apeiron>` is the `apeiron` path of a graph in the `graphs` of `aperas.config.json` (here `AperasKG/Apeiron`):
 ```bash
+aperas flush   # the mirror is stale until a flush
 grep -n -C3 '<pattern>' <apeiron>/BlockNode.jsonld
 ```
 Matches are candidate IDs. Always inspect live status via `aperas show <id>`.
@@ -245,7 +246,7 @@ Matches are candidate IDs. Always inspect live status via `aperas show <id>`.
 Use `--view` to bring distant parts of the tree together side by side:
 ```bash
 for doc in issues/a.md discussion/b.md design/c.md; do
-  aperas unfold "$doc" --view comparison-lens --flush
+  aperas unfold "$doc" --view comparison-lens
 done
 aperas tree --view comparison-lens
 ```

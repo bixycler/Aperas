@@ -17,11 +17,11 @@ Commands are `aperas <verb> <args>`. Paths passed to `aperas ingest`/`aperas pro
 
 ## Workflow
 
-1. **Track + ingest.** `aperas ingest <path...> --track --flush`. If it reports a pending removal (some unrelated FolderNode/ArtifactNode it wants to tombstone), don't just answer yes or pass `--force` — check first whether that path still exists on disk somewhere else (e.g. a prior `git mv` to `archive/`). Confirm only once you understand why it thinks the removal is correct.
+1. **Track + ingest.** `aperas ingest <path...> --track`. If it reports a pending removal (some unrelated FolderNode/ArtifactNode it wants to tombstone), don't just answer yes or pass `--force` — check first whether that path still exists on disk somewhere else (e.g. a prior `git mv` to `archive/`). Confirm only once you understand why it thinks the removal is correct.
 
 2. **Verify round-trip fidelity before trusting the ingest.** `aperas project <path> --dry-run` and diff the output against the original file — but strip `<a name='id/BlockNode:...' class='aperas-anchor aperas-id'></a>` anchor tags (and blank-line changes) before comparing. Those are an *expected* addition on projection (see `AperasKG/artifacts/design/linking.md`'s Architecture/Workflows sections), not data loss. The content-only diff should be empty.
 
-3. **Actually project.** `aperas project <path>` (no `--dry-run`) to bake the id-anchors into the file on disk, matching already-migrated docs like `linking.md`. Then `aperas ingest <path> --track --flush` again — a clean pass reports "No artifacts required ingestion", confirming the graph's `fileHash`/`ingestedHash` caught up.
+3. **Actually project.** `aperas project <path>` (no `--dry-run`) to bake the id-anchors into the file on disk, matching already-migrated docs like `linking.md`. Then `aperas ingest <path> --track` again — a clean pass reports "No artifacts required ingestion", confirming the graph's `fileHash`/`ingestedHash` caught up.
 
 4. **Upgrade prose references into real wikilinks, then hand off.** A legacy doc often has plain `../folder/file.md/Slug`-style references pre-dating the graph — these look fine as prose but aren't real `Link`s (see the `aperas` skill's wikilink-syntax item). Fix them per that skill's rules, verify with `aperas backlinks`, then the doc is done being "migrated" — every further edit (a new section, a rename, anything) follows the `aperas` skill's own ongoing editing discipline from here on, not this skill's steps again.
 

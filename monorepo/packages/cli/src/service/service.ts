@@ -49,7 +49,7 @@
 import { createServer, type Socket } from 'node:net';
 import { createServer as createHttpServer } from 'node:http';
 import { performance } from 'node:perf_hooks';
-import { unlinkSync, readFileSync, readdirSync, writeFileSync, existsSync, appendFileSync, mkdirSync } from 'node:fs';
+import { chmodSync, unlinkSync, readFileSync, readdirSync, writeFileSync, existsSync, appendFileSync, mkdirSync } from 'node:fs';
 import { join, resolve, dirname, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { legacyRefusal, legacyWarning } from '@aperas/core/legacyState';
@@ -68,7 +68,7 @@ import { divergedFiles, stampBytes, stampOfFile, stampOfWrite, type Stamps } fro
 import { sweepTombstones, tombstoneVacuousContainers, wrap, type TreeNode } from '@aperas/core/shell/node';
 import { checkLinkIntegrity, repairLinkIntegrity, startWriteWatch, countLiveBlocks, type WriteCheck } from '@aperas/core/shell/linkIntegrity';
 import { defaultMirrorOf, graphSettingsOf, graphsOfProject, resolveEffectiveThreadSizeCap, resolveProjectConfig, resolveServiceSettings } from '@aperas/core/graphConfig';
-import { getRunDir, getLockPath, getSocketPath, markReady, clearLock, readLock, writeToken, resolveHttpPort, writeMirrorLock, mirrorLockStanding, mirrorLockStaleReason, clearMirrorLock, mirrorLockPath } from './serviceLock';
+import { getRunDir, ensureRunDir, SOCKET_MODE, getLockPath, getSocketPath, markReady, clearLock, readLock, writeToken, resolveHttpPort, writeMirrorLock, mirrorLockStanding, mirrorLockStaleReason, clearMirrorLock, mirrorLockPath } from './serviceLock';
 import { projectIdentityOf } from './serviceClient';
 import { PerfAccount, perfDirOf } from './perfAccount';
 import { OpTrace, type TraceIds } from './perfTrace';
@@ -135,8 +135,8 @@ function stampAll(files: readonly string[]): Stamps {
 function logService(message: string): void {
   console.error(message);
   try {
+    ensureRunDir();
     const dir = getRunDir();
-    if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
     appendFileSync(join(dir, 'service.log'), `${new Date().toISOString()} ${message}\n`);
   } catch {
     // best-effort only
@@ -930,7 +930,12 @@ export function main(): void {
     } catch (err: any) {
       if (err.code !== 'ENOENT') throw err;
     }
-    server.listen(socketPath, onReady);
+    // The run directory is 0700, so no other user reaches the socket even while it is made; the socket is then set to 0600 as the bind completes.
+    ensureRunDir();
+    server.listen(socketPath, () => {
+      chmodSync(socketPath, SOCKET_MODE);
+      onReady();
+    });
   }
 
   function onReady(): void {

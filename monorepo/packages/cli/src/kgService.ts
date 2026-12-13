@@ -150,7 +150,7 @@ export const STATUS_EXIT: Record<ServiceState, number> = { ready: 0, starting: 1
 export interface ServiceStatus {
   state: ServiceState;
   /** The two settings of the service as this command resolves them, each with where its value came from (`environment`, `config`, `default`). */
-  settings: { httpPort: SettingSource<number>; runtimeDir: SettingSource<string>; tombstoneGraceSeconds: SettingSource<number> };
+  settings: { httpPort: SettingSource<number>; runtimeDir: SettingSource<string>; tombstoneGraceSeconds: SettingSource<number>; heapMb: SettingSource<number> };
   /** The config this command found by the walk-up from the caller's directory. */
   configPath: string;
   /** The project this command resolved, as real paths: what the lock's identity is compared with for `other`. */
@@ -231,7 +231,7 @@ export async function serviceStatus(): Promise<ServiceStatus> {
   const startedMs = lock ? Date.parse(lock.startedAt) : NaN;
   return {
     state,
-    settings: { httpPort: settings.httpPort, runtimeDir: settings.runtimeDir, tombstoneGraceSeconds: settings.tombstoneGraceSeconds },
+    settings: { httpPort: settings.httpPort, runtimeDir: settings.runtimeDir, tombstoneGraceSeconds: settings.tombstoneGraceSeconds, heapMb: settings.heapMb },
     configPath: project.configPath,
     resolvedProjectId: mine.projectId,
     resolvedPairs: sortedPairs(mine.pairs),
@@ -314,6 +314,7 @@ export function formatStatus(st: ServiceStatus): string {
   detail('project id', st.projectId ?? st.resolvedProjectId);
   for (const pair of st.pairs ?? st.resolvedPairs) detail('graph', showPair(pair));
   detail('tombstone window', `${st.settings.tombstoneGraceSeconds.value} s (${describeSource(st.settings.tombstoneGraceSeconds)})`);
+  detail('heap', `${st.settings.heapMb.value} MB (${describeSource(st.settings.heapMb)}); the value a start gives the service`);
   detail('run directory', `${st.runDir} (${describeSource(st.settings.runtimeDir)})`);
   detail('version', st.version);
   if (st.codeFingerprint !== null) {

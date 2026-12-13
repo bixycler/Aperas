@@ -35,7 +35,7 @@ Every grapher turn follows this strict 6-step lifecycle:
 3. **Record Work and Report in a Single Insert**:
    - Pipe both `- **Work**` and `- **Report**` in a single `insert` command positioned `--after <ask-id>`:
      ```bash
-     cat << 'EOF' | aperas insert <turn-id> --after <ask-id> --flush
+     cat << 'EOF' | aperas insert <turn-id> --after <ask-id>
      - **Work**: <approach in a sentence>
        - **Transcript**: <harness>: <path of your own transcript, or `not found` with what you tried>
        - Subturn 1 (<focus>): <exact details, nodes unfolded/modified, traversal checks, results>
@@ -51,13 +51,13 @@ Every grapher turn follows this strict 6-step lifecycle:
 4. **Zoom Output View**:
    - Re-root your output view onto the newly inserted Report node ID:
      ```bash
-     aperas zoom <report-id> --view <p>-grapher-orchestrator --flush
+     aperas zoom <report-id> --view <p>-grapher-orchestrator
      ```
 
 5. **Project Thread Shadow**:
    - Project the updated thread back to the disk mirror (pipe `echo yes` to handle any overwrite prompts):
      ```bash
-     echo yes | aperas project .threads/grapher.md --flush
+     echo yes | aperas project .threads/grapher.md
      ```
 
 6. **Verify View & Respond**:
@@ -65,8 +65,9 @@ Every grapher turn follows this strict 6-step lifecycle:
      ```bash
      aperas tree --view <p>-grapher-orchestrator
      ```
-   - Stage verified graph mutations in the project's graph, `<apeiron>` and `<artifacts>` from `aperas.config.json`:
+   - Run `aperas flush` once, then stage verified graph mutations in the project's graph, `<apeiron>` and `<artifacts>` from `aperas.config.json`:
      ```bash
+     aperas flush
      git add <apeiron> <artifacts>   # the graph is in the project's repository
      git -C AperasKG add -u          # this repository: AperasKG/ is a repository of its own
      ```
@@ -105,7 +106,7 @@ Every grapher turn follows this strict 6-step lifecycle:
    - **Defects and gaps**: They were already promoted to `issues/` in the Filing Turn.
 2. **Dashboard**: Update the topic's `## Dashboard` in `discussion/<topic>.md`.
 3. **Check Links**: Run `aperas check-links` over the whole corpus and fix any finding the turn caused. Every write reports link breakage itself, so that write check is the primary check and the sweep (about 2.4 s) is the net. The sweep reports nothing on a clean graph, so a finding means a new one.
-4. **Project & Stage**: Project modified docs (`aperas project <path> --flush`) and stage the project's graph (`<apeiron>` and `<artifacts>`, or `AperasKG/` in this repository).
+4. **Project & Stage**: Project modified docs (`aperas project <path>`) run `aperas flush` once, and stage the project's graph (`<apeiron>` and `<artifacts>`, or `AperasKG/` in this repository).
 5. **Prune**: If the thread warned of reaching its size cap, tombstone finished tasks with `aperas remove`.
    - **Current task**: Never prune it.
    - **Undo**: `aperas revive <id>` brings a tombstoned block back alone; removing the last child of an item tombstones the item too.
@@ -121,9 +122,9 @@ Every grapher turn follows this strict 6-step lifecycle:
    - Target the exact leaf node that needs updating, not the enclosing heading or artifact.
    - Never copy content from projected `.md` files (which contain injected anchor tags).
 3. **Edit Graph-First via CLI**:
-   - Update existing node: `echo "content" | aperas update <id> --flush`
-   - Insert new node: `echo "- item" | aperas insert <parent-id> --flush`
-   - Reposition node without reminting: `aperas insert <node-id> --after <anchor-id> --flush < /dev/null`.
+   - Update existing node: `echo "content" | aperas update <id>`
+   - Insert new node: `echo "- item" | aperas insert <parent-id>`
+   - Reposition node without reminting: `aperas insert <node-id> --after <anchor-id> < /dev/null`.
      - **No body, standard input closed**: A harness can leave standard input open, and a move reads it to its end.
      - **Move only**: Never use `< /dev/null` on an insert that has a body or a pipe, because the redirect replaces the pipe and the CLI takes the insert for a move.
    - **Links**: Write an internal reference as `[title](aperas://id/<ID>)`, the canonical form, with the full `Kind:snowflake` id; the other forms are converted where they resolve, and an `aperas://tree/<path>` to a path that does not exist creates a placeholder (see `references/mechanics.md`).
@@ -134,8 +135,8 @@ Every grapher turn follows this strict 6-step lifecycle:
    - Check backlinks and update any dependent blocks that this change makes stale.
    - When closing an issue, cross-link the issue and the resolving design/fix in both directions.
 6. **Project and Stage**:
-   - Project: `aperas project <path> --flush`
-   - Stage: `git add <apeiron> <artifacts>/<path>` (or `git -C AperasKG add <path>` in this repository)
+   - Project: `aperas project <path>`
+   - Flush once with `aperas flush`, then stage: `git add <apeiron> <artifacts>/<path>` (or `git -C AperasKG add <path>` in this repository)
 
 ### Writing Form Outside the Freeflow
 Text you write from scratch, or promote from a Freeflow item, is read by a human, so it follows this form:
@@ -175,7 +176,7 @@ Three common operations can accidentally tombstone and remint node IDs:
 - Pushing a list update where items change nesting depth.
 
 **Best Practices**:
-- **Move nodes cleanly**: Use `aperas insert <node-id> --after <anchor-id> --flush < /dev/null`.
+- **Move nodes cleanly**: Use `aperas insert <node-id> --after <anchor-id> < /dev/null`.
   - **No body, standard input closed**: A move has no body and reads standard input to its end.
   - **Move only**: `< /dev/null` belongs to a move only; an insert with a body is piped and takes no redirect, because the redirect replaces the pipe, the body is empty and the CLI takes it for a move.
 - **Retype in place**: Use `aperas retype <ref> --to <type>` to change node kinds without losing identity, backlinks, or history.

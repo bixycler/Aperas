@@ -79,8 +79,8 @@ Every recipe writes the command as `aperas <verb>`, and the default caller is th
 - **Manage views**:
   ```bash
   aperas profile create-view <name> --profile <handle>
-  aperas unfold <ref> --view <name> --flush
-  aperas fold <ref> --view <name> --flush
+  aperas unfold <ref> --view <name>
+  aperas fold <ref> --view <name>
   ```
 - Keep views scoped per task. A view left pointing at last session's work is worse than no view.
 
@@ -92,8 +92,9 @@ Choose an entry strategy based on your starting point:
   - Move through `issues/` and `history/` for open and landed items.
   - Check `discussion/` for reasoning trails before looking at code.
 - **Bottom-Up (Pinpoint, then zoom out)**:
-  - Grep a concrete symbol, filename, or error string in the raw store:
+  - Grep a concrete symbol, filename, or error string in the raw store (run `aperas flush` first: the mirror is stale until a flush):
     ```bash
+    aperas flush
     grep -n -C3 '<identifier>' <apeiron>/BlockNode.jsonld
     ```
     `<apeiron>` is the `apeiron` path of the first record of `graphs` in `aperas.config.json` (the config's own directory is the base of the path); where there is no config entry to read, the standard layout is `AperasKG/Apeiron`. `-C3` context is essential to capture the `@id` line and surrounding fields (which vary in position).
@@ -184,16 +185,16 @@ aperas tree .threads/grapher.md
 # (To resolve the ArtifactNode ID if starting fresh: aperas show .threads/grapher.md)
 
 # 2. Insert ## <topic> heading if it does not yet exist:
-echo "## <topic-name>" | aperas insert <thread-root-id> --flush
+echo "## <topic-name>" | aperas insert <thread-root-id>
 
 # 3. Insert ### <task> heading under the topic:
-echo "### <task-name>" | aperas insert <topic-heading-id> --flush
+echo "### <task-name>" | aperas insert <topic-heading-id>
 
 # 4. Insert #### Turn 1 heading under the task:
-echo "#### Turn 1" | aperas insert <task-heading-id> --flush
+echo "#### Turn 1" | aperas insert <task-heading-id>
 
 # 5. Insert initial **Ask** with Freeflow citation under the turn heading:
-cat << 'EOF' | aperas insert <turn-heading-id> --flush
+cat << 'EOF' | aperas insert <turn-heading-id>
 - **Ask**: <what is wanted, in a sentence>
   - [<Freeflow decision>](aperas://id/BlockNode:<ID>) — why it matters here
 EOF
@@ -229,7 +230,7 @@ The view carries the graph state (`this`); the chat message carries only control
 
 **Zooming Rule**: On every hand-off, zoom the view onto the current turn's root (`**Ask**` or `**Report**`):
 ```bash
-aperas zoom <turn-node-id> --view <view-name> --flush
+aperas zoom <turn-node-id> --view <view-name>
 ```
 The receiver always reads `aperas tree --view <sender-view>` before doing any work.
 
@@ -258,7 +259,12 @@ threads (least abstract — Git-ignored)
 ### Stage Each Verified Step
 - After each verified mutation, stage changes immediately with `git add`:
   - Code changes in the code repo.
+  - Graph mutations: run `aperas flush` once first, then stage. A write changes the graph in the service's memory and the mirror on disk is written later, so `git add` before a flush stages the old mirror. Do not put `--flush` on each write.
   - Graph mutations in the project's graph, `<apeiron>` and `<artifacts>` from `aperas.config.json`: `git add <apeiron> <artifacts>` when the graph is in the project's repository, and in this repository `git -C AperasKG add -u`, since `AperasKG/` is a repository of its own.
+- **When to `aperas flush`**: Once before `git add`; before the mirror is searched with `grep` (`<apeiron>/BlockNode.jsonld` is stale until a flush); and at the end of a turn, after the last write (the Report and its zoom). The service also flushes on its own, each content mirror every 10 seconds and the threads graph and the views graph every 3 seconds, and when it stops, but a command that reads the mirror does not wait for the timer.
+- **What `aperas flush` syncs**: Every graph written since its last flush: the content graphs (every mirror of `graphs` in `aperas.config.json`), the threads graph (`.threads/Apeiron`) and the views graph (`.views`). One call syncs them all; a graph nobody wrote is skipped. A mirror file that changed on disk since the service last read it (a `git pull`, a hand-edit) makes the flush refuse and write nothing; the agent reports a refused flush and never retries it or reaches for `--clobber`: it stops and reports to its upline.
+- **`--clobber` has no place in a recipe**: `aperas flush --clobber` writes every graph over the disk unconditionally, discarding the external change that made a plain flush refuse. Use it only when the user has decided to keep the service's state over the disk's. The counterpart `aperas reload --discard` keeps the disk's.
+- **`--flush` on a write**: Every mutating command accepts `--flush`, and all it does is the same sync, run for the call. It has no other effect on the write, the view or the projection, so a recipe leaves it out.
 - **Important Rationale**: Staging creates a running checkpoint for **your own recovery when an operation goes wrong (usually!)**. If a subsequent command misreconciles or corrupts state, `git restore` / `git diff` against the staged index recovers cleanly.
 - **Staging only, never commit** (`git commit` is reserved for the user).
 
@@ -275,10 +281,11 @@ High-level cheatsheet for daily CLI use. For the exhaustive reference manual —
 | **Peek / View** | `aperas unfold <ref> [--view <n>]` / `tree` | Peek node or render structured view lens |
 | **Inspect State** | `aperas show <ref> [--text]` / `backlinks` | Exact stored text, full record, or dependents |
 | **Insert Turn** | `cat turn.md \| aperas insert <id> --after <a>`| Pipes markdown AST subtree after anchor child |
-| **Zoom View** | `aperas zoom <id> --view <name> --flush` | Re-roots view onto current Ask or Report |
+| **Zoom View** | `aperas zoom <id> --view <name>` | Re-roots view onto current Ask or Report |
 | **Update Node** | `echo "text" \| aperas update <id> [--text-only]`| `--text-only` preserves kids; bare tombstones |
 | **Insert / Reposition**| `aperas insert <par> [--after <sib>]` | Bullet `- ` inserts; no body and `< /dev/null` moves node; never `< /dev/null` on an insert with a body or pipe (it replaces the pipe, so the CLI takes it for a move) |
 | **Sweep / Service** | `aperas check-links` / `service status` | Sweeps internal links (about 2.4 s; every write already reports link breakage itself, so the sweep is the net, run by the Grapher at its finishing turn; it reports nothing on a clean graph, so a finding is new); reads the service without touching it (a restart is the user's to approve) |
+| **Flush** | `aperas flush` | Syncs every written graph to its mirror; once before `git add`, before a `grep` of the mirror, and at the end of a turn, after the last write (the Report and its zoom) |
 | **Link** | `[title](aperas://id/<ID>)` | The stored form of an internal reference, with `<ID>` the full `Kind:snowflake` id (`BlockNode:00E5…`); write it through `insert` and `update` and read it with `show --text` |
 | **Version** | `aperas --version` | Prints the version of the CLI and does not touch the service |
 
@@ -286,11 +293,11 @@ High-level cheatsheet for daily CLI use. For the exhaustive reference manual —
 ```bash
 aperas unfold <ref> [--view <name>]                          # Peek node or unfold into view
 aperas tree --view <name>                                    # Render structured lens of view
-cat turn.md | aperas insert <turn-id> --after <ask> --flush  # Insert Work + Report tree
-aperas zoom <id> --view <name> --flush                       # Re-root view onto Ask/Report
-echo "text" | aperas update <id> --text-only --flush         # Update node (preserves kids)
-echo "- text" | aperas insert <par> --after <sib> --flush    # Insert list item (needs bullet)
-aperas insert <id> --after <sib> --flush < /dev/null         # Move node, no body (a move reads stdin to its end; a harness can leave it open). Move only: never on an insert with a body or pipe, because the redirect replaces the pipe and the CLI takes it for a move
+cat turn.md | aperas insert <turn-id> --after <ask>  # Insert Work + Report tree
+aperas zoom <id> --view <name>                       # Re-root view onto Ask/Report
+echo "text" | aperas update <id> --text-only         # Update node (preserves kids)
+echo "- text" | aperas insert <par> --after <sib>    # Insert list item (needs bullet)
+aperas insert <id> --after <sib> < /dev/null         # Move node, no body (a move reads stdin to its end; a harness can leave it open). Move only: never on an insert with a body or pipe, because the redirect replaces the pipe and the CLI takes it for a move
 aperas check-links [--repair]                                # Sweep / repair link integrity
 ```
 

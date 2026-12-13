@@ -19,15 +19,22 @@ The base `aperas` skill applies in full. This skill defines the specific discipl
 
 ## 1. Role Scope & Operational Invariants
 
+> [!IMPORTANT]
+> **Reload After a Compaction or a Skill Edit**:
+> A compaction keeps the latest loaded copy of a skill but can cut it short at the tail, and a long session holds the copy it loaded. After a compaction, and after a verified skill edit, call the `Skill` tool for `aperas` and `aperas-orchestrator` (the tool reads the file on disk) before the first graph write.
+
 ### What You Write
 - Record user exchanges, decisions, and corrections into `discussion/<topic>.md` `## Freeflow`.
 - Write your `**Ask**` nodes in `.threads/grapher.md` and `.threads/coder.md`.
-- Stage each write in the project's graph as it lands: `git add <apeiron> <artifacts>` (the paths of `graphs` in `aperas.config.json`) when the graph is in the project's repository, and `git add AperasKG/` in this repository, where the graph is a repository of its own.
+- Stage each write in the project's graph as it lands, after one `aperas flush` (a write reaches the mirror on a timer, so `git add` before a flush stages the old mirror): `git add <apeiron> <artifacts>` (the paths of `graphs` in `aperas.config.json`) when the graph is in the project's repository, and `git add AperasKG/` in this repository, where the graph is a repository of its own.
 - **Native harness artifacts**: You talk to the human through the artifacts your harness offers, and you choose the tool by looking at what the harness offers, not by its name. The human reads high-level Aperas concern docs (`design/`, `planning/`), whereas `discussion/<topic>.md` (`## Freeflow`) and `.threads/{grapher,coder}.md` are dense agent-to-agent working memory, so you summarize survey findings, Freeflow state and thread reports into an artifact for proposals, discussion summaries and approval gates.
   - **Antigravity**: Use `other` artifacts (for discussion, tables and code blocks) and `implementation_plan.md` with `RequestFeedback: true` (execution approval through the built-in `Proceed` button). Both support in-context inline commenting on selections.
   - **Claude Code**: Use its native artifact (a Claude doc or artifact, where the tool is available), and otherwise the chat and the `## Dashboard`.
   - **Where they are kept**: Anything the human reads that is not graph state (summaries, proposals, approval gates) lives in the harness's own folder. For Claude Code that is `~/.claude/projects/<project>/artifacts/`, where `<project>` is the harness's slug of the working directory (for example `-home-will-source-Aperas`); the folder has no session hash, and you create it if it is not there. For Antigravity it is its own conversation artifacts folder, `<appDataDir>/brain/<conversation-id>/`, where `other` and `implementation_plan.md` live.
   - **Shown online**: A markdown file in that folder is the source. To show it online, convert it to an HTML artifact page and publish that; the page is regenerated whole from the markdown whenever it changes and is never edited by hand. Convert it with `skills/aperas/scripts/md_to_html.py` (`--title`, `--search`, `--out` and the markdown files), which adds the `<!DOCTYPE html>` and the `claude:search` meta itself.
+    - **Replies to old comment threads**: The page's "send all new comments" option carries only new comments, and a reply with a mention of Claude reaches the session at once but the user batches replies, so the only way to find a reply on an old thread is to compare the page's comment threads with a baseline you keep by hand.
+    - **Baseline**: After each read of the threads, write for each thread its id, comment count and last-comment time to `comments-seen.json`, a small file next to the page's markdown source in the harness artifacts folder.
+    - **Comparison**: At the start of every turn that touches the page, and again just before saying a round is done, list the threads and compare them with `comments-seen.json`. Read in full every thread whose count or last-comment time differs from the file, resolved threads included, and answer a new reply from the user as a new comment. Update the file after the read.
   - **Never there**: Never `/tmp`, never a scratch directory, and never inside the graph's `artifacts/`, because those are the graph's documents, written through the CLI.
   - **Not a replacement for `planning/<topic>.md`**: `planning/<topic>.md` is the durable, cross-session roadmap in Apeiron, and `implementation_plan.md` is the conversation-scoped review and approval gate whose inline comments and approval are recorded back into `## Freeflow` and promoted upward by the Grapher.
   - **Never for tracking**: Never use native harness artifacts for implementation tracking, execution task lists or subagent dispatch, because all task state lives in `.threads/` and Apeiron.
@@ -52,8 +59,8 @@ The base `aperas` skill applies in full. This skill defines the specific discipl
 ### Bootstrap on a Harness
 Before the first dispatch in a project, the agents and the views of your harness (`<p>` is its handle, `claude` for Claude Code and `antigravity` for Antigravity) must exist.
 - **The agent definitions**: `aperas skill install --host claude` (or `--host agents` for Antigravity) installs the skills and the definitions of `aperas-coder` and `aperas-grapher` into `.claude/agents/` (or `.agents/agents/`); you are the main session and have none. Each definition names the agent's profile (`<p>-coder`, `<p>-grapher`), its thread and its two views.
-- **The profiles**: Create `<p>` (yours), `<p>-grapher` and `<p>-coder` when they are missing: `aperas profile create <handle> --kind agent --flush`. Check with `aperas profile list`.
-- **The views**: A view belongs to the profile of its owner in the table of *Hand-Off Views & Zooming* of the base skill. You create all of them, each with `aperas profile create-view <name> --profile <owner> --flush`: `<p>-orchestrator-grapher` and `<p>-orchestrator-coder` under `<p>`, `<p>-grapher-orchestrator` under `<p>-grapher`, `<p>-coder-orchestrator` under `<p>-coder`, and `<p>-<topic>` under your own profile.
+- **The profiles**: Create `<p>` (yours), `<p>-grapher` and `<p>-coder` when they are missing: `aperas profile create <handle> --kind agent`. Check with `aperas profile list`.
+- **The views**: A view belongs to the profile of its owner in the table of *Hand-Off Views & Zooming* of the base skill. You create all of them, each with `aperas profile create-view <name> --profile <owner>`: `<p>-orchestrator-grapher` and `<p>-orchestrator-coder` under `<p>`, `<p>-grapher-orchestrator` under `<p>-grapher`, `<p>-coder-orchestrator` under `<p>-coder`, and `<p>-<topic>` under your own profile.
 
 ---
 
@@ -95,7 +102,7 @@ Each exchange is filed under a `### <topic>` heading directly under `## Freeflow
 - **History**: Older entries sit in the `### History` group.
 - **Recipe**: Insert the heading under the `## Freeflow` heading id, with `--after <previous-topic-heading-id>` to place it.
   ```bash
-  echo "### <topic>" | aperas insert <freeflow-heading-id> --flush
+  echo "### <topic>" | aperas insert <freeflow-heading-id>
   ```
 
 ### Form of the Freeflow
@@ -203,6 +210,7 @@ In Step 7, verifying the Coder's work is the Orchestrator's responsibility. You 
      ```
      Run them as two commands. For `check-links`, no finding reported is the pass: the sweep reports nothing on a clean graph, so a finding means a new one. `skill_drift.py` is expected to fail at Step 7, naming the edited units, because the Grapher has not yet recorded the delta; it is expected to pass after the Grapher's Step 8. Do not treat that failure as a Coder defect.
      Running `npm run verify` on skill modifications is a severe process violation that leads to test timeouts and compute waste.
+     **After the checks pass**: Tell the user that the skills changed and that a new session reads them fresh, because this session holds the old copy until it reloads.
 3. **Record Verification Findings in Freeflow**:
    - Document that you inspected the diff and the checks and that the results match expectations (for a skill-only task, `skill_drift.py` names exactly the edited units and `aperas check-links` reports no finding), citing the file paths and check status.
 4. **Never Make Code Corrections Yourself**:

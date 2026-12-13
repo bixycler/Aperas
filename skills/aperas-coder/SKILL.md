@@ -37,7 +37,7 @@ Every coder turn follows this strict 6-step lifecycle:
 3. **Record Work and Report in a Single Insert**:
    - Pipe both `- **Work**` and `- **Report**` in a single `insert` command positioned `--after <ask-id>`:
      ```bash
-     cat << 'EOF' | aperas insert <turn-id> --after <ask-id> --flush
+     cat << 'EOF' | aperas insert <turn-id> --after <ask-id>
      - **Work**: <approach in a sentence>
        - **Transcript**: <harness>: <path of your own transcript, or `not found` with what you tried>
        - Subturn 1 (<focus>): <exact details, files inspected/changed, commands run, failure lines, results>
@@ -54,13 +54,13 @@ Every coder turn follows this strict 6-step lifecycle:
 4. **Zoom Output View**:
    - Re-root your output view onto the newly inserted Report node ID:
      ```bash
-     aperas zoom <report-id> --view <p>-coder-orchestrator --flush
+     aperas zoom <report-id> --view <p>-coder-orchestrator
      ```
 
 5. **Project Thread Shadow**:
    - Project the updated thread back to the disk mirror (pipe `echo yes` to handle any overwrite prompts):
      ```bash
-     echo yes | aperas project .threads/coder.md --flush
+     echo yes | aperas project .threads/coder.md
      ```
 
 6. **Verify View & Respond**:
@@ -69,6 +69,7 @@ Every coder turn follows this strict 6-step lifecycle:
      aperas tree --view <p>-coder-orchestrator
      ```
    - Stage verified code changes immediately: `git add <files>` (staging only, never `git commit`).
+   - Run `aperas flush` once at the end of the turn, after the last write (the Report and its zoom; the graphs sync on a timer too), and before any `grep` of `<apeiron>/BlockNode.jsonld`, which is stale until a flush.
    - Respond to the Orchestrator in chat with 1–2 lines naming the view and key status.
 
 > **Rule**: A turn is not complete until Step 6 (verified view and reply) is done.
@@ -109,7 +110,8 @@ End the turn with completed subturns recorded and staged. Never proceed with a s
 Before forming hypotheses about existing behavior, check the graph's established record:
 
 ```bash
-# 1. Grep the raw store for the relevant filename or symbol (<apeiron> is the graph's path in aperas.config.json, here AperasKG/Apeiron):
+# 1. Sync the mirror, then grep the raw store for the relevant filename or symbol (<apeiron> is the graph's path in aperas.config.json, here AperasKG/Apeiron):
+aperas flush
 grep -n -C3 '<filename.ts>' <apeiron>/BlockNode.jsonld
 
 # 2. Unfold matching nodes:

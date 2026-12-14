@@ -86,7 +86,7 @@ describe('aperas init', () => {
     assert.equal(config.projectId, 'my-project', 'the project id is derived from the name');
     assert.equal(config.name, 'My Project');
     const hints = Object.keys(config).filter(isHintKey);
-    assert.deepEqual(hints, ['//httpPort', '//runtimeDir', '//threadSizeCap', '//perfLog', '//tombstoneGraceSeconds']);
+    assert.deepEqual(hints, ['//httpPort', '//runtimeDir', '//threadSizeCap', '//perfLog', '//tombstoneGraceSeconds', '//search']);
     assert.equal(config['//perfLog'], false, 'the performance detail log is off until the key is renamed');
     assert.equal(config['//tombstoneGraceSeconds'], 86400, 'the hint shows the default window of the sweep, in seconds');
     assert.equal(config['//httpPort'], SUGGESTED_HTTP_PORT);

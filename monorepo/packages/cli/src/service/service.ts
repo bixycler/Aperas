@@ -49,6 +49,7 @@
 import { createServer, type Socket } from 'node:net';
 import { createServer as createHttpServer } from 'node:http';
 import { performance } from 'node:perf_hooks';
+import { atomicWriteFile, crashHookOf, removeLeftoverTemporaries } from '@aperas/core/shell/atomicWrite';
 import { chmodSync, unlinkSync, readFileSync, readdirSync, writeFileSync, existsSync, appendFileSync, mkdirSync } from 'node:fs';
 import { join, resolve, dirname, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -66,7 +67,9 @@ import type { GraphName } from '@aperas/core/apeironNgn/interface';
 import type { GraphSettings } from '@aperas/core/graphConfig';
 import { divergedFiles, stampBytes, stampOfFile, stampOfWrite, type Stamps } from './mirrorStamps';
 import { sweepTombstones, tombstoneVacuousContainers, wrap, type TreeNode } from '@aperas/core/shell/node';
-import { checkLinkIntegrity, repairLinkIntegrity, startWriteWatch, countLiveBlocks, type WriteCheck } from '@aperas/core/shell/linkIntegrity';
+import { repairLinkIntegrity, startWriteWatch, countLiveBlocks, type WriteCheck } from '@aperas/core/shell/linkIntegrity';
+import { LinkStatus, type StampTable } from '@aperas/core/shell/linkStatus';
+import { graphStampOf, linkStatusPathOf, readLinkStatusFile, writeLinkStatusFile } from './linkStatusFile';
 import { defaultMirrorOf, graphSettingsOf, graphsOfProject, resolveEffectiveThreadSizeCap, resolveProjectConfig, resolveServiceSettings } from '@aperas/core/graphConfig';
 import { getRunDir, ensureRunDir, SOCKET_MODE, getLockPath, getSocketPath, markReady, clearLock, readLock, writeToken, resolveHttpPort, writeMirrorLock, mirrorLockStanding, mirrorLockStaleReason, clearMirrorLock, mirrorLockPath } from './serviceLock';
 import { projectIdentityOf } from './serviceClient';
@@ -74,6 +77,7 @@ import { PerfAccount, perfDirOf } from './perfAccount';
 import { OpTrace, type TraceIds } from './perfTrace';
 import { computeCodeFingerprint } from './codeVersion';
 import { readCliVersion } from '../cliVersion';
+import { searchAnswer } from './searchAnswer';
 import { encodeMessage, decodeMessage, clientRefusal, CONFLICT_RESOLUTION_HINT, START_ANYWAY_ENV, PROTOCOL, STORED_SHAPE, SERVICE_OPS, type PingResult, type ServiceEnvelope, type ServiceIdentity, type ServiceRequest, type ServiceResponse } from './serviceProtocol';
 import { handleApiRoute, readRequestBody } from './apiRoutes';
 import { checkAuth, allowedOrigins } from './listenerAuth';
@@ -238,6 +242,14 @@ export function main(): void {
 
   const opened = timedPass('load', () => openDb(contentDir, settings, project.configPath), 'start');
   let store: Db = opened.db;
+  /** The link status (`core/src/shell/linkStatus.ts`): the broken links of every graph, node by node, kept current by the writes and brought in step with the files at a start and a reload. Made by the first gate, in `startupSweep`. */
+  let linkStatus: LinkStatus | undefined;
+  /** Set when the status could not be kept current (a settle failed): the next reader makes it again by a full sweep. */
+  let linkStatusStale = false;
+  const linkStatusPath = linkStatusPathOf(project.projectId);
+  /** Tells the status every node a write names; a store that replaces this one is watched in turn. */
+  const watchStore = (db: Db): void => { db.watchers.push((id) => linkStatus?.note(id)); };
+  watchStore(store);
   /** The serialized documents of the store's files (`dumpCache.ts`): a flush serializes again only what was written since the last one. Made again with each store. */
   let dumpCache = new DumpCache(store.engine);
   /** The count of live blocks of each document of the threads graph (`liveCounts.ts`), taken once and moved by each write: the `threadSize` warning reads it. Made again with each store. */
@@ -273,6 +285,10 @@ export function main(): void {
     writeMirrorLock(m.apeiron);
   }
 
+  // A write killed between the temporary file and the rename leaves `<file>.tmp-<pid>` beside the mirror file; no other service holds these mirrors now, so the leftovers are the dead one's.
+  const leftovers = removeLeftoverTemporaries(store.graphs.flatMap((g) => mirrorFilesOf(store, contentDir, g)));
+  if (leftovers.length > 0) logService(`[ApeironNgn service] Removed ${leftovers.length} temporary file(s) a killed write left: ${leftovers.join(', ')}.`);
+
   /** The stamps of the files of each graph as this process last read or wrote them, and the standing conflict of each graph. */
   const stamps = new Map<GraphName, Stamps>();
   const conflicts = new Map<GraphName, string | null>();
@@ -285,6 +301,10 @@ export function main(): void {
   stampGraphs();
   const tombstoneGraceSeconds = resolveServiceSettings().tombstoneGraceSeconds.value;
   logService(`[ApeironNgn service] Tombstone window: ${tombstoneGraceSeconds} s.`);
+  const search = resolveServiceSettings().search.value;
+  logService(`[ApeironNgn service] Search: ${search}.`);
+  // Only a setting other than `off` loads the search module; with `off` nothing of search is evaluated, and no timer, queue or schema field exists for it.
+  if (search !== 'off') import('./searchModule').catch((e: unknown) => logService(`[ApeironNgn service] The search module did not load: ${e instanceof Error ? e.message : String(e)}`));
   const threadSizeCap = resolveEffectiveThreadSizeCap();
   logService(`[ApeironNgn service] Thread size cap: ${threadSizeCap} blocks.`);
 
@@ -349,15 +369,17 @@ export function main(): void {
     const began = performance.now();
     const written: Stamps = {};
     let bytes = 0;
+    const crash = crashHookOf(); // the test hook of the crash test, made once for the flush; undefined unless APERAS_TEST_CRASH_AT is set
     for (const { kind, file } of store.mapping.filter((m) => m.graph === graph)) {
       const path = resolve(contentDir, file);
       const text = dumpCache.text(graph, kind);
       mkdirSync(dirname(path), { recursive: true });
-      writeFileSync(path, text);
+      atomicWriteFile(path, text, crash); // temporary file, fsync, rename, fsync of the directory
       stampIfUnstamped(dirname(path));
-      // The stamp is the hash of the text just written and the facts of the file the write left; nothing is read back.
+      // The stamp is the hash of the text just written and the facts of the file the rename left (taken after it, so that a new inode is the one the stamp holds); nothing is read back.
       written[path] = stampOfWrite(path, text);
       bytes += stampBytes(written[path]!);
+      crash?.('between-files');
     }
     stamps.set(graph, written);
     perf.flushed(graph, performance.now() - began, bytes);
@@ -393,6 +415,58 @@ export function main(): void {
     if (first) throw first;
   }
 
+  /** The stamp of each graph, from the stamps of its mirror files (`stamps`): the hashes of the files as this process last read or wrote them and the code version of the check. A graph that is written and not flushed, or has a standing
+   *  conflict, has none (`null`): its files are not what the status describes. With `onlyFlushed` false the graphs written count too, for a store just read from the files, which has none written. */
+  function stampTable(): StampTable {
+    const table = new Map<GraphName, string | null>();
+    for (const graph of store.graphs) {
+      if (store.changed.has(graph) || conflicts.get(graph)) { table.set(graph, null); continue; }
+      const known = stamps.get(graph) ?? {};
+      table.set(graph, graphStampOf(store.mapping.filter((m) => m.graph === graph).map((m) => ({ name: m.file, hash: known[resolve(contentDir, m.file)]?.hash ?? null }))));
+    }
+    return table;
+  }
+
+  /** Makes the findings again of the nodes the writes of the operation named. A failure never fails the operation: the status is marked stale and the next reader sweeps. */
+  function settleLinkStatus(): void {
+    if (linkStatus === undefined || !linkStatus.unsettled) return;
+    try {
+      const began = performance.now();
+      const made = linkStatus.settle(store);
+      if (made > 0) perf.pass('linkSettle', performance.now() - began, `${made} node(s)`);
+    } catch (err: any) {
+      linkStatusStale = true;
+      logService(`[ApeironNgn service] The link status could not be kept current (${err?.message ?? err}); the next check makes it again by a full sweep.`);
+    }
+  }
+
+  /** The status as a reader sees it now: settled, and made again by a full sweep when it is stale. */
+  function currentLinkStatus(): LinkStatus {
+    if (linkStatus === undefined || linkStatusStale) return sweepLinkStatus('made again');
+    settleLinkStatus();
+    return linkStatus;
+  }
+
+  /** The status made by a full sweep of every graph, whatever is stored or held: a new status has no record of a graph, so `reconcile` sweeps the project. */
+  function sweepLinkStatus(why: string): LinkStatus {
+    linkStatus = new LinkStatus();
+    linkStatusStale = false;
+    const r = timedPass('linkSweep', () => linkStatus!.reconcile(store, stampTable()), why);
+    logService(`[ApeironNgn service] Link status ${why}: ${r.nodes} node(s), ${r.broken} finding(s).`);
+    return linkStatus;
+  }
+
+  /** Writes the status to its cache file, stamped with the graphs that are flushed; a failure is logged and goes no further. */
+  function saveLinkStatus(why: string): void {
+    if (linkStatus === undefined || linkStatusStale) return;
+    try {
+      const bytes = timedPass('linkStatusSave', () => { linkStatus!.vouch(stampTable()); return writeLinkStatusFile(linkStatusPath, linkStatus!.serialize()); }, why);
+      logService(`[ApeironNgn service] Link status saved (${why}): ${bytes} byte(s).`);
+    } catch (err: any) {
+      logService(`[ApeironNgn service] The link status was not saved (${why}): ${err?.message ?? err}`);
+    }
+  }
+
   /** Corpus-wide link-integrity sweep (~0.6s, measured), run at the two boundaries where the graph
    *  can have changed without this process doing it: cold boot, and `reload`. Sets/clears the
    *  standing `linkWarning` rather than throwing — a broken link is a data problem to report, never
@@ -401,7 +475,20 @@ export function main(): void {
    *  and a silent auto-retry here would destroy the evidence that bug is still being hunted with. */
   function corpusLinkSweep(context: string): void {
     try {
-      const report = timedPass('linkSweep', () => checkLinkIntegrity(store), context);
+      // The two gates of the link status (`LinkStatus.reconcile`): a graph whose files are the ones the status was made for costs nothing, a graph whose files changed has the nodes that changed and the citers of those that came or went
+      // checked, and a status that is missing, unreadable, of another version or without a graph is made by one sweep of the whole project.
+      if (linkStatus === undefined) {
+        const read = readLinkStatusFile(linkStatusPath);
+        if (read.status === null && read.why !== 'absent') logService(`[ApeironNgn service] The link status file ${linkStatusPath} is ignored: ${read.why}.`);
+        linkStatus = read.status ?? new LinkStatus();
+        linkStatusStale = false;
+      }
+      const reconciled = timedPass('linkSweep', () => linkStatus!.reconcile(store, stampTable()), context);
+      logService(reconciled.mode === 'coarse'
+        ? `[ApeironNgn service] Link status (${context}): coarse gate, the files of every graph are the ones it was made for; nothing swept; ${reconciled.nodes} node(s), ${reconciled.broken} finding(s).`
+        : `[ApeironNgn service] Link status (${context}): ${reconciled.mode === 'full' ? 'full sweep' : 'fine gate'} of ${reconciled.graphs.join(', ')}: ${reconciled.hashed} node(s) hashed, ${reconciled.rechecked} checked, ${reconciled.added} new, ${reconciled.removed} gone; ${reconciled.nodes} node(s), ${reconciled.broken} finding(s).`);
+      if (reconciled.mode !== 'coarse') saveLinkStatus(context);
+      const report = linkStatus.report();
       if (report.discrepancies.length === 0) {
         linkWarning = null;
         return;
@@ -413,6 +500,7 @@ export function main(): void {
         `'aperas check-links --repair' to re-resolve them.`;
       logService(`[ApeironNgn service] LINK INTEGRITY: ${linkWarning}`);
     } catch (err: any) {
+      linkStatusStale = true; // a gate that stopped half way leaves a status nobody may read: the next reader makes it again
       logService(`[ApeironNgn service] Link integrity sweep (${context}) failed — ${err.message}`);
     }
   }
@@ -502,8 +590,12 @@ export function main(): void {
       const shortRefusal = loadRefusal(result.load, { limit: REFUSAL_SHOWN_IDS, fullListIn: join(getRunDir(), 'service.log') });
       throw new Error(`Refusing to reload: ${shortRefusal} (to accept it and work on the unaffected parts: aperas reload --start-anyway)`);
     }
+    // What the status describes is the graph in memory, flushed above; the stamps it is vouched for are those of the files this process last wrote, before the load below replaced them. A graph still written (a refused flush, `discard`) is not vouched for.
+    settleLinkStatus();
+    linkStatus?.vouch(stampTable());
     const old = store;
     store = result.db;
+    watchStore(store);
     dumpCache.dispose();
     dumpCache = new DumpCache(store.engine);
     liveCounts.dispose();
@@ -592,6 +684,9 @@ export function main(): void {
       for (const graph of store.graphs) {
         try { flushGraph(graph); } catch (err: any) { logService(`[ApeironNgn service] Shutdown WARNING: ${graph} mirror flush refused — ${err.message}. Discarding un-flushed in-memory changes.`); }
       }
+      // The status is saved last, stamped with the files as they are after the final flush: the next start reads it back and sweeps nothing when no file changed meanwhile.
+      settleLinkStatus();
+      saveLinkStatus('shutdown');
     }).finally(() => {
       perf.close();
       for (const m of graphsOfProject(project)) clearMirrorLock(m.apeiron);
@@ -614,6 +709,7 @@ export function main(): void {
       return result;
     } finally {
       opTrace = undefined;
+      settleLinkStatus();
       let ids: TraceIds | undefined;
       try { ids = trace?.finish(store); } catch { ids = undefined; }
       perf.op(req.op, performance.now() - began, ok, ids);
@@ -622,6 +718,8 @@ export function main(): void {
 
   async function dispatch(req: ServiceRequest): Promise<unknown> {
     switch (req.op) {
+      case 'search':
+        return searchAnswer(search);
       case 'perf':
         return perf.snapshot();
       case 'ping': {
@@ -762,12 +860,14 @@ export function main(): void {
       }
       case 'checkLinks': {
         if (req.reload) reloadStore();
+        if (req.full) { sweepLinkStatus('made again by check-links --full'); saveLinkStatus('check-links --full'); }
         if (req.repair) {
-          const res = repairLinkIntegrity(store);
+          // The report before is the status; the report after is the status again once the repair's writes are settled. The status is kept by the writes the repair makes through the write layer.
+          const res = repairLinkIntegrity(store, currentLinkStatus().report(), () => currentLinkStatus().report());
           if (req.flush) flushAll();
           return res;
         }
-        return checkLinkIntegrity(store);
+        return currentLinkStatus().report();
       }
       default:
         throw new Error(`ApeironNgn service: unknown op '${(req as { op?: string }).op}'`);

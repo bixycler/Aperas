@@ -67,6 +67,11 @@ describe('service: every op of handle()', () => {
       assert.deepEqual(['load', 'linkSweep', 'startupSweep', 'start'].filter((p) => !r.passes[p]), []);
     });
 
+    test('search answers the running setting and that no index is built', async () => {
+      const r = await call<{ search: string; indexBuilt: boolean; moduleLoaded: boolean; hits: unknown[] }>({ op: 'search', query: 'anything' });
+      assert.deepEqual([r.search, r.indexBuilt, r.moduleLoaded, r.hits], ['off', false, false, []]);
+    });
+
     test('flush without clobber has nothing to flush on a fresh service', async () => {
       assert.deepEqual(await call({ op: 'flush', clobber: false }), { clobbered: false });
     });

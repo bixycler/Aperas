@@ -104,6 +104,8 @@ export interface ProjectConfig {
   tombstoneGraceSeconds?: number;
   /** The old-space heap of the service process in MB (`--max-old-space-size`); undefined when the config does not set it, which is `defaultHeapMb()`. */
   heapMb?: number;
+  /** The search of the service (`off | text | vector | hybrid`); undefined when the config does not set it, which is `DEFAULT_SEARCH` (`off`). */
+  search?: SearchMode;
   /** The port of the service's HTTP listener; undefined when the config does not set it. */
   httpPort?: number;
   /** The run directory of the service, absolute (a relative value is taken from the config's directory); undefined when the config does not set it. */
@@ -142,6 +144,14 @@ function readHeapMb(raw: Record<string, unknown>, configPath: string): number | 
   if (raw.heapMb === undefined) return undefined;
   const v = raw.heapMb;
   if (typeof v !== 'number' || !Number.isInteger(v) || v < MIN_HEAP_MB) throw new Error(`${configPath}: "heapMb" must be a whole number of MB, ${MIN_HEAP_MB} or more, not ${JSON.stringify(v)}`);
+  return v;
+}
+
+/** `search` as a config may set it: one of `SEARCH_MODES`, or absent. Anything else is an error that names the file and the allowed values. */
+function readSearch(raw: Record<string, unknown>, configPath: string): SearchMode | undefined {
+  if (raw.search === undefined) return undefined;
+  const v = raw.search;
+  if (!isSearchMode(v)) throw new Error(`${configPath}: "search" must be one of ${SEARCH_MODES.map((m) => `"${m}"`).join(', ')}, not ${JSON.stringify(v)}`);
   return v;
 }
 
@@ -318,7 +328,7 @@ export function readProjectConfig(configPath: string): ProjectConfig {
     ? undefined
     : (typeof raw.parent === 'string' ? (isUrl(raw.parent) ? raw.parent : resolve(projectDir, raw.parent)) : (() => { throw new Error(`${configPath}: "parent" must be a path or a URL, not ${JSON.stringify(raw.parent)}`); })());
   const threadSizeCap = typeof raw.threadSizeCap === 'number' ? raw.threadSizeCap : undefined;
-  return { configPath, projectDir, projectId, name, mirrors, threads, views, defaultGraph, parent, threadSizeCap, perfLog: readPerfLog(raw, configPath), tombstoneGraceSeconds: readTombstoneGraceSeconds(raw, configPath), heapMb: readHeapMb(raw, configPath), httpPort: readHttpPort(raw, configPath), runtimeDir: readRuntimeDir(raw, configPath) };
+  return { configPath, projectDir, projectId, name, mirrors, threads, views, defaultGraph, parent, threadSizeCap, perfLog: readPerfLog(raw, configPath), tombstoneGraceSeconds: readTombstoneGraceSeconds(raw, configPath), heapMb: readHeapMb(raw, configPath), search: readSearch(raw, configPath), httpPort: readHttpPort(raw, configPath), runtimeDir: readRuntimeDir(raw, configPath) };
 }
 
 /**
@@ -374,7 +384,7 @@ export function resolveEffectiveThreadSizeCap(startDir?: string): number {
 }
 
 // -- The settings of the service (design/packaging.md, "Settings of the service") ------------------------------------------------------------------------
-// `httpPort`, `runtimeDir`, `tombstoneGraceSeconds` and `heapMb`, each read with one precedence: the environment, then the config the walk-up finds, then the default.
+// `httpPort`, `runtimeDir`, `tombstoneGraceSeconds`, `heapMb` and `search`, each read with one precedence: the environment, then the config the walk-up finds, then the default.
 
 /** The built-in port of the HTTP listener when nothing sets one: it spells "apeo" on a phone keypad, as the dev ports of `packages/web/vite.config.ts` spell "aper" and "apei". */
 export const DEFAULT_HTTP_PORT = 2736;
@@ -386,6 +396,12 @@ export const RUNTIME_DIR_ENV = 'APERAS_RUNTIME_DIR';
 export const DEFAULT_TOMBSTONE_GRACE_SECONDS = 86_400;
 export const TOMBSTONE_GRACE_ENV = 'APERAS_TOMBSTONE_GRACE_SECONDS';
 export const HEAP_MB_ENV = 'APERAS_HEAP_MB';
+/** The modes of the search option: `off` loads no embedder, vector or text index; the other three are accepted while no index exists. */
+export const SEARCH_MODES = ['off', 'text', 'vector', 'hybrid'] as const;
+export type SearchMode = (typeof SEARCH_MODES)[number];
+export const DEFAULT_SEARCH: SearchMode = 'off';
+export const SEARCH_ENV = 'APERAS_SEARCH';
+export const isSearchMode = (v: unknown): v is SearchMode => typeof v === 'string' && (SEARCH_MODES as readonly string[]).includes(v);
 /** The smallest heap a setting may name, in MB. */
 export const MIN_HEAP_MB = 256;
 /** The floor of the built-in heap, in MB: about the default of V8 on a machine of a few GB. */
@@ -415,6 +431,8 @@ export interface ServiceSettings {
   tombstoneGraceSeconds: SettingSource<number>;
   /** The old-space heap the service process is started with, in MB. */
   heapMb: SettingSource<number>;
+  /** The search option of the service. */
+  search: SettingSource<SearchMode>;
   /** The config the settings were read from. */
   configPath: string;
   /** The project: its id (which names the default run directory) and its name (which a UI shows). */
@@ -464,7 +482,12 @@ export function resolveServiceSettings(startDir?: string): ServiceSettings {
   if (envHeap?.trim() && Number.isInteger(parsedHeap) && parsedHeap >= MIN_HEAP_MB) heapMb = { value: parsedHeap, via: 'environment', source: HEAP_MB_ENV };
   else if (config.heapMb !== undefined) heapMb = { value: config.heapMb, via: 'config', source: config.configPath };
   else heapMb = { value: defaultHeapMb(), via: 'default', source: `${HEAP_SHARE * 100}% of ${Math.floor(totalmem() / (1024 * 1024))} MB of memory, between ${HEAP_FLOOR_MB} and ${HEAP_CAP_MB}` };
-  return { httpPort, runtimeDir, tombstoneGraceSeconds, heapMb, configPath: config.configPath, projectId: config.projectId, name: config.name };
+  let search: SettingSource<SearchMode>;
+  const envSearch = process.env[SEARCH_ENV]?.trim();
+  if (isSearchMode(envSearch)) search = { value: envSearch, via: 'environment', source: SEARCH_ENV };
+  else if (config.search !== undefined) search = { value: config.search, via: 'config', source: config.configPath };
+  else search = { value: DEFAULT_SEARCH, via: 'default', source: `the built-in ${DEFAULT_SEARCH}` };
+  return { httpPort, runtimeDir, tombstoneGraceSeconds, heapMb, search, configPath: config.configPath, projectId: config.projectId, name: config.name };
 }
 
 // -- The graphs of the shell (design/core.md, "Addressing"; design/packaging.md, "The project graphs") ----------------------------------------------------

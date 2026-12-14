@@ -6,7 +6,8 @@
 // as it was read. Which file holds the records of a graph and a kind is the mapping the caller passes in (`mirrorFiles.ts`).
 // Only the service writes the mirror and a flush rewrites a whole file; when it runs, and the guard against a file that changed on
 // disk, are the service's. This file decides neither.
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync } from 'node:fs';
+import { atomicWriteFile } from './atomicWrite';
 import { dirname, resolve } from 'node:path';
 import { compareIds } from '@aperas/core/apeironNgn/order';
 import type { Engine, GraphName, Id, Value } from '@aperas/core/apeironNgn/interface';
@@ -110,7 +111,7 @@ export function dumpMirror(engine: Engine, root: string, mapping: MirrorMapping,
     const documents = dumpDocuments(engine, graph, kind);
     const path = resolve(root, file);
     mkdirSync(dirname(path), { recursive: true });
-    writeFileSync(path, documentsText(documents));
+    atomicWriteFile(path, documentsText(documents));
     stampIfUnstamped(dirname(path)); // a dump writes the shape of this code, and says so in the directory it writes (storedShape.ts)
     written.push({ graph, kind, path, documents: documents.length });
   }

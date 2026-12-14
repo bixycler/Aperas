@@ -57,6 +57,8 @@ export interface Db {
   readonly write: WriteLayer;
   /** The graphs written through `write` since the caller last took one out: the service flushes a graph that is here and takes it out when its files are written. A load changes none. */
   readonly changed: Set<GraphName>;
+  /** The callbacks told, as each write is made, the id of every node the write named (the write layer's `watch`, whether or not a recording is open). A holder of derived state (the link status of the service) adds its own and settles what it was told when the operation ends; a callback must only note the id. */
+  readonly watchers: Array<(id: Id) => void>;
 }
 
 /** The settings of a mirror at `root` with the layout of an implicit project: the main graph at `root`, the threads graph in `.threads/Apeiron` and the views graph in `.views`, in the directory that holds `root`. */
@@ -77,7 +79,8 @@ function handle(engine: Engine, settings: readonly GraphSettings[], configPath?:
   const changed = new Set<GraphName>();
   const touch = (graph: GraphName | undefined): void => { if (graph === undefined) for (const g of graphs) changed.add(g); else changed.add(graph); };
   const anchors = createAnchorIndex(engine, graphs);
-  return { engine, maps, anchors, mapping, settings, graphs, mirrors, defaultGraph, threadsGraph, viewsGraph, ...(configPath === undefined ? {} : { configPath }), write: createWriteLayer(engine, maps, touch, graphs, defaultGraph, viewsGraph, (id) => anchors.mark(id)), changed };
+  const watchers: Array<(id: Id) => void> = [];
+  return { engine, maps, anchors, mapping, settings, graphs, mirrors, defaultGraph, threadsGraph, viewsGraph, ...(configPath === undefined ? {} : { configPath }), write: createWriteLayer(engine, maps, touch, graphs, defaultGraph, viewsGraph, (id) => { anchors.mark(id); for (const w of watchers) w(id); }), changed, watchers };
 }
 
 /** What `openDb` gives besides the handle. */

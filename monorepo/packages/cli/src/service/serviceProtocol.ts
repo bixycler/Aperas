@@ -35,7 +35,7 @@ export { STORED_SHAPE };
  */
 export const SERVICE_OPS = [
   'ping', 'reload', 'flush', 'track', 'trackReverse', 'ingest', 'unfold', 'fold', 'zoom', 'resolve', 'insert', 'update', 'remove', 'revive', 'retype', 'project', 'tree', 'path', 'backlinks', 'show',
-  'profileCreate', 'profileList', 'profileRemove', 'profileCreateView', 'profileListView', 'profileRemoveView', 'checkLinks', 'perf',
+  'profileCreate', 'profileList', 'profileRemove', 'profileCreateView', 'profileListView', 'profileRemoveView', 'checkLinks', 'perf', 'search',
 ] as const;
 
 /** One mirror of a project as the handshake compares it: the real paths (`realpath`) of its `apeiron` and `artifacts` directories; `artifacts` is "" for a mirror with no projection. */
@@ -252,9 +252,11 @@ export type ServiceRequest =
   | { op: 'profileCreateView'; name: string; profileHandle: string; flush: boolean; reload: boolean }
   | { op: 'profileListView'; name?: string; reload: boolean }
   | { op: 'profileRemoveView'; name: string; flush: boolean; reload: boolean }
-  | { op: 'checkLinks'; repair: boolean; reload: boolean; flush: boolean }
+  | { op: 'checkLinks'; repair: boolean; reload: boolean; flush: boolean; /** Ignore the stored status and sweep every graph. */ full?: boolean }
   // The counters of the run (`perfAccount.ts`), for `aperas service status`: reads nothing of the graph.
-  | { op: 'perf' };
+  | { op: 'perf' }
+  // The search option: while no index exists it answers the running service's `search` setting and a marked-up field that says no index is built (`searchAnswer.ts`); reads nothing of the graph.
+  | { op: 'search'; query: string; limit?: number; mode?: 'off' | 'text' | 'vector' | 'hybrid' };
 
 // The list `SERVICE_OPS` and the operations of `ServiceRequest` are one set: this fails to compile while either has an operation the other lacks.
 type OpsAreExhaustive = [ServiceRequest['op']] extends [(typeof SERVICE_OPS)[number]] ? ([(typeof SERVICE_OPS)[number]] extends [ServiceRequest['op']] ? true : never) : never;

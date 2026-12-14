@@ -8,6 +8,7 @@
  * `#fragment` anchor) or already tracked separately (`danglingRef`/`retryDanglingRefs`).
  */
 
+import type { GraphName } from '@aperas/core/apeironNgn/interface';
 import { nodeExists, allIdsOfKind, pathGraphs, backlinksOf, graphOfId, type Db } from './db';
 import type { ChangeKind } from './writeLayer';
 import { graphPathOf } from './address';
@@ -107,6 +108,8 @@ const ID_FORM_RE = /^aperas:\/\/id\/(.+)$/;
 /** How a sweep reads the link occurrences of a text. The default parses only a text that `textMayHoldLink` lets through (Batch 20, piece 2); a test hands in the full parse, or a filter made too tight, to compare the reports. */
 export interface SweepOptions {
   occurrencesOf?: (text: string) => LinkOccurrence[];
+  /** The graphs a sweep of the whole store covers: the default graph and the threads graph when absent (`pathGraphs`); the link status passes every graph of the project. */
+  graphs?: readonly GraphName[];
 }
 
 
@@ -141,25 +144,56 @@ function collectAllBlockNodes(node: TreeNode, out: BlockNode[] = []): BlockNode[
  */
 export function checkLinkIntegrity(store: Db, options: SweepOptions = {}): LinkIntegrityReport {
   const occurrencesOf = options.occurrencesOf ?? collectLinkCodesFiltered;
+  const graphs = options.graphs ?? pathGraphs(store);
   const t0 = Date.now();
-  const ids = allIdsOfKind(store, 'BlockNode', pathGraphs(store));
+  const ids = allIdsOfKind(store, 'BlockNode', graphs);
   const t1 = Date.now();
   const blocks = ids.map((id) => wrap(store, id) as unknown as BlockNode);
   const t2 = Date.now();
   const result = sweepBlocks(store, blocks, occurrencesOf);
-  sweepDescriptions(store, result, occurrencesOf);
-  // A placeholder document or folder (an imagined prefix) is not a block: sweep those kinds for the flag too.
-  for (const kind of ['ArtifactNode', 'FolderNode']) {
-    for (const id of allIdsOfKind(store, kind, pathGraphs(store))) {
-      const node = wrap(store, id) as unknown as TreeNode & { holder?: boolean; tombstonedAt?: unknown; title?: string };
-      if (node.holder === true && !node.tombstonedAt) result.placeholders.push({ id, kind, title: node.title ?? id, artifactPath: kind === 'ArtifactNode' ? node.toDisplayPath() : null });
-    }
+  // The description of a live document or folder, and a placeholder (an imagined prefix) among them, are not a block's: swept by kind, in the order of the ids.
+  for (const kind of OWNER_KINDS) {
+    for (const id of allIdsOfKind(store, kind, graphs)) sweepOwner(store, id, kind, result, occurrencesOf);
   }
   if (process.env.APERAS_DEBUG_TIMING) {
     const mem = process.memoryUsage();
     console.error(`[checkLinkIntegrity] allIdsOfKind=${t1 - t0}ms wrap(${ids.length})=${t2 - t1}ms sweepBlocks=${Date.now() - t2}ms heapUsed=${(mem.heapUsed / 1e6).toFixed(0)}MB heapTotal=${(mem.heapTotal / 1e6).toFixed(0)}MB external=${(mem.external / 1e6).toFixed(0)}MB rss=${(mem.rss / 1e6).toFixed(0)}MB`);
   }
   return result;
+}
+
+/** The kinds of node that hold a `description` and may be a placeholder: the order the sweep takes them in. */
+const OWNER_KINDS = ['ArtifactNode', 'FolderNode'] as const;
+
+/** What the sweep finds in one node: the lists of the report, each present only when it holds something. The link status (`linkStatus.ts`) keeps this for every node that has any. */
+export type NodeFindings = Partial<Pick<LinkIntegrityReport, 'discrepancies' | 'unresolvedTargets' | 'deadIdTargets' | 'nonIdForms' | 'placeholders'>>;
+
+/** The number of findings of a node. */
+export function findingCount(f: NodeFindings): number {
+  return (f.discrepancies?.length ?? 0) + (f.unresolvedTargets?.length ?? 0) + (f.deadIdTargets?.length ?? 0) + (f.nonIdForms?.length ?? 0) + (f.placeholders?.length ?? 0);
+}
+
+/**
+ * The findings of one node by the routine of the sweep, so that a status kept node by node cannot differ from the sweep of the whole: a live block (`sweepBlock`), or a live document or folder (its description and its placeholder flag).
+ * `null` for a node that is not live (no record, a tombstone, a kind the sweep does not read); `hasLinkText` is whether a block's text holds an internal reference, which the report counts; `volatile` is whether the node holds a reference in a form other than the id form,
+ * whose finding depends on what else is in the graph (a `#fragment` or a path that a later write makes resolve), so that a status rechecks such nodes when anything is written.
+ */
+export function findingsOfNode(store: Db, id: string, occurrencesOf: (text: string) => LinkOccurrence[] = collectLinkCodesFiltered): { findings: NodeFindings; hasLinkText: boolean; volatile: boolean } | null {
+  const kind = nodeKindFromId(id);
+  if (kind !== 'BlockNode' && kind !== 'ArtifactNode' && kind !== 'FolderNode') return null;
+  if (!nodeExists(store, id)) return null;
+  const node = wrap(store, id) as unknown as { tombstonedAt?: unknown };
+  if (node.tombstonedAt) return null;
+  const acc = newAccumulator();
+  if (kind === 'BlockNode') sweepBlock(store, node as unknown as BlockNode, acc, occurrencesOf);
+  else sweepOwner(store, id, kind, acc, occurrencesOf);
+  const findings: NodeFindings = {};
+  if (acc.discrepancies.length > 0) findings.discrepancies = acc.discrepancies;
+  if (acc.unresolvedTargets.length > 0) findings.unresolvedTargets = acc.unresolvedTargets;
+  if (acc.deadIdTargets.length > 0) findings.deadIdTargets = acc.deadIdTargets;
+  if (acc.nonIdForms.length > 0) findings.nonIdForms = acc.nonIdForms;
+  if (acc.placeholders.length > 0) findings.placeholders = acc.placeholders;
+  return { findings, hasLinkText: acc.blocksWithLinkText > 0, volatile: acc.volatile > 0 };
 }
 
 /** The same check as `checkLinkIntegrity`, restricted to one artifact's own live `BlockNode`
@@ -349,33 +383,32 @@ export function owningArtifactId(store: Db, nodeId: string): string | null {
 }
 
 /**
- * The `description` of every live artifact and folder is stored text like a block's, and its links are held the same way: the id form and no other, to a live node. A description is scanned for the two
- * findings that read the text alone (`deadIdTargets`, `nonIdForms`); the owner's id stands in `blockId` and `field` says `description`.
+ * The `description` of a live artifact or folder is stored text like a block's, and its links are held the same way: the id form and no other, to a live node. A description is scanned for the two
+ * findings that read the text alone (`deadIdTargets`, `nonIdForms`); the owner's id stands in `blockId` and `field` says `description`. A node with the `holder` flag is a placeholder that nothing has replaced.
+ * A tombstone is not swept.
  */
-function sweepDescriptions(store: Db, report: LinkIntegrityReport, occurrencesOf: (text: string) => LinkOccurrence[]): void {
-  for (const kind of ['ArtifactNode', 'FolderNode']) {
-    for (const id of allIdsOfKind(store, kind, pathGraphs(store))) {
-      const node = wrap(store, id) as unknown as TreeNode & HasProps & { tombstonedAt?: unknown };
-      if (node.tombstonedAt) continue;
-      const description = getProp(node, 'description');
-      if (!description) continue;
-      const occurrences = occurrencesOf(description);
-      if (occurrences.length === 0) continue;
-      let basePath: string | null = null;
-      try { basePath = node.toDisplayPath(); } catch { basePath = null; }
-      const artifactPath = kind === 'ArtifactNode' ? basePath : null;
-      for (const occ of occurrences) {
-        const idForm = ID_FORM_RE.exec(occ.code);
-        if (idForm) {
-          const dead = deadKindOf(store, idForm[1]);
-          if (dead) report.deadIdTargets.push({ blockId: id, artifactPath, targetId: idForm[1], kind: dead, linkText: occ.text, field: 'description' });
-          continue;
-        }
-        let resolved: string | null = null;
-        try { resolved = resolveOneCode(store, occ.code, basePath, artifactPath, false); } catch { resolved = null; }
-        if (!occ.requiresAnchorMatch || resolved !== null) report.nonIdForms.push({ blockId: id, artifactPath, code: occ.code, linkText: occ.text, field: 'description' });
-      }
+function sweepOwner(store: Db, id: string, kind: string, report: Pick<LinkIntegrityReport, 'deadIdTargets' | 'nonIdForms' | 'placeholders'> & { volatile?: number }, occurrencesOf: (text: string) => LinkOccurrence[]): void {
+  const node = wrap(store, id) as unknown as TreeNode & HasProps & { tombstonedAt?: unknown; holder?: boolean; title?: string };
+  if (node.tombstonedAt) return;
+  if (node.holder === true) report.placeholders.push({ id, kind, title: node.title ?? id, artifactPath: kind === 'ArtifactNode' ? node.toDisplayPath() : null });
+  const description = getProp(node, 'description');
+  if (!description) return;
+  const occurrences = occurrencesOf(description);
+  if (occurrences.length === 0) return;
+  let basePath: string | null = null;
+  try { basePath = node.toDisplayPath(); } catch { basePath = null; }
+  const artifactPath = kind === 'ArtifactNode' ? basePath : null;
+  for (const occ of occurrences) {
+    const idForm = ID_FORM_RE.exec(occ.code);
+    if (idForm) {
+      const dead = deadKindOf(store, idForm[1]);
+      if (dead) report.deadIdTargets.push({ blockId: id, artifactPath, targetId: idForm[1], kind: dead, linkText: occ.text, field: 'description' });
+      continue;
     }
+    report.volatile = (report.volatile ?? 0) + 1;
+    let resolved: string | null = null;
+    try { resolved = resolveOneCode(store, occ.code, basePath, artifactPath, false); } catch { resolved = null; }
+    if (!occ.requiresAnchorMatch || resolved !== null) report.nonIdForms.push({ blockId: id, artifactPath, code: occ.code, linkText: occ.text, field: 'description' });
   }
 }
 
@@ -434,13 +467,15 @@ interface Accumulator {
   deadIdTargets: DeadIdTarget[];
   nonIdForms: NonIdForm[];
   placeholders: UnreplacedPlaceholder[];
+  /** The references of the node in a form other than the id form: what such a reference resolves to depends on the rest of the graph, so the finding it makes can change with a write elsewhere. */
+  volatile: number;
   parseMs: number;
   resolveMs: number;
   pathMs: number;
 }
 
 function newAccumulator(): Accumulator {
-  return { totalLiveBlocks: 0, blocksWithLinkText: 0, discrepancies: [], unresolvedTargets: [], deadIdTargets: [], nonIdForms: [], placeholders: [], parseMs: 0, resolveMs: 0, pathMs: 0 };
+  return { totalLiveBlocks: 0, blocksWithLinkText: 0, discrepancies: [], unresolvedTargets: [], deadIdTargets: [], nonIdForms: [], placeholders: [], volatile: 0, parseMs: 0, resolveMs: 0, pathMs: 0 };
 }
 
 /** What a block held at a moment before a write: the text, and the targets of its own `Link`s. */
@@ -497,6 +532,7 @@ function sweepBlock(store: Db, block: BlockNode, acc: Accumulator, occurrencesOf
     }
     if (debug) acc.resolveMs += Date.now() - tr0;
     const idForm = ID_FORM_RE.exec(code);
+    if (idForm === null && past === undefined) acc.volatile++;
     if (idForm) {
       const dead = past !== undefined && past.removed.has(idForm[1]) ? null : deadKindOf(store, idForm[1]);
       if (dead) acc.deadIdTargets.push({ blockId: block.id, artifactPath, targetId: idForm[1], kind: dead, linkText: occ.text });
@@ -591,6 +627,8 @@ export interface RepairLinkIntegrityResult {
  * comment carries the general version of this invariant — its `recursive` parameter exists because
  * of this exact incident.
  *
+ * `reportAfterOf` gives the report after the repair when the caller keeps one that the repair's own writes have already moved (the link status of the service), instead of a sweep.
+ *
  * A stored `Link` whose target names no node (`LinkIntegrityReport.unresolvedTargets`) is reported,
  * never repaired, and repair does nothing destructive to it: only the blocks named in `discrepancies`
  * are re-resolved, a block named only in `unresolvedTargets` is not touched at all, and in a block
@@ -598,7 +636,7 @@ export interface RepairLinkIntegrityResult {
  * leaves a block's already-stored link alone; a *new* bad code is set aside with a warning, `'skip'`,
  * rather than aborting the whole repair). It disappears only when the block's text no longer has it.
  */
-export function repairLinkIntegrity(store: Db, knownReportBefore?: LinkIntegrityReport): RepairLinkIntegrityResult {
+export function repairLinkIntegrity(store: Db, knownReportBefore?: LinkIntegrityReport, reportAfterOf?: () => LinkIntegrityReport): RepairLinkIntegrityResult {
   const reportBefore = knownReportBefore ?? checkLinkIntegrity(store);
 
   const discrepanciesByArtifact = new Map<string, LinkDiscrepancy[]>();
@@ -640,7 +678,7 @@ export function repairLinkIntegrity(store: Db, knownReportBefore?: LinkIntegrity
   // Also trigger retryDanglingRefs across store
   retryDanglingRefs(store);
 
-  const reportAfter = checkLinkIntegrity(store);
+  const reportAfter = reportAfterOf !== undefined ? reportAfterOf() : checkLinkIntegrity(store);
 
   return {
     reportBefore,

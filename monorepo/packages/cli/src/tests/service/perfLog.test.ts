@@ -10,6 +10,7 @@ import { buildCorpus, type Corpus } from '../support/commandsCorpus.ts';
 import { dumpMirror, isolateService, leftoverProcesses, serviceLog, startService, stopService, updateScratchConfig, type ServiceIsolation } from '../support/serviceHarness.ts';
 import { request } from '../../service/serviceClient';
 import { perfDirOf, PERF_DETAIL_FILE, PERF_SUMMARY_FILE, type PerfSnapshot } from '../../service/perfAccount';
+import { LINK_STATUS_FILE } from '../../service/linkStatusFile';
 import { formatStatus, serviceStatus } from '../../kgService';
 import { resolveProjectConfig } from '@aperas/core/graphConfig';
 
@@ -121,7 +122,7 @@ describe('the account of the service, running', () => {
       if (l.k === 'op') assert.equal(typeof l.ok, 'boolean');
     }
     assert.ok(detail.filter((l) => l.k === 'pass' && l.n === 'linkSweep').every((l) => typeof l.note === 'string'), 'a pass says where it ran');
-    assert.deepEqual(readdirSync(dir).sort(), [PERF_DETAIL_FILE, PERF_SUMMARY_FILE].sort());
+    assert.deepEqual(readdirSync(dir).sort(), [PERF_DETAIL_FILE, PERF_SUMMARY_FILE, LINK_STATUS_FILE].sort(), 'the two files of the performance log, and the cache file of the link status');
     assert.ok(jsonl(join(dir, PERF_SUMMARY_FILE)).length > before, 'the second run added its lines to the summary of the first');
     const st = await serviceStatus();
     assert.equal(st.state, 'stopped');

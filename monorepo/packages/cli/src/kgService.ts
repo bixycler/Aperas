@@ -13,13 +13,14 @@
  */
 
 import { readLock, mirrorLockPath, getLockPath, isProcessAlive, clearLock, claimLock, recordStartingPid, resolveHttpPort, getRunDir } from './service/serviceLock';
-import { ping, pingAnswer, spawnService, waitForReady, projectIdentityOf, sameProject, lockIdentity, assertLockIsMine, perfSnapshot } from './service/serviceClient';
+import { ping, pingAnswer, spawnService, waitForReady, projectIdentityOf, sameProject, lockIdentity, assertLockIsMine, perfSnapshot, searchSnapshot } from './service/serviceClient';
+import type { SearchAnswer } from './service/searchAnswer';
 import type { PerfSnapshot, Tally } from './service/perfAccount';
 import { hasProjectIdentity, sortedPairs, type GraphPair } from './service/serviceProtocol';
 import { computeCodeFingerprint } from './service/codeVersion';
 import { readCliVersion, readBuildInfo, type BuildInfo } from './cliVersion';
 import { readFileSync, statSync } from 'node:fs';
-import { graphsOfProject, resolveProjectConfig, noGraphText, resolveServiceSettings, type SettingSource } from '@aperas/core/graphConfig';
+import { graphsOfProject, resolveProjectConfig, noGraphText, resolveServiceSettings, type SettingSource, type SearchMode } from '@aperas/core/graphConfig';
 import { legacyRefusal } from '@aperas/core/legacyState';
 import { migrationScriptPath } from './migrationScript';
 import { wantsHelp, printHelp } from './kgHelp';
@@ -150,7 +151,7 @@ export const STATUS_EXIT: Record<ServiceState, number> = { ready: 0, starting: 1
 export interface ServiceStatus {
   state: ServiceState;
   /** The two settings of the service as this command resolves them, each with where its value came from (`environment`, `config`, `default`). */
-  settings: { httpPort: SettingSource<number>; runtimeDir: SettingSource<string>; tombstoneGraceSeconds: SettingSource<number>; heapMb: SettingSource<number> };
+  settings: { httpPort: SettingSource<number>; runtimeDir: SettingSource<string>; tombstoneGraceSeconds: SettingSource<number>; heapMb: SettingSource<number>; search: SettingSource<SearchMode> };
   /** The config this command found by the walk-up from the caller's directory. */
   configPath: string;
   /** The project this command resolved, as real paths: what the lock's identity is compared with for `other`. */
@@ -188,6 +189,8 @@ export interface ServiceStatus {
   mirrorLocks: MirrorLockDump[];
   /** The counters of the account of the running service (`service/perfAccount.ts`), read with one request when the service answers; null otherwise, and for a service of older code. */
   perf: PerfSnapshot | null;
+  /** What the running service answers to `search`: the value it runs and that no index is built; null when no service answers or it is of older code. */
+  runningSearch: SearchAnswer | null;
 }
 
 /** The lock beside one mirror, as `aperas service status` dumps it. */
@@ -217,6 +220,7 @@ export async function serviceStatus(): Promise<ServiceStatus> {
   let state: ServiceState = 'stopped';
   let codeFingerprint: string | null = null;
   let perf: PerfSnapshot | null = null;
+  let runningSearch: SearchAnswer | null = null;
   if (lock !== null && alive) {
     if (served !== null && !sameProject(served, mine)) state = 'other';
     else if (lock.status === 'starting') state = 'starting';
@@ -224,14 +228,14 @@ export async function serviceStatus(): Promise<ServiceStatus> {
       const answer = await pingAnswer();
       if (state !== 'other') state = answer ? 'ready' : 'busy';
       codeFingerprint = answer?.codeFingerprint ?? null;
-      if (state === 'ready') perf = await perfSnapshot();
+      if (state === 'ready') { perf = await perfSnapshot(); runningSearch = await searchSnapshot(); }
     }
   }
   const currentCodeFingerprint = computeCodeFingerprint();
   const startedMs = lock ? Date.parse(lock.startedAt) : NaN;
   return {
     state,
-    settings: { httpPort: settings.httpPort, runtimeDir: settings.runtimeDir, tombstoneGraceSeconds: settings.tombstoneGraceSeconds, heapMb: settings.heapMb },
+    settings: { httpPort: settings.httpPort, runtimeDir: settings.runtimeDir, tombstoneGraceSeconds: settings.tombstoneGraceSeconds, heapMb: settings.heapMb, search: settings.search },
     configPath: project.configPath,
     resolvedProjectId: mine.projectId,
     resolvedPairs: sortedPairs(mine.pairs),
@@ -254,6 +258,7 @@ export async function serviceStatus(): Promise<ServiceStatus> {
     lock: lock as Record<string, unknown> | null, // `readLock` parses the file and changes nothing: the fields are the file's own
     mirrorLocks: graphsOfProject(project).map((m) => ({ graph: m.graphId, path: mirrorLockPath(m.apeiron), lock: readLockFileAsIs(mirrorLockPath(m.apeiron)) })),
     perf,
+    runningSearch,
   };
 }
 
@@ -315,6 +320,7 @@ export function formatStatus(st: ServiceStatus): string {
   for (const pair of st.pairs ?? st.resolvedPairs) detail('graph', showPair(pair));
   detail('tombstone window', `${st.settings.tombstoneGraceSeconds.value} s (${describeSource(st.settings.tombstoneGraceSeconds)})`);
   detail('heap', `${st.settings.heapMb.value} MB (${describeSource(st.settings.heapMb)}); the value a start gives the service`);
+  detail('search', `${st.settings.search.value} (${describeSource(st.settings.search)}); the value a start gives the service${st.runningSearch === null ? '' : `; the running service holds ${st.runningSearch.search}, ${st.runningSearch.indexBuilt ? 'index built' : 'no index built'}`}`);
   detail('run directory', `${st.runDir} (${describeSource(st.settings.runtimeDir)})`);
   detail('version', st.version);
   if (st.codeFingerprint !== null) {

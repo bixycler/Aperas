@@ -12,11 +12,12 @@ export async function main(): Promise<void> {
   if (wantsHelp(rawArgs)) {
     printHelp({
       description: 'Run a drift-style link integrity check comparing live block text against stored .links in the store, and listing stored links whose target names no node.',
-      usage: 'aperas check-links [--repair|--fix] [--verbose] [--json] [--reload]',
+      usage: 'aperas check-links [--repair|--fix] [--verbose] [--json] [--reload] [--full]',
       flags: [
         { name: '--repair, --fix', description: 'Automatically re-resolve and flush missing links for affected artifacts. Never changes a stored link whose target names no node.' },
         { name: '--verbose', description: 'Print full discrepancy details per node.' },
         { name: '--json', description: 'Output result as JSON.' },
+        { name: '--full', description: 'Ignore the stored link status and sweep every graph, as a start with no status file does; the report is the same as the status gives.' },
         { name: '--reload', description: 'Reload the store from disk first before running the check.' },
       ],
     });
@@ -27,6 +28,7 @@ export async function main(): Promise<void> {
   const verbose = rawArgs.includes('--verbose');
   const asJson = rawArgs.includes('--json');
   const reload = rawArgs.includes('--reload');
+  const full = rawArgs.includes('--full');
 
   await ensureServiceRunning();
 
@@ -36,7 +38,7 @@ export async function main(): Promise<void> {
     // repair only ever marked the store dirty and left persisting it to the 10s timer (or whatever
     // op happened to flush next), the same "can't stage immediately" trap the skill's own discipline
     // warns about elsewhere. A one-shot corrective sweep should be flushable in the same call.
-    const result = await request<RepairLinkIntegrityResult>({ op: 'checkLinks', repair: true, reload, flush: true });
+    const result = await request<RepairLinkIntegrityResult>({ op: 'checkLinks', repair: true, reload, flush: true, full });
     if (asJson) {
       console.log(JSON.stringify(result, null, 2));
       return;
@@ -53,7 +55,7 @@ export async function main(): Promise<void> {
     return;
   }
 
-  const report = await request<LinkIntegrityReport>({ op: 'checkLinks', repair: false, reload, flush: false });
+  const report = await request<LinkIntegrityReport>({ op: 'checkLinks', repair: false, reload, flush: false, full });
 
   if (asJson) {
     console.log(JSON.stringify(report, null, 2));

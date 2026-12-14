@@ -20,6 +20,7 @@ import { getSocketPath, getRunDir, readLock, isProcessAlive, realPairs, type Loc
 import { encodeMessage, decodeMessage, identityDifference, hasProjectIdentity, sortedPairs, CONFLICT_RESOLUTION_HINT, START_ANYWAY_ENV, PROTOCOL, STORED_SHAPE, SERVICE_OPS, opsDifference, type ClientIdentity, type GraphPair, type ProjectIdentity, type ServiceEnvelope, type ServiceIdentity, type ServiceRequest, type ServiceResponse } from './serviceProtocol';
 import { computeCodeFingerprint } from './codeVersion';
 import type { PerfSnapshot } from './perfAccount';
+import type { SearchAnswer } from './searchAnswer';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const PING_TIMEOUT_MS = 300;
@@ -199,6 +200,16 @@ export async function perfSnapshot(): Promise<PerfSnapshot | null> {
   try {
     const res = await sendRaw({ op: 'perf' }, PING_TIMEOUT_MS);
     return res.ok ? (res.result as PerfSnapshot) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** What the running service of this command's project answers to `search` (its setting and that no index is built), for `aperas service status`; null when none answers in time or it is of older code. Prints nothing. */
+export async function searchSnapshot(): Promise<SearchAnswer | null> {
+  try {
+    const res = await sendRaw({ op: 'search', query: '' }, PING_TIMEOUT_MS);
+    return res.ok ? (res.result as SearchAnswer) : null;
   } catch {
     return null;
   }

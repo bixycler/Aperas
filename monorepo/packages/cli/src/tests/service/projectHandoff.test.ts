@@ -1,7 +1,7 @@
 // The service is handed the project (design/packaging.md, "The project's id and name", "The caller's directory"; planning/core.md, Batch 17 step 3b, piece 2): the service is not started in the
 // project's directory, so `spawnService` gives it `APERAS_CWD` set to the directory of the config the claimer found, and no root and no name; the service finds the same config through the same
 // function. A service started by a caller whose working directory has no config above it, with `APERAS_CWD` in the project, reads the config of the project: what shows is the service's environment
-// (`APERAS_CWD` and none of the retired variables), its log (the flush intervals and the cap it read at boot), `/api/graph` (the name, on the HTTP listener with the token), and `aperas service
+// (`APERAS_CWD` and none of the retired variables), its log (the flush intervals and the cap it read at boot), the HTTP listener's route of the views with the token, and `aperas service
 // status --json` run in a directory with no config, which finds the service through `APERAS_CWD`. The service is real, in the scratch directory of `support/serviceHarness.ts`, which asserts the
 // run directory, the port and the project before anything starts.
 import { describe, test, before, after } from 'node:test';
@@ -63,11 +63,14 @@ describe('a service started for a project reads the config of that project', () 
     assert.ok(log.some((l) => l.includes('Thread size cap: 7 blocks.')), log.join('\n'));
   });
 
-  test('/api/graph on the HTTP listener answers the name of the project', async () => {
+  test('the HTTP listener answers the page\'s call of the views with the token, in the project\'s own route, and has no /api/graph', async () => {
     const lock = readLock()!;
-    const reply = await fetch(`http://127.0.0.1:${lock.httpPort}/api/graph`, { headers: { 'x-aperas-token': readFileSync(getTokenPath(), 'utf-8').trim() } });
-    assert.equal(reply.status, 200);
-    assert.deepEqual(await reply.json(), { name: 'Scratch Proj' });
+    const token = readFileSync(getTokenPath(), 'utf-8').trim();
+    const views = await fetch(`http://127.0.0.1:${lock.httpPort}/v1/projects/scratch.test/views/list`, { method: 'POST', headers: { 'x-aperas-token': token, 'content-type': 'application/json' }, body: '{}' });
+    assert.equal(views.status, 200);
+    assert.equal(((await views.json()) as { ok: boolean }).ok, true);
+    const old = await fetch(`http://127.0.0.1:${lock.httpPort}/api/graph`, { headers: { 'x-aperas-token': token } });
+    assert.equal(old.status, 404);
   });
 
   test('`aperas service status` in a directory with no config, with APERAS_CWD in the project, finds the service: the project\'s port and run directory, the project id and the pairs', () => {

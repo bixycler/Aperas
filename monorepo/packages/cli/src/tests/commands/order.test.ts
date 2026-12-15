@@ -14,7 +14,7 @@ import { createNode, linksInOrder, resolveTreeView, wrap, type ArtifactNode, typ
 import { runBacklinks } from '../../kgBacklinks';
 import { runProfileCreate, runProfileCreateView, runProfileList, runProfileListView } from '../../kgProfile';
 import { runIngest } from '../../kgIngest';
-import { runTree, type TreeRenderResult } from '../../kgTree';
+import { runTree, treeLines, type TreeResult } from '../../kgTree';
 import { runReverseTrack } from '../../kgTrack';
 import { runUnfold } from '../../kgUnfold';
 import { makeFixtureStore, type FixtureStore } from '../support/fixture.ts';
@@ -25,10 +25,7 @@ const plain = { noHolders: false, showTombstoned: false };
 const bare = (id: string): string => id.split(':')[1];
 const asNodes = (ids: readonly string[]): ApeironNode[] => ids as unknown as ApeironNode[];
 const ascending = (xs: readonly string[]): string[] => [...xs].sort(compareIds);
-const lines = (r: string[] | TreeRenderResult): string[] => {
-  assert.ok(Array.isArray(r), 'the text format returns lines');
-  return r;
-};
+const lines = (r: TreeResult): string[] => treeLines(r);
 
 describe('orders of the shell', () => {
   let fx: FixtureStore;
@@ -179,7 +176,7 @@ describe('orders of the shell', () => {
     });
 
     test('render-tree, the structured form the web reads, lists them in that order', () => {
-      const out = runTree(fx.store, { pathArg: 'ord_demo/target.md', viewRef: 'links-tree', format: 'render-tree', ...plain }) as TreeRenderResult;
+      const out = runTree(fx.store, { pathArg: 'ord_demo/target.md', viewRef: 'links-tree', ...plain });
       type RNode = { kind: string; id: string; children?: RNode[] };
       const found: string[] = [];
       const walk = (n: RNode): void => { if (n.kind === 'link') found.push(n.id); for (const k of n.children ?? []) walk(k); };

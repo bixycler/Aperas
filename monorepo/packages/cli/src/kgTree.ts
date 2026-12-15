@@ -8,23 +8,22 @@
 import type { Db } from '@aperas/core/shell/db';
 import { treeAddressOf } from '@aperas/core/shell/address';
 import { resolveDeepPath } from '@aperas/core/shell/resolve';
-import { wrap, resolveTreeView, buildRenderTree, type TreeNode, type TreeView, type RenderNodeItem } from '@aperas/core/shell/node';
+import { wrap, resolveTreeView, buildRenderTree, buildPlainRenderTree, toText, type TreeNode, type TreeView, type RenderNodeItem } from '@aperas/core/shell/node';
 import { ensureServiceRunning, request } from './service/serviceClient';
 import { wantsHelp, printHelp } from './kgHelp';
 
-/** `format: 'render-tree'`'s own return shape — `path` alongside `tree` rather than spliced into
- *  it as a first line, since a `RenderNodeItem` has no string-line slot to splice into (unlike the
- *  `'text'` case's `aperas://tree/<path>` breadcrumb line, below). */
-export interface TreeRenderResult { path: string | null; tree: RenderNodeItem | null }
+/** The service's `tree`: the render of a node as data. `tree` is the render tree of `buildRenderTree` (a view is given, or the default one is named) or of `buildPlainRenderTree` (none is), `null` when the node itself is hidden as a tombstone;
+ *  `path` is the display path of the node (null for a node with no walkable path) and `address` the address `aperas://<graph id>/<path>` that names it, which the text of the CLI prints as its first line. */
+export interface TreeResult { path: string | null; address: string | null; tree: RenderNodeItem | null }
 
-type TreeReq = { pathArg?: string; maxDepth?: number; noHolders: boolean; showTombstoned: boolean; viewRef?: string; format?: 'text' | 'render-tree'; reload?: boolean };
+type TreeReq = { pathArg?: string; maxDepth?: number; noHolders: boolean; showTombstoned: boolean; viewRef?: string; reload?: boolean };
 
 /** A `--view` that names the default view mints it on first use; a refusal after that takes what it minted with it. */
-export function runTree(store: Db, req: TreeReq): string[] | TreeRenderResult {
+export function runTree(store: Db, req: TreeReq): TreeResult {
   return store.write.guard(() => renderTree(store, req));
 }
 
-function renderTree(store: Db, req: TreeReq): string[] | TreeRenderResult {
+function renderTree(store: Db, req: TreeReq): TreeResult {
   // Unlike `unfold`/`fold` (which always need *some* view to mutate, so an omitted `--view`
   // resolves to the default one), an omitted `--view` here means plain title-only rendering —
   // `view` stays `undefined` rather than falling back to `resolveTreeView`'s own default-view
@@ -45,22 +44,19 @@ function renderTree(store: Db, req: TreeReq): string[] | TreeRenderResult {
   }
   const node = wrap(store, id) as unknown as TreeNode;
   const path = node.toPath();
-  if (req.format === 'render-tree') {
-    // The structured render only exists for the view-based renderer (`buildRenderTree`, §13) — the
-    // plain title-only default has no `ConeInfo`/canonical-position machinery to build one from,
-    // so this refuses rather than silently degrading to an empty or partial tree.
-    if (!view) throw new Error("'--format render-tree' requires '--view <viewRef>' — the structured render only exists for the view-based renderer.");
-    const tree = buildRenderTree(store, id, view, { maxDepth: req.maxDepth, noHolders: req.noHolders, showTombstoned: req.showTombstoned });
-    return { path: node.toDisplayPath(), tree };
-  }
-  const lines = node.renderTree({ maxDepth: req.maxDepth, noHolders: req.noHolders, showTombstoned: req.showTombstoned, view });
-  // One breadcrumb for the node this render actually started from — every line below it is already
-  // relative to this point (that's what a tree render *is*), so repeating the full path on each of
-  // them would say the same prefix over and over for no reason. `aperas path`'s own format
-  // (`aperas://<graph id>/<path>`), so it's directly reusable as a `<ref>` elsewhere without a second
-  // command — the gap this was added to close. Omitted (not printed as broken) for whatever
-  // `toPath()` itself can't walk: a `BlockNode` missing `parent`/`title` along the way.
-  return path !== null ? [treeAddressOf(store, path, id), ...lines] : lines;
+  const opts = { maxDepth: req.maxDepth, noHolders: req.noHolders, showTombstoned: req.showTombstoned };
+  const tree = view ? buildRenderTree(store, id, view, opts) : buildPlainRenderTree(store, id, opts);
+  // The address names the node this render actually started from — every line below it is already relative to this point (that's what a tree render *is*), so repeating the full path on each of them would say the same prefix over and over
+  // for no reason. It is `aperas path`'s own format (`aperas://<graph id>/<path>`), so it is directly reusable as a `<ref>` elsewhere without a second command. Null (not printed as broken) for whatever `toPath()` itself can't walk: a
+  // `BlockNode` missing `parent`/`title` along the way.
+  return { path: node.toDisplayPath(), address: path !== null ? treeAddressOf(store, path, id) : null, tree };
+}
+
+/** The lines of `aperas tree` for a result of `runTree`: the address of the node, when it has one, then the lines of the render. */
+export function treeLines(result: TreeResult): string[] {
+  const lines: string[] = [];
+  if (result.tree) toText([result.tree], lines);
+  return result.address !== null ? [result.address, ...lines] : lines;
 }
 
 export async function main(): Promise<void> {
@@ -117,9 +113,14 @@ export async function main(): Promise<void> {
   // instead (design/treeview.md) — set by a prior `aperas zoom`, or the corpus root if none.
   if (pathArg === undefined && viewFlagIdx === -1) pathArg = '.';
 
+  // `--format` is the CLI's own choice of what to print, not a field of the request: the service answers the same structure either way, and a structured render needs a view.
+  if (format === 'render-tree' && viewRef === undefined) {
+    throw new Error("'--format render-tree' requires '--view <viewRef>' — the structured render only exists for the view-based renderer.");
+  }
   await ensureServiceRunning();
-  const result = await request<ReturnType<typeof runTree>>({ op: 'tree', pathArg, maxDepth, noHolders, showTombstoned, viewRef, format, reload });
-  console.log(Array.isArray(result) ? result.join('\n') : JSON.stringify(result, null, 2));
+  const result = await request<TreeResult>({ op: 'tree', pathArg, maxDepth, noHolders, showTombstoned, viewRef, reload });
+  // `--format render-tree` prints the structured render, `{path, tree}`, as it always has; the default prints the lines.
+  console.log(format === 'render-tree' ? JSON.stringify({ path: result.path, tree: result.tree }, null, 2) : treeLines(result).join('\n'));
 }
 
 if (process.argv[1]?.endsWith('kgTree.ts')) {

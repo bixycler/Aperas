@@ -8,7 +8,6 @@ import { describe, test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { runRemove } from '../../kgRemove';
 import { runShow } from '../../kgShow';
-import { runTree } from '../../kgTree';
 import { runIngest } from '../../kgIngest';
 import { runReverseTrack } from '../../kgTrack';
 import { dumpMirror } from '@aperas/core/shell/mirrorDump';
@@ -16,6 +15,7 @@ import { wrap, type BlockNode } from '@aperas/core/shell/node';
 import { makeFixtureStore, type FixtureStore } from '../support/fixture.ts';
 import { buildCorpus, idOf, parseTree, projectToDisk, writeArtifact, type Corpus } from '../support/commandsCorpus.ts';
 import { tombstonesInLists } from '../support/mirrorLists.ts';
+import { runTreeText } from '../support/cliText.ts';
 
 const refuses = (fn: () => unknown, message: RegExp): void => assert.throws(fn, (e: unknown) => e instanceof Error && message.test(e.message), `expected a refusal matching ${message}`);
 const NOT_TRACKED = /isn't a tracked artifact\/folder path, deep path, bare node code, or full node id/;
@@ -29,7 +29,7 @@ describe('remove', () => {
   const deadAt = (id: string): unknown => runShow(fx.store, id).tombstonedAt;
   const isDead = (id: string): boolean => typeof deadAt(id) === 'string' && !Number.isNaN(Date.parse(deadAt(id) as string));
   const isLive = (id: string): boolean => deadAt(id) === undefined;
-  const tree = (path: string, showTombstoned: boolean) => parseTree(runTree(fx.store, { pathArg: path, noHolders: false, showTombstoned }) as string[]);
+  const tree = (path: string, showTombstoned: boolean) => parseTree(runTreeText(fx.store, { pathArg: path, noHolders: false, showTombstoned }) as string[]);
 
   describe('refused', () => {
     test('the root of the artifacts, and nothing is removed', () => {

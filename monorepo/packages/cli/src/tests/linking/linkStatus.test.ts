@@ -3,12 +3,10 @@
 // not change is used whole (the coarse gate, nothing hashed or checked); a file of another version or no status at all is ignored; and the count of findings under a container is what the findings at and under it add up to.
 import { describe, test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { runInsert } from '../../kgInsert';
 import { runUpdate } from '../../kgUpdate';
 import { runRemove } from '../../kgRemove';
 import { runRevive } from '../../kgRevive';
 import { runIngest } from '../../kgIngest';
-import { runResolve } from '../../kgResolve';
 import { wrap, sweepTombstones, type BlockNode } from '@aperas/core/shell/node';
 import { openDb, graphOfId } from '@aperas/core/shell/db';
 import { dumpMirror } from '@aperas/core/shell/mirrorDump';
@@ -16,6 +14,7 @@ import { checkLinkIntegrity, findingCount, type LinkIntegrityReport } from '@ape
 import { LinkStatus, LINK_STATUS_CODE_VERSION, type StampTable } from '@aperas/core/shell/linkStatus';
 import { makeFixtureStore, type FixtureStore } from '../support/fixture.ts';
 import { buildCorpus, writeArtifact, type Corpus } from '../support/commandsCorpus.ts';
+import { runInsertText, runResolveText } from '../support/cliText.ts';
 
 const DEAD = 'BlockNode:00ZZZZZZZZZZZ';
 
@@ -39,7 +38,7 @@ describe('the link status equals the sweep of the whole project', () => {
     const report = status.report();
     assert.equal(status.count(), findingCount({ discrepancies: report.discrepancies, unresolvedTargets: report.unresolvedTargets, deadIdTargets: report.deadIdTargets, nonIdForms: report.nonIdForms, placeholders: report.placeholders }), `${label}: the count at the root is the findings`);
   };
-  const made = (path: string, markdown: string): string => runInsert(fx.store, { path, markdown }).lines[0].split('  ')[0].replace('aperas://id/', '');
+  const made = (path: string, markdown: string): string => runInsertText(fx.store, { path, markdown }).lines[0].split('  ')[0].replace('aperas://id/', '');
   const setText = (id: string, text: string): void => { (wrap(fx.store, id) as unknown as BlockNode).text = text; };
 
   test('a status built over the corpus equals the sweep, and holds the placeholder the corpus made', () => {
@@ -97,7 +96,7 @@ describe('the link status equals the sweep of the whole project', () => {
     runIngest(fx.store, ['cmd_demo/delta.md'], true, false);
     agrees('an artifact ingested from a file');
     assert.ok(status.report().placeholders.some((p) => p.title.includes('NotYetWrittenDelta')), 'its placeholder is a finding');
-    runResolve(fx.store, { paths: ['cmd_demo/never-written.md'], createHolder: true });
+    runResolveText(fx.store, { paths: ['cmd_demo/never-written.md'], createHolder: true });
     agrees('a placeholder made by resolve');
   });
 
@@ -155,7 +154,7 @@ describe('the gates of a start: the stamp, the hashes and the file', () => {
     const dir = fx.root;
     const saved = LinkStatus.build(fx.store).serialize(allGraphs('before'));
     // The outside changes the files: the text of a block, and a block that others cite goes (its tombstone swept).
-    const one = runInsert(fx.store, { path: c.dup, markdown: 'Plain.\n' }).lines[0].split('  ')[0].replace('aperas://id/', '');
+    const one = runInsertText(fx.store, { path: c.dup, markdown: 'Plain.\n' }).lines[0].split('  ')[0].replace('aperas://id/', '');
     (wrap(fx.store, one) as unknown as BlockNode).text = `Plain, now with [gone](aperas://id/${DEAD}).`;
     runRemove(fx.store, { path: c.betaSec });
     sweepTombstones(fx.store);

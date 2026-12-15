@@ -86,7 +86,7 @@ export function checkLinkRefusals(store: Db, DEMO_DIR: string): string {
 
   // A link to a not-yet-existing deep path still places a holder, and a single good anchor is stored.
   const okInsert = runInsert(store, { path: `aperas://id/${citingItem.id}`, markdown: `- A [deep]([[/${DEMO_DIR}/not_yet_written.md/Nowhere]]) and a [good](${goodHref}).\n` });
-  const okId = okInsert.lines[0].split(/\s+/)[0].replace('aperas://id/', '');
+  const okId = (okInsert as { created: Array<{ id: string }> }).created[0].id;
   const okTargets = (((wrap(store, okId) as unknown as BlockNode).links as unknown as Array<{ target: { id: string; holder?: boolean } }>) ?? []).map((l) => l.target);
   if (!okTargets.some((t) => t.id === linkTargetCitedId)) throw new Error(`Expected the single-anchor link to be stored on ${linkTargetCitedId}, got ${JSON.stringify(okTargets.map((t) => t.id))}.`);
   if (!okTargets.some((t) => t.holder === true)) throw new Error(`Expected the deep-path link to a non-existing target to place a holder, got ${JSON.stringify(okTargets)}.`);

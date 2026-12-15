@@ -33,7 +33,7 @@
  * machinery, matching the two-tier split the design doc itself draws.
  */
 
-import { graphPathOfAddress, threadsAliasRest } from './address';
+import { graphPathOfAddress, pathScopeGraph, threadsAliasRest } from './address';
 import { graphOfId, nodeExists, type Db } from './db';
 import type { GraphName } from '@aperas/core/apeironNgn/interface';
 import { wrap, createNode } from './node';
@@ -290,6 +290,6 @@ export function resolveDeepPathDetail(store: Db, ref: string, opts: CreateOpts =
   }
 
   const trace: ResolveTraceEntry[] = [];
-  const id = resolveTokens(store, store.defaultGraph, pathTokens, opts, trace);
+  const id = resolveTokens(store, pathScopeGraph(store), pathTokens, opts, trace);
   return id ? { id, trace } : null;
 }

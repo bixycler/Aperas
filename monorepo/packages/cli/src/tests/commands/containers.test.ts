@@ -5,10 +5,10 @@ import { describe, test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { generateNodeId } from '@aperas/core/snowflake';
 import { createNode, tombstoneVacuousContainers, wrap, type BlockNode } from '@aperas/core/shell/node';
-import { runInsert } from '../../kgInsert';
 import { runRemove } from '../../kgRemove';
 import { runShow } from '../../kgShow';
 import { makeFixtureStore, type FixtureStore } from '../support/fixture.ts';
+import { runInsertText } from '../support/cliText.ts';
 
 describe('containers a removal empties', () => {
   let fx: FixtureStore;
@@ -83,7 +83,7 @@ describe('containers a removal empties', () => {
     const target = block('paragraph', 'elsewhere', host);
     attach(list, only);
     attach(host, list, target);
-    runInsert(fx.store, { path: only.id, after: target.id });
+    runInsertText(fx.store, { path: only.id, after: target.id });
     assert.deepEqual(kids(list.id), [], 'the item left the list');
     assert.deepEqual([dead(only.id), dead(list.id)], [false, false], 'nothing is tombstoned by a move: the rule of the container is a removal\'s');
     assert.equal((wrap(fx.store, only.id) as unknown as BlockNode).parent?.id, host, 'the item is live under its new parent');

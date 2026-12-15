@@ -13,6 +13,10 @@ import { buildCorpus, type Corpus } from '../support/commandsCorpus.ts';
 import { dumpMirror, isolateService, startService, stopService, leftoverProcesses, readMirrorFile, serviceLog, type ServiceIsolation } from '../support/serviceHarness.ts';
 import { request } from '../../service/serviceClient';
 import type { ServiceRequest } from '../../service/serviceProtocol';
+import { treeLines as linesOfTree, type TreeResult } from '../../kgTree';
+import { insertLines, type InsertResult } from '../../kgInsert';
+import type { ResolveResult } from '../../kgResolve';
+import type { PathResult } from '../../kgPath';
 
 /** The ops of `handle()` that no case here reaches, by name, each with the reason. The three link ops are gone from the service; none is waived. */
 const WAIVED: Record<string, string> = {};
@@ -38,7 +42,7 @@ describe('service: every op of handle()', () => {
     await assert.rejects(request(req), (e: unknown) => e instanceof Error && message.test(e.message), `expected a refusal matching ${message}`);
   };
   const onDisk = (path: string): string => join(fx.artifactsRoot, path);
-  const treeLines = (path: string): Promise<string[]> => call<string[]>({ op: 'tree', pathArg: path, noHolders: false, showTombstoned: false, reload: false });
+  const treeLines = async (path: string): Promise<string[]> => linesOfTree(await call<TreeResult>({ op: 'tree', pathArg: path, noHolders: false, showTombstoned: false, reload: false }));
 
   before(async () => {
     fx = makeFixtureStore('cmd_demo');
@@ -85,15 +89,15 @@ describe('service: every op of handle()', () => {
   });
 
   describe('the reads', () => {
-    test('tree renders a subtree as lines, and the same after a reload asked for in the request', async () => {
+    test('tree renders a subtree as data that the CLI writes as lines, and the same after a reload asked for in the request', async () => {
       const lines = await treeLines('cmd_demo/dup.md');
       assert.equal(lines[0], 'aperas://tree/cmd_demo/dup.md');
       assert.ok(lines.some((l) => l.includes(c.itemOne) && l.includes('## Item One')), lines.join('\n'));
-      assert.deepEqual(await call({ op: 'tree', pathArg: 'cmd_demo/dup.md', noHolders: false, showTombstoned: false, reload: true }), lines);
+      assert.deepEqual(linesOfTree(await call<TreeResult>({ op: 'tree', pathArg: 'cmd_demo/dup.md', noHolders: false, showTombstoned: false, reload: true })), lines);
     });
 
     test('path gives the address of an id: aperas://<graph id>/<deep path>', async () => {
-      assert.equal(await call({ op: 'path', idArg: c.betaSec, reload: false }), 'aperas://tree/cmd_demo/beta.md/--beta/---beta-section');
+      assert.deepEqual(await call<PathResult>({ op: 'path', idArg: c.betaSec, reload: false }), { id: c.betaSec, address: 'aperas://tree/cmd_demo/beta.md/--beta/---beta-section' });
     });
 
     test('backlinks lists the blocks that cite a node, with their text when asked', async () => {
@@ -110,15 +114,19 @@ describe('service: every op of handle()', () => {
       assert.deepEqual([doc['@id'], doc.title, doc.type, doc.text, doc.parent], [c.betaSec, '## Beta Section', 'heading', 'Beta section text.', c.beta]);
     });
 
-    test('resolve gives the id of each segment of a path, and refuses one it cannot place', async () => {
-      const r = await call<{ lines: string[] }>({ op: 'resolve', paths: ['cmd_demo/beta.md/Beta', 'cmd_demo/beta.md/Beta/Beta Section'], createHolder: false, flush: false, reload: false });
-      assert.deepEqual(r.lines.map((l) => l.split('  ')[0]), [`aperas://id/${c.beta}`, `aperas://id/${c.betaSec}`]);
-      await refused({ op: 'resolve', paths: ['cmd_demo/nothing.md'], createHolder: false, flush: false, reload: false }, /isn't a tracked artifact\/folder path/);
+    test('resolve gives the id of each path, and answers a refusal in the entry of one it cannot place', async () => {
+      const r = await call<ResolveResult>({ op: 'resolve', paths: ['cmd_demo/beta.md/Beta', 'cmd_demo/beta.md/Beta/Beta Section'], createHolder: false, flush: false, reload: false });
+      assert.deepEqual(r.nodes.map((n) => ('id' in n ? n.id : n.refusal)), [c.beta, c.betaSec]);
+      const miss = await call<ResolveResult>({ op: 'resolve', paths: ['cmd_demo/nothing.md', 'cmd_demo/beta.md'], createHolder: false, flush: false, reload: false });
+      const [first, second] = miss.nodes;
+      assert.ok('refusal' in first && /isn't a tracked artifact\/folder path/.test(first.refusal), JSON.stringify(first));
+      assert.ok('id' in second && second.id === c.betaArt, 'the path after the miss is resolved too');
     });
 
     test('resolve with createHolder mints the missing title as a holder and marks the store for a flush', async () => {
-      const r = await call<{ lines: string[] }>({ op: 'resolve', paths: ['cmd_demo/gamma.md/Gamma/Later'], titles: ['Later'], createHolder: true, flush: true, reload: false });
-      assert.ok(r.lines[r.lines.length - 1].endsWith('Later  (created holder)'), r.lines.join('\n'));
+      const r = await call<ResolveResult>({ op: 'resolve', paths: ['cmd_demo/gamma.md/Gamma/Later'], titles: ['Later'], createHolder: true, flush: true, reload: false });
+      const last = r.nodes[r.nodes.length - 1]!;
+      assert.ok('created' in last && last.created === true && last.title.endsWith('Later'), JSON.stringify(r));
       assert.ok(readMirrorFile(iso, 'BlockNode').includes('"## Later"'), 'flush: true wrote the holder to the mirror');
     });
   });
@@ -152,7 +160,7 @@ describe('service: every op of handle()', () => {
       writeFileSync(onDisk('cmd_demo/gone.md'), '# Gone\n\nSoon gone.\n', 'utf-8');
       await call({ op: 'ingest', paths: ['cmd_demo/gone.md'], flush: false, reload: false, track: true, force: false });
       rmSync(onDisk('cmd_demo/gone.md'));
-      const goneId = (await call<{ lines: string[] }>({ op: 'resolve', paths: ['cmd_demo/gone.md'], createHolder: false, flush: false, reload: false })).lines[0].split('  ')[0].replace('aperas://id/', '');
+      const goneId = ((await call<ResolveResult>({ op: 'resolve', paths: ['cmd_demo/gone.md'], createHolder: false, flush: false, reload: false })).nodes[0] as { id: string }).id;
       const held = await call<{ removed?: number; pendingRemovals?: string[] }>({ op: 'track', paths: [], flush: false, reload: false, force: false });
       assert.deepEqual([held.removed, held.pendingRemovals], [0, ['cmd_demo/gone.md']]);
       assert.equal((await call<{ tombstonedAt?: string }>({ op: 'show', pathArg: goneId, reload: false })).tombstonedAt, undefined, 'the artifact is still live');
@@ -211,7 +219,7 @@ describe('service: every op of handle()', () => {
     test('zoom roots the view, and tree with that view renders its structured form from the root', async () => {
       const z = await call<{ id: string; view: string; path: string }>({ op: 'zoom', ref: 'cmd_demo/beta.md', viewRef: 'mine', flush: false, reload: false });
       assert.deepEqual([z.id, z.view, z.path], [c.betaArt, 'mine', 'cmd_demo/beta.md']);
-      const t = await call<{ path: string; tree: { id: string; found: boolean; tier: string; children: unknown[] } }>({ op: 'tree', viewRef: 'mine', noHolders: false, showTombstoned: false, format: 'render-tree', reload: false });
+      const t = await call<{ path: string; tree: { id: string; found: boolean; tier: string; children: unknown[] } }>({ op: 'tree', viewRef: 'mine', noHolders: false, showTombstoned: false, reload: false });
       assert.deepEqual([t.path, t.tree.id, t.tree.found, t.tree.tier], ['cmd_demo/beta.md', c.betaArt, true, 'unfolded']);
       assert.ok(t.tree.children.length > 0);
     });
@@ -227,8 +235,8 @@ describe('service: every op of handle()', () => {
 
   describe('the writes', () => {
     test('insert makes a block under a node; it reaches the mirror at the next flush, not before', async () => {
-      const r = await call<{ lines: string[] }>({ op: 'insert', path: 'cmd_demo/dup.md/Dup', markdown: '## Item Three\n\nThree.\n', flush: false, reload: false });
-      assert.match(r.lines[0], /^aperas:\/\/id\/BlockNode:\S+  \[heading\]  ## Item Three  \(created\)$/);
+      const r = await call<InsertResult>({ op: 'insert', path: 'cmd_demo/dup.md/Dup', markdown: '## Item Three\n\nThree.\n', flush: false, reload: false });
+      assert.match(insertLines(r)[0]!, /^aperas:\/\/id\/BlockNode:\S+  \[heading\]  ## Item Three  \(created\)$/);
       assert.ok((await treeLines('cmd_demo/dup.md')).some((l) => l.includes('## Item Three')));
       assert.ok(!readMirrorFile(iso, 'BlockNode').includes('Item Three'), 'not flushed yet');
       assert.deepEqual(await call({ op: 'flush', clobber: false }), { clobbered: false });
@@ -251,9 +259,9 @@ describe('service: every op of handle()', () => {
       assert.deepEqual(await call({ op: 'remove', path: c.betaOther, flush: false, reload: false }), { id: c.betaOther });
       assert.ok(!(await treeLines('cmd_demo/beta.md')).some((l) => l.includes(c.betaOther)));
       // A tombstone leaves the list of its container: nothing in place with the flag, and the tombstone shown by its id.
-      const withFlag = await call<string[]>({ op: 'tree', pathArg: 'cmd_demo/beta.md', noHolders: false, showTombstoned: true, reload: false });
+      const withFlag = linesOfTree(await call<TreeResult>({ op: 'tree', pathArg: 'cmd_demo/beta.md', noHolders: false, showTombstoned: true, reload: false }));
       assert.ok(!withFlag.some((l) => l.includes(c.betaOther)));
-      const byId = await call<string[]>({ op: 'tree', pathArg: c.betaOther, noHolders: false, showTombstoned: true, reload: false });
+      const byId = linesOfTree(await call<TreeResult>({ op: 'tree', pathArg: c.betaOther, noHolders: false, showTombstoned: true, reload: false }));
       assert.ok(byId.some((l) => l.includes(c.betaOther) && l.includes('(tombstoned)')));
     });
 
@@ -332,19 +340,19 @@ describe('service: every op of handle()', () => {
       assert.equal((await reloaded<{ id: string }>({ op: 'unfold', ref: 'cmd_demo/alpha.md', viewRef: 'rlv', showTombstoned: false, flush: false, reload: false })).id, c.alphaArt);
       assert.equal((await reloaded<{ id: string }>({ op: 'zoom', ref: 'cmd_demo/beta.md', viewRef: 'rlv', flush: false, reload: false })).id, c.betaArt);
       assert.equal((await reloaded<{ id: string }>({ op: 'fold', ref: 'cmd_demo/alpha.md', viewRef: 'rlv', flush: false, reload: false })).id, c.alphaArt);
-      assert.equal((await reloaded<string[]>({ op: 'tree', pathArg: 'cmd_demo/dup.md', noHolders: false, showTombstoned: false, reload: false }))[0], 'aperas://tree/cmd_demo/dup.md');
-      assert.equal(await reloaded({ op: 'path', idArg: c.betaSec, reload: false }), 'aperas://tree/cmd_demo/beta.md/--beta/---beta-section');
+      assert.equal(linesOfTree(await reloaded<TreeResult>({ op: 'tree', pathArg: 'cmd_demo/dup.md', noHolders: false, showTombstoned: false, reload: false }))[0], 'aperas://tree/cmd_demo/dup.md');
+      assert.equal((await reloaded<PathResult>({ op: 'path', idArg: c.betaSec, reload: false })).address, 'aperas://tree/cmd_demo/beta.md/--beta/---beta-section');
       assert.equal((await reloaded<unknown[]>({ op: 'backlinks', pathArg: c.betaSec, includeText: false, reload: false })).length, 2);
       assert.equal((await reloaded<{ '@id': string }>({ op: 'show', pathArg: c.betaSec, reload: false }))['@id'], c.betaSec);
-      assert.equal((await reloaded<{ lines: string[] }>({ op: 'resolve', paths: ['cmd_demo/beta.md'], createHolder: false, flush: false, reload: false })).lines.length, 1);
+      assert.equal((await reloaded<ResolveResult>({ op: 'resolve', paths: ['cmd_demo/beta.md'], createHolder: false, flush: false, reload: false })).nodes.length, 1);
       assert.ok(Array.isArray((await reloaded<{ neverProjected: unknown[] }>({ op: 'trackReverse', reload: false })).neverProjected));
       assert.equal((await reloaded<{ trackedCount: number; skippedCount: number }>({ op: 'track', paths: ['cmd_demo/beta.md'], flush: false, reload: false, force: false })).skippedCount, 1);
       assert.deepEqual((await reloaded<{ ingested: unknown[] }>({ op: 'ingest', paths: ['cmd_demo/beta.md'], flush: false, reload: false, track: false, force: false })).ingested, []);
       assert.equal((await reloaded<{ targetFile: string }>({ op: 'project', path: 'cmd_demo/dup.md', dryRun: true, force: false, flush: false, reload: false })).targetFile, onDisk('cmd_demo/dup.md'));
       assert.deepEqual((await reloaded<{ discrepancies: unknown[] }>({ op: 'checkLinks', repair: false, reload: false, flush: false })).discrepancies, []);
 
-      const made = await reloaded<{ lines: string[] }>({ op: 'insert', path: 'cmd_demo/dup.md/Dup', markdown: '## Reload Probe\n\nProbe.\n', flush: false, reload: false });
-      const probe = made.lines[0].split('  ')[0].replace('aperas://id/', '');
+      const made = await reloaded<InsertResult>({ op: 'insert', path: 'cmd_demo/dup.md/Dup', markdown: '## Reload Probe\n\nProbe.\n', flush: false, reload: false });
+      const probe = made.created[0]!.id;
       await reloaded({ op: 'update', path: probe, markdown: 'Probe, changed.', textOnly: true, flush: false, reload: false });
       assert.equal((await reloaded<{ toTitle: string }>({ op: 'retype', path: probe, to: 'h3', flush: false, reload: false })).toTitle, '### Reload Probe');
       assert.deepEqual(await reloaded({ op: 'remove', path: probe, flush: false, reload: false }), { id: probe });
@@ -358,8 +366,8 @@ describe('service: every op of handle()', () => {
     const stateText = (): string => readFileSync(join(fx.viewsRoot, 'TreeView.jsonld'), 'utf-8');
 
     test('insert, retype and remove each write the mirror before they answer', async () => {
-      const made = await call<{ lines: string[] }>({ op: 'insert', path: 'cmd_demo/dup.md/Dup', markdown: '## Flushed\n', flush: true, reload: false });
-      const id = made.lines[0].split('  ')[0].replace('aperas://id/', '');
+      const made = await call<InsertResult>({ op: 'insert', path: 'cmd_demo/dup.md/Dup', markdown: '## Flushed\n', flush: true, reload: false });
+      const id = made.created[0]!.id;
       assert.equal(blockDoc(id)?.title, '## Flushed');
       await call({ op: 'retype', path: id, to: 'h3', flush: true, reload: false });
       assert.equal(blockDoc(id)?.title, '### Flushed');
@@ -401,22 +409,21 @@ describe('service: every op of handle()', () => {
   });
 
   describe('what a write breaks', () => {
-    const idOfLine = (line: string): string => line.split('  ')[0].replace('aperas://id/', '');
     let citing = '';
 
     test('an insert of a block with a relative path link comes back without linkBreakage, the link is stored, and the sweep finds nothing', async () => {
-      const r = await call<{ lines: string[]; linkResolution: { resolved: number }; linkBreakage?: unknown }>({ op: 'insert', path: 'cmd_demo/dup.md/Dup', markdown: 'To [beta](./beta.md).\n', flush: true, reload: false });
+      const r = await call<{ created: Array<{ id: string }>; linkResolution: { resolved: number }; linkBreakage?: unknown }>({ op: 'insert', path: 'cmd_demo/dup.md/Dup', markdown: 'To [beta](./beta.md).\n', flush: true, reload: false });
       assert.deepEqual([r.linkResolution.resolved, r.linkBreakage], [1, undefined]);
-      const shown = await call<{ links?: Array<{ target: string }> }>({ op: 'show', pathArg: idOfLine(r.lines[0]), reload: false });
+      const shown = await call<{ links?: Array<{ target: string }> }>({ op: 'show', pathArg: r.created[0].id, reload: false });
       assert.deepEqual(shown.links?.map((l) => l.target), [c.betaArt]);
       assert.deepEqual((await call<{ discrepancies: unknown[] }>({ op: 'checkLinks', repair: false, reload: false, flush: false })).discrepancies, []);
     });
 
     test('a write that makes a link code resolvable in a block that holds no link for it is left to the sweep of the whole graph: the write is not about that block, and its answer carries no linkBreakage', async () => {
-      const first = await call<{ lines: string[]; linkResolution: { dangling: number }; linkBreakage?: unknown }>({ op: 'insert', path: 'cmd_demo/gamma.md/Gamma', markdown: 'Citing [late]([[#late]]).\n', flush: true, reload: false });
-      citing = idOfLine(first.lines[0]);
+      const first = await call<{ created: Array<{ id: string }>; linkResolution: { dangling: number }; linkBreakage?: unknown }>({ op: 'insert', path: 'cmd_demo/gamma.md/Gamma', markdown: 'Citing [late]([[#late]]).\n', flush: true, reload: false });
+      citing = first.created[0].id;
       assert.deepEqual([first.linkResolution.dangling, first.linkBreakage], [1, undefined], 'the code resolves to nothing yet, which is not a breakage');
-      const second = await call<{ lines: string[]; linkBreakage?: Array<{ blockId: string; code: string }> }>({ op: 'insert', path: 'cmd_demo/gamma.md', markdown: "# Late <a name='late' class='aperas-anchor aperas-tree'></a>\n", flush: true, reload: false });
+      const second = await call<{ created: Array<{ id: string }>; linkBreakage?: Array<{ blockId: string; code: string }> }>({ op: 'insert', path: 'cmd_demo/gamma.md', markdown: "# Late <a name='late' class='aperas-anchor aperas-tree'></a>\n", flush: true, reload: false });
       assert.equal(second.linkBreakage, undefined, 'the check of a write reads the blocks the write changed and the citers of what it removed (Batch 20, piece 1); the block that cites #late is neither');
     });
 
@@ -443,12 +450,12 @@ describe('service: every op of handle()', () => {
     });
 
     test('a write that leaves a stored reference dead comes back with linkBreakage naming the id, once, and the sweep of the whole graph finds it', async () => {
-      const made = await call<{ lines: string[] }>({ op: 'insert', path: 'cmd_demo/gamma.md', markdown: '# Victim\n\nThe victim body.\n', flush: true, reload: false });
-      const victimId = idOfLine(made.lines[0]);
+      const made = await call<InsertResult>({ op: 'insert', path: 'cmd_demo/gamma.md', markdown: '# Victim\n\nThe victim body.\n', flush: true, reload: false });
+      const victimId = made.created[0].id;
       assert.match(victimId, /^BlockNode:/);
-      const citing = await call<{ lines: string[]; linkBreakage?: unknown }>({ op: 'insert', path: 'cmd_demo/gamma.md/Gamma', markdown: `Pointing at [the victim](aperas://id/${victimId}).\n`, flush: true, reload: false });
+      const citing = await call<{ created: Array<{ id: string }>; linkBreakage?: unknown }>({ op: 'insert', path: 'cmd_demo/gamma.md/Gamma', markdown: `Pointing at [the victim](aperas://id/${victimId}).\n`, flush: true, reload: false });
       assert.equal(citing.linkBreakage, undefined, 'a live target is no breakage');
-      const citingId = idOfLine(citing.lines[0]);
+      const citingId = citing.created[0].id;
       const removed = await call<{ linkBreakage?: Array<{ blockId: string; code: string }> }>({ op: 'remove', path: victimId, flush: true, reload: false });
       assert.deepEqual(removed.linkBreakage?.map((b) => [b.blockId, b.code]), [[citingId, `aperas://id/${victimId}`]]);
       const swept = await call<{ deadIdTargets: Array<{ blockId: string; targetId: string }> }>({ op: 'checkLinks', repair: false, reload: false, flush: false });

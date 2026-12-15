@@ -10,9 +10,9 @@ import { makeFixtureStore, type FixtureStore } from '../support/fixture.ts';
 import { buildCorpus, type Corpus } from '../support/commandsCorpus.ts';
 import { OpTrace, traceList, TRACE_FIRST, TRACE_REF_MAX, type TraceIds } from '../../service/perfTrace';
 import { PerfAccount, PERF_DETAIL_FILE } from '../../service/perfAccount';
-import { runInsert } from '../../kgInsert';
 import { runRemove } from '../../kgRemove';
 import type { ServiceRequest } from '../../service/serviceProtocol';
+import { runInsertText } from '../support/cliText.ts';
 
 describe('the nodes an operation acted on', () => {
   let fx: FixtureStore;
@@ -61,7 +61,7 @@ describe('the nodes an operation acted on', () => {
     const req: ServiceRequest = { op: 'insert', path: c.beta, markdown: '## Traced\n\n- one\n- two\n', after: c.betaSec, flush: false, reload: false };
     const trace = new OpTrace(fx.store, req);
     const existed = new Set<string>();
-    const { touched } = fx.store.write.record(() => runInsert(fx.store, req as Parameters<typeof runInsert>[1]), (id) => { existed.add(id); });
+    const { touched } = fx.store.write.record(() => runInsertText(fx.store, req as Parameters<typeof runInsertText>[1]), (id) => { existed.add(id); });
     trace.created(touched, existed);
     const ids = trace.finish(fx.store)!;
     assert.equal(ids.parent, c.beta);

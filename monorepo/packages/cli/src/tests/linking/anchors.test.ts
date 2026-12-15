@@ -14,10 +14,10 @@ import { getProp, getProps } from '@aperas/core/props';
 import { trackArtifact, ingestArtifact } from '@aperas/core/shell/artifacts';
 import { wrap, type ArtifactNode, type BlockNode, type Link } from '@aperas/core/shell/node';
 import { runBacklinks } from '../../kgBacklinks';
-import { runInsert } from '../../kgInsert';
 import { runUpdate } from '../../kgUpdate';
 import { makeFixtureStore, type FixtureStore } from '../support/fixture.ts';
 import { findByText, findHeadingByTitle } from '../support/tree.ts';
+import { runInsertText } from '../support/cliText.ts';
 
 describe('linking: anchors chain', () => {
   let fx: FixtureStore;
@@ -165,10 +165,10 @@ Old-style reference, never ingested: [old](linking-a.md#h1-heading).
   });
 
   test('16: kg:insert rejects a heading colliding with an existing sibling', () => {
-    const err = collisionOf(() => runInsert(fx.store, { path: `aperas://id/${h1Block.id}`, markdown: '## H2 With Anchor\n\nA new heading colliding with an existing sibling.\n' }));
+    const err = collisionOf(() => runInsertText(fx.store, { path: `aperas://id/${h1Block.id}`, markdown: '## H2 With Anchor\n\nA new heading colliding with an existing sibling.\n' }));
     assert.ok(err, 'kg:insert rejects a newly-created heading colliding with an existing sibling');
     assert.match(err!.message, /collision/i, 'the error names the collision');
-    const ok = runInsert(fx.store, { path: `aperas://id/${h1Block.id}`, markdown: '## A Genuinely New Heading\n\nNo collision here.\n' });
+    const ok = runInsertText(fx.store, { path: `aperas://id/${h1Block.id}`, markdown: '## A Genuinely New Heading\n\nNo collision here.\n' });
     assert.equal(ok.lines.length, 1, `a genuinely unique new heading is inserted, not a false positive: ${JSON.stringify(ok.lines)}`);
   });
 

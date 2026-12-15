@@ -15,14 +15,13 @@ import { createAnchorIndex } from '@aperas/core/shell/anchorIndex';
 import { wrap, rejectSlugPathCollisions, liveShapeOf, type BlockNode } from '@aperas/core/shell/node';
 import { parseMarkdownTree, extractAnchorNames, HEADING_TREE_ANCHOR_PROP, type ParsedBlockNode } from '@aperas/core/astParser';
 import { getProp, type HasProps } from '@aperas/core/props';
-import { runInsert } from '../../kgInsert';
 import { runUpdate } from '../../kgUpdate';
 import { runRetype } from '../../kgRetype';
 import { runRemove } from '../../kgRemove';
 import { runIngest } from '../../kgIngest';
-import { runTree } from '../../kgTree';
 import { makeFixtureStore, type FixtureStore } from '../support/fixture.ts';
 import { idOf, writeArtifact } from '../support/commandsCorpus.ts';
+import { runInsertText, runTreeText } from '../support/cliText.ts';
 
 /** The scan that the guard replaced, as it was: every name of every live block of the graph in one index, the first owner of a name (by id) kept. */
 function oldNamesOf(node: BlockNode): string[] {
@@ -83,7 +82,7 @@ describe('slug-path collision guard (Batch 21)', () => {
   const A = (): string => `${dir}/a.md`;
   const B = (): string => `${dir}/b.md`;
   const p = (...titles: string[]): string => titles.map((t) => slugify(t)).join('/');
-  const snapshot = (): string[] => runTree(fx.store, { pathArg: '.', noHolders: false, showTombstoned: false }) as string[];
+  const snapshot = (): string[] => runTreeText(fx.store, { pathArg: '.', noHolders: false, showTombstoned: false }) as string[];
   const refusedLeavesTree = (fn: () => unknown, message: RegExp): void => {
     const was = snapshot();
     refuses(fn, message);
@@ -189,22 +188,22 @@ describe('slug-path collision guard (Batch 21)', () => {
     test('a move into a parent that has a sibling of the same slug is refused, and nothing moves', () => {
       const oneOfB = idOf(fx, `${B()}/${p('# B', '## One')}`);
       const aOne = idOf(fx, `${A()}/${p('# A', '## One')}`);
-      refusedLeavesTree(() => runInsert(fx.store, { path: oneOfB, after: aOne }), /Full-slug-path collision/);
+      refusedLeavesTree(() => runInsertText(fx.store, { path: oneOfB, after: aOne }), /Full-slug-path collision/);
       // a move to a parent with no such sibling, and a move inside the parent, go through
       const six = idOf(fx, `${B()}/${p('# B', '## Six')}`);
       const three = idOf(fx, `${A()}/${p('# A', '## Three')}`);
-      assert.doesNotThrow(() => runInsert(fx.store, { path: six, after: three }));
-      assert.doesNotThrow(() => runInsert(fx.store, { path: six, before: three }));
+      assert.doesNotThrow(() => runInsertText(fx.store, { path: six, after: three }));
+      assert.doesNotThrow(() => runInsertText(fx.store, { path: six, before: three }));
       assert.equal(idOf(fx, `${A()}/${p('# A', '## Six', '### Six A')}`).startsWith('BlockNode:'), true, 'the blocks below the moved one moved with it');
       // and back, so the later cases see the first state
-      assert.doesNotThrow(() => runInsert(fx.store, { path: six, after: oneOfB }));
+      assert.doesNotThrow(() => runInsertText(fx.store, { path: six, after: oneOfB }));
     });
 
     test('a move whose subtree would take a path that an anchor holds is refused', () => {
       // Four holds the anchor `<A>/<# A>/<## Fresh2>`: a block called Fresh2 that arrives under A by a move takes that path
-      const fresh = runInsert(fx.store, { path: `${B()}/${p('# B')}`, markdown: '## Fresh2\n\nIt lives in B, where its path is nobody\'s.\n' }).lines[0]!.split('  ')[0]!.replace('aperas://id/', '');
+      const fresh = runInsertText(fx.store, { path: `${B()}/${p('# B')}`, markdown: '## Fresh2\n\nIt lives in B, where its path is nobody\'s.\n' }).lines[0]!.split('  ')[0]!.replace('aperas://id/', '');
       const aOne = idOf(fx, `${A()}/${p('# A', '## One')}`);
-      refusedLeavesTree(() => runInsert(fx.store, { path: fresh, after: aOne }), /Full-slug-path collision: '[^']*---fresh2' is already used by another live block/);
+      refusedLeavesTree(() => runInsertText(fx.store, { path: fresh, after: aOne }), /Full-slug-path collision: '[^']*---fresh2' is already used by another live block/);
       runRemove(fx.store, { path: fresh });
     });
 
@@ -239,7 +238,7 @@ describe('slug-path collision guard (Batch 21)', () => {
 
     test('it follows an insert, an update, a retitle, a retype, a move, a remove and an ingest', () => {
       const three = idOf(fx, `${A()}/${p('# A', '## Three')}`);
-      const made = runInsert(fx.store, { path: three, markdown: `- **Added**: text\n\n## Sub ${anchor('sub/anchor')}\n` }).lines;
+      const made = runInsertText(fx.store, { path: three, markdown: `- **Added**: text\n\n## Sub ${anchor('sub/anchor')}\n` }).lines;
       same('after an insert');
       assert.ok(fx.store.anchors.dump().some((l) => l.includes('\tsub/anchor\t')));
       const item = made[0]!.split('  ')[0]!.replace('aperas://id/', '');
@@ -256,7 +255,7 @@ describe('slug-path collision guard (Batch 21)', () => {
       runRetype(fx.store, { path: sub, to: 'paragraph' });
       same('after a retype out of a heading');
       const six = idOf(fx, `${B()}/${p('# B', '## Four')}`);
-      runInsert(fx.store, { path: six, after: idOf(fx, `${B()}/${p('# B', '## One')}`) });
+      runInsertText(fx.store, { path: six, after: idOf(fx, `${B()}/${p('# B', '## One')}`) });
       same('after a move');
       runRemove(fx.store, { path: item });
       assert.ok(!fx.store.anchors.dump().some((l) => l.includes('added/by/rewrite')), 'a removed block holds no anchor');
@@ -272,7 +271,7 @@ describe('slug-path collision guard (Batch 21)', () => {
 
     test('a refused write leaves it as it was, and a reload makes the same index', () => {
       const was = fx.store.anchors.dump();
-      refuses(() => runInsert(fx.store, { path: idOf(fx, `${A()}/${p('# A')}`), markdown: `## Two2 ${anchor('shared/name')}\n\n## Two3 ${anchor('fresh/but/refused')}\n` }), /Full-slug-path collision/);
+      refuses(() => runInsertText(fx.store, { path: idOf(fx, `${A()}/${p('# A')}`), markdown: `## Two2 ${anchor('shared/name')}\n\n## Two3 ${anchor('fresh/but/refused')}\n` }), /Full-slug-path collision/);
       assert.deepEqual(fx.store.anchors.dump(), was);
       same('after a refused insert');
       const root = mkdtempSync(join(tmpdir(), 'aperas-guard-'));

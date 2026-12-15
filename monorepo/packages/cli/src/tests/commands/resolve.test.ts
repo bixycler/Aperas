@@ -9,13 +9,12 @@ import { generateNodeId } from '@aperas/core/snowflake';
 import { createNode } from '@aperas/core/shell/node';
 import { attachArtifact } from '@aperas/core/shell/artifacts';
 import { runPath } from '../../kgPath';
-import { runResolve } from '../../kgResolve';
-import { runTree } from '../../kgTree';
 import { runShow } from '../../kgShow';
 import { runIngest } from '../../kgIngest';
 import { runRemove } from '../../kgRemove';
 import { makeFixtureStore, type FixtureStore } from '../support/fixture.ts';
 import { buildCorpus, idOf, parseTree, writeArtifact, type Corpus } from '../support/commandsCorpus.ts';
+import { runResolveText, runTreeText } from '../support/cliText.ts';
 
 const refuses = (fn: () => unknown, message: RegExp): void => assert.throws(fn, (e: unknown) => e instanceof Error && message.test(e.message), `expected a refusal matching ${message}`);
 const NOT_TRACKED = /isn't a tracked artifact\/folder path, deep path, bare node code, or full node id/;
@@ -47,13 +46,13 @@ describe('path commands', () => {
       assert.equal(idOf(fx, c.folder.split(':')[1]), c.folder);
       assert.equal(idOf(fx, c.betaSec), c.betaSec);
       assert.equal(idOf(fx, '/cmd_demo/beta.md'), c.betaArt);
-      const root = runResolve(fx.store, { paths: ['.'], createHolder: false }).lines[0];
+      const root = runResolveText(fx.store, { paths: ['.'], createHolder: false }).lines[0];
       assert.ok(root.endsWith('[FolderNode]  Artifacts'), root);
       assert.equal(idOf(fx, 'aperas://tree/.'), idOf(fx, '.'));
     });
 
     test('several paths in one call answer one line each, in the order asked, with the label and the title', () => {
-      const out = runResolve(fx.store, { paths: ['cmd_demo/beta.md/Beta/Other', 'cmd_demo/alpha.md', 'cmd_demo'], createHolder: false }).lines;
+      const out = runResolveText(fx.store, { paths: ['cmd_demo/beta.md/Beta/Other', 'cmd_demo/alpha.md', 'cmd_demo'], createHolder: false }).lines;
       assert.deepEqual(out, [
         `aperas://id/${c.betaOther}  [heading]  ## Other`,
         `aperas://id/${c.alphaArt}  [ArtifactNode]  alpha.md`,
@@ -65,7 +64,7 @@ describe('path commands', () => {
       assert.equal(idOf(fx, 'Beta/Beta Section', 'cmd_demo/beta.md'), c.betaSec);
       assert.equal(idOf(fx, '..', 'cmd_demo/beta.md'), c.folder);
       assert.equal(idOf(fx, '/cmd_demo/alpha.md', 'cmd_demo/beta.md'), c.alphaArt);
-      refuses(() => runResolve(fx.store, { paths: ['Beta'], base: 'cmd_demo/nothing.md', createHolder: false }), NOT_TRACKED);
+      refuses(() => runResolveText(fx.store, { paths: ['Beta'], base: 'cmd_demo/nothing.md', createHolder: false }), NOT_TRACKED);
     });
   });
 
@@ -97,7 +96,7 @@ describe('path commands', () => {
     });
 
     test('ambiguity inside a longer call is named with the path it came from', () => {
-      refuses(() => runResolve(fx.store, { paths: ['cmd_demo/dup.md/Dup/Item'], createHolder: false }), /^'cmd_demo\/dup.md\/Dup\/Item': .*ambiguous/);
+      refuses(() => runResolveText(fx.store, { paths: ['cmd_demo/dup.md/Dup/Item'], createHolder: false }), /^'cmd_demo\/dup.md\/Dup\/Item': .*ambiguous/);
     });
 
     test('a path that has no node, at each tier, is not tracked', () => {
@@ -112,19 +111,19 @@ describe('path commands', () => {
 
   describe('resolve, --create-holder', () => {
     test('creates the missing headings of a path, each tagged created, and a second call finds them all existing', () => {
-      const first = runResolve(fx.store, { paths: ['cmd_demo/beta.md/Beta/New Part'], createHolder: true, titles: ['## New Part'] }).lines;
+      const first = runResolveText(fx.store, { paths: ['cmd_demo/beta.md/Beta/New Part'], createHolder: true, titles: ['## New Part'] }).lines;
       assert.equal(first.length, 4, 'the folder, the file, the first heading, the new one');
       assert.deepEqual(first.map((l) => /\((created holder|existing)\)$/.exec(l)![1]), ['existing', 'existing', 'existing', 'created holder']);
       const created = first[3].split('  ')[0].replace('aperas://id/', '');
       assert.equal(idOf(fx, 'cmd_demo/beta.md/Beta/New Part'), created, 'the new heading resolves by its path');
       assert.equal(runShow(fx.store, created).title, '## New Part');
       assert.equal(runShow(fx.store, created).holder, true, 'and is a holder until written');
-      const second = runResolve(fx.store, { paths: ['cmd_demo/beta.md/Beta/New Part'], createHolder: true, titles: ['## New Part'] }).lines;
+      const second = runResolveText(fx.store, { paths: ['cmd_demo/beta.md/Beta/New Part'], createHolder: true, titles: ['## New Part'] }).lines;
       assert.ok(second.every((l) => l.endsWith('(existing)')), second.join('\n'));
     });
 
     test('refused: a path with no tracked prefix and no filename in it', () => {
-      refuses(() => runResolve(fx.store, { paths: ['nothing/at/all'], createHolder: true, titles: [] }), /Nothing under 'nothing' is tracked.*--create-holder needs a filename/);
+      refuses(() => runResolveText(fx.store, { paths: ['nothing/at/all'], createHolder: true, titles: [] }), /Nothing under 'nothing' is tracked.*--create-holder needs a filename/);
     });
   });
 
@@ -138,7 +137,7 @@ describe('path commands', () => {
     });
 
     test('every node of the render has a path that resolves back to it', () => {
-      const entries = parseTree(runTree(fx.store, { pathArg: '.', noHolders: false, showTombstoned: false }) as string[]);
+      const entries = parseTree(runTreeText(fx.store, { pathArg: '.', noHolders: false, showTombstoned: false }) as string[]);
       assert.ok(entries.length >= 14, `${entries.length} nodes`);
       for (const e of entries) assert.equal(idOf(fx, runPath(fx.store, e.id)), e.id, `${e.id} (${e.rest})`);
     });
@@ -164,7 +163,7 @@ describe('path commands', () => {
       assert.equal(runShow(fx.store, live).tombstonedAt, undefined);
       assert.equal(typeof runShow(fx.store, dead).tombstonedAt, 'string');
       refuses(() => idOf(fx, dead.split(':')[1]), NOT_TRACKED);
-      const heading = parseTree(runTree(fx.store, { pathArg: 'cmd_demo/reused.md', noHolders: false, showTombstoned: false }) as string[]).find((e) => e.label === 'heading')!;
+      const heading = parseTree(runTreeText(fx.store, { pathArg: 'cmd_demo/reused.md', noHolders: false, showTombstoned: false }) as string[]).find((e) => e.label === 'heading')!;
       assert.equal(idOf(fx, 'cmd_demo/reused.md/Reused-Again'), heading.id, 'and the walk below it is the new node\'s');
     });
   });

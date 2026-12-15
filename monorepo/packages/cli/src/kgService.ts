@@ -151,7 +151,9 @@ export const STATUS_EXIT: Record<ServiceState, number> = { ready: 0, starting: 1
 export interface ServiceStatus {
   state: ServiceState;
   /** The two settings of the service as this command resolves them, each with where its value came from (`environment`, `config`, `default`). */
-  settings: { httpPort: SettingSource<number>; runtimeDir: SettingSource<string>; tombstoneGraceSeconds: SettingSource<number>; heapMb: SettingSource<number>; search: SettingSource<SearchMode> };
+  settings: { httpPort: SettingSource<number>; runtimeDir: SettingSource<string>; tombstoneGraceSeconds: SettingSource<number>; heapMb: SettingSource<number>; search: SettingSource<SearchMode>; perfLog: SettingSource<boolean> };
+  /** What the readers of the settings passed over (a damaged `aperas.settings.json`), each a line that names the file; empty when nothing was. */
+  warnings: string[];
   /** The config this command found by the walk-up from the caller's directory. */
   configPath: string;
   /** The project this command resolved, as real paths: what the lock's identity is compared with for `other`. */
@@ -235,7 +237,8 @@ export async function serviceStatus(): Promise<ServiceStatus> {
   const startedMs = lock ? Date.parse(lock.startedAt) : NaN;
   return {
     state,
-    settings: { httpPort: settings.httpPort, runtimeDir: settings.runtimeDir, tombstoneGraceSeconds: settings.tombstoneGraceSeconds, heapMb: settings.heapMb, search: settings.search },
+    settings: { httpPort: settings.httpPort, runtimeDir: settings.runtimeDir, tombstoneGraceSeconds: settings.tombstoneGraceSeconds, heapMb: settings.heapMb, search: settings.search, perfLog: settings.perfLog },
+    warnings: settings.warnings,
     configPath: project.configPath,
     resolvedProjectId: mine.projectId,
     resolvedPairs: sortedPairs(mine.pairs),
@@ -312,6 +315,7 @@ export function formatStatus(st: ServiceStatus): string {
   } else if (st.state === 'other') {
     lines.push(`  the service in this run directory serves another project: ${st.projectId} (${(st.pairs ?? []).map(showPair).join('; ')}); this command resolved ${st.resolvedProjectId} (${st.resolvedPairs.map(showPair).join('; ')}) from ${st.configPath}`);
   }
+  for (const warning of st.warnings) lines.push(`  warning: ${warning}`);
   detail('pid', st.pid);
   detail('uptime', st.uptimeSeconds === null ? null : formatDuration(st.uptimeSeconds));
   detail('http port', `${st.settings.httpPort.value} (${describeSource(st.settings.httpPort)})${st.httpPort !== null && st.httpPort !== st.settings.httpPort.value ? `; the lock says ${st.httpPort}` : ''}`);
@@ -321,6 +325,7 @@ export function formatStatus(st: ServiceStatus): string {
   detail('tombstone window', `${st.settings.tombstoneGraceSeconds.value} s (${describeSource(st.settings.tombstoneGraceSeconds)})`);
   detail('heap', `${st.settings.heapMb.value} MB (${describeSource(st.settings.heapMb)}); the value a start gives the service`);
   detail('search', `${st.settings.search.value} (${describeSource(st.settings.search)}); the value a start gives the service${st.runningSearch === null ? '' : `; the running service holds ${st.runningSearch.search}, ${st.runningSearch.indexBuilt ? 'index built' : 'no index built'}`}`);
+  detail('performance log detail', `${st.settings.perfLog.value ? 'on' : 'off'} (${describeSource(st.settings.perfLog)}); the value a start or a reload gives the service`);
   detail('run directory', `${st.runDir} (${describeSource(st.settings.runtimeDir)})`);
   detail('version', st.version);
   if (st.codeFingerprint !== null) {

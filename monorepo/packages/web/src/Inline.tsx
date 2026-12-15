@@ -1,7 +1,7 @@
 import { For, Show, Suspense, createSignal, lazy, onCleanup, type JSX } from 'solid-js';
 import { Portal } from 'solid-js/web';
 import type { RenderNodeItem, TreeResponse } from './render';
-import { apiFetch } from './apiFetch';
+import { callApi } from './apiFetch';
 import { parseMarkdown } from './markdown';
 import { linkTargetId } from './linkTarget';
 import type { RootContent, PhrasingContent } from 'mdast';
@@ -53,7 +53,7 @@ export interface InlineProps {
 }
 
 /** discussion/webapp.md's Settled "Hovering a link previews, and can promote": fetched lazily, on
- * first hover, via the same `/api/tree` endpoint every other read in this app uses (`depth: 0` —
+ * first hover, via the same `tree` endpoint every other read in this app uses (`depth: 0` —
  * rule a's flat, non-recursing preview, §5) rather than a second preview-shaped endpoint. The
  * unfold control adds the *target* to `unfolds` directly (there is no `Link` id available to hover
  * over here — the marker is inline prose text, not a structural link row — so this promotes by
@@ -67,12 +67,7 @@ function LinkPopover(props: {
   const [preview, setPreview] = createSignal<RenderNodeItem | null>();
   const [error, setError] = createSignal<string>();
 
-  apiFetch(`/api/tree?path=${encodeURIComponent(props.targetId)}&view=${encodeURIComponent(props.view)}&depth=0`)
-    .then(async (r) => {
-      const body = await r.json();
-      if (!r.ok) throw new Error(body.error ?? `/api/tree: ${r.status}`);
-      return body as TreeResponse;
-    })
+  callApi<TreeResponse>('tree', { pathArg: props.targetId, view: props.view, maxDepth: 0 })
     .then((body) => setPreview(body.tree))
     .catch((err) => setError(err instanceof Error ? err.message : String(err)));
 

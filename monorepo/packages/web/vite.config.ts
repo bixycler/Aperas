@@ -1,50 +1,77 @@
-import { defineConfig } from 'vite';
+import { defineConfig, type Plugin } from 'vite';
 import solid from 'vite-plugin-solid';
-import { spawn, type ChildProcess } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, resolve } from 'node:path';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const monorepoRoot = resolve(__dirname, '..', '..');
-const API_PORT = 2734;
+
+/** What `devServiceInfo.ts` prints: where the service listens, where its per-run token is, and the ids and name the page is given. */
+interface DevService {
+  httpPort: number;
+  tokenPath: string;
+  projectId: string;
+  graphId: string;
+  name: string;
+}
 
 /**
- * Spawns `devApiServer.ts` (see its own doc comment for why it's a separate `tsx` process rather
- * than code living in this file) exactly once, at Vite's own dev-server startup — not per request,
- * which is what made fold/unfold feel like seconds-per-click in the first version of this bridge.
- * Proxied rather than imported: Vite's `server.proxy` is plain HTTP forwarding, needing no bundling
- * of the target at all, unlike importing a workspace TS module directly into this config file
- * (which hits Node's native loader head-on — see `devApiServer.ts`).
+ * The dev server is a client of the service like the page the service itself serves: it asks `devServiceInfo.ts`
+ * (a `tsx` process, see its doc comment) for the port, the token file and the ids, once, at the start of
+ * `vite` (and not for `vite build`). The token is read again on every use, since a restart of the service
+ * makes a new one.
  */
-function aperasDevApiProxy() {
-  let child: ChildProcess | undefined;
+function startDevService(): DevService {
+  const out = execFileSync(process.execPath, [resolve(monorepoRoot, 'node_modules/.bin/tsx'), resolve(__dirname, 'devServiceInfo.ts')], {
+    cwd: monorepoRoot,
+    encoding: 'utf-8',
+    stdio: ['ignore', 'pipe', 'inherit'],
+  });
+  return JSON.parse(out.trim().split('\n').pop()!) as DevService;
+}
+
+const tokenOf = (dev: DevService): string => readFileSync(dev.tokenPath, 'utf-8').trim();
+
+/** Gives `index.html` the object the service's page has, `window.__APERAS__`, `<` escaped as the service does. */
+function aperasPageObject(dev: DevService): Plugin {
   return {
-    name: 'aperas-dev-api-proxy',
-    configureServer() {
-      child = spawn(
-        process.execPath,
-        [resolve(monorepoRoot, 'node_modules/.bin/tsx'), resolve(__dirname, 'devApiServer.ts'), String(API_PORT)],
-        { cwd: monorepoRoot, stdio: 'inherit' },
-      );
-      const stop = () => child?.kill();
-      process.once('exit', stop);
-      process.once('SIGINT', stop);
-      process.once('SIGTERM', stop);
+    name: 'aperas-page-object',
+    transformIndexHtml() {
+      const page = { projectId: dev.projectId, graphId: dev.graphId, name: dev.name, token: tokenOf(dev) };
+      return [{ tag: 'script', children: `window.__APERAS__ = ${JSON.stringify(page).replace(/</g, '\\u003c')};`, injectTo: 'head-prepend' }];
     },
   };
 }
 
-export default defineConfig({
-  plugins: [solid(), aperasDevApiProxy()],
-  // Only lazy-loaded Mermaid internals exceed Vite's 500kB default (elk ~1.46MB is one GWT-compiled
-  // file, not splittable); the entry chunk is what the real budget watches.
-  build: {
-    chunkSizeWarningLimit: 1500,
-  },
-  server: {
-    port: 2737,
-    proxy: {
-      '/api': `http://127.0.0.1:${API_PORT}`,
+export default defineConfig(({ command }) => {
+  const dev = command === 'serve' ? startDevService() : undefined;
+  return {
+    plugins: [solid(), ...(dev ? [aperasPageObject(dev)] : [])],
+    // Only lazy-loaded Mermaid internals exceed Vite's 500kB default (elk ~1.46MB is one GWT-compiled
+    // file, not splittable); the entry chunk is what the real budget watches.
+    build: {
+      chunkSizeWarningLimit: 1500,
     },
-  },
+    server: {
+      port: 2737,
+      // `/v1` goes to the service's TCP port with the token of its run added. The `Origin` header of the browser (the dev server's own) is dropped, since the
+      // service answers a call with an `Origin` other than its own with 403, and `changeOrigin` makes `Host` the service's.
+      proxy: dev
+        ? {
+            '/v1': {
+              target: `http://127.0.0.1:${dev.httpPort}`,
+              changeOrigin: true,
+              configure: (proxy) => {
+                proxy.on('proxyReq', (proxyReq) => {
+                  proxyReq.removeHeader('origin');
+                  proxyReq.setHeader('X-Aperas-Token', tokenOf(dev));
+                });
+              },
+            },
+          }
+        : undefined,
+    },
+  };
 });

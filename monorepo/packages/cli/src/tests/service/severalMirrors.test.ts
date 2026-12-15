@@ -13,6 +13,7 @@ import { MAIN_ID, NOTES_ID, makeTwoMirrors, type TwoMirrors } from '../support/s
 import { getLockPath, getRunDir, getSocketPath, getTokenPath, mirrorLockPath, readLock, readMirrorLock, realRoot, type LockInfo } from '../../service/serviceLock';
 import { clientIdentity, request } from '../../service/serviceClient';
 import type { PingResult } from '../../service/serviceProtocol';
+import { treeLines, type TreeResult } from '../../kgTree';
 
 describe('the service on a project of two content mirrors', () => {
   let tm: TwoMirrors;
@@ -118,10 +119,10 @@ describe('the service on a project of two content mirrors', () => {
   });
 
   test('a path operation works on the default graph; an address of the other mirror and the projection of a node of it are refused, and nothing is changed', async () => {
-    const tree = await request<string[]>({ op: 'tree', pathArg: 'design/x.md', noHolders: false, showTombstoned: false, reload: false });
+    const tree = treeLines(await request<TreeResult>({ op: 'tree', pathArg: 'design/x.md', noHolders: false, showTombstoned: false, reload: false }));
     assert.equal(tree[0], `aperas://${MAIN_ID}/design/x.md`, 'the breadcrumb prints the default graph\'s id');
     assert.ok(tree.join('\n').includes('Intro'));
-    const viaPrefix = await request<string[]>({ op: 'tree', pathArg: `aperas://${MAIN_ID}/design/x.md`, noHolders: false, showTombstoned: false, reload: false });
+    const viaPrefix = treeLines(await request<TreeResult>({ op: 'tree', pathArg: `aperas://${MAIN_ID}/design/x.md`, noHolders: false, showTombstoned: false, reload: false }));
     assert.deepEqual(viaPrefix, tree);
     const show = await request<{ '@id': string; path: string }>({ op: 'show', pathArg: 'design/x.md', reload: false });
     assert.equal(show['@id'], tm.main.artifact);

@@ -9,7 +9,6 @@ import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { handleApiRoute } from '../../service/apiRoutes';
 import {
   DEFAULT_MAIN_FLUSH_MS, DEFAULT_PROJECT_FLUSH_MS, DEFAULT_THREAD_SIZE_CAP, graphSettingsOf, graphSettingsOfDirectory, graphsOfProject, readProjectConfig, resolveArtifactsRoot, resolveEffectiveThreadSizeCap, resolveProjectConfig,
   resolveProjectName,
@@ -122,14 +121,6 @@ describe('the project id and the name', () => {
       const dir = config(withId({ name }), `name-${JSON.stringify(name)}`);
       assert.throws(() => resolveProjectConfig(dir), (e: Error) => e.message.startsWith(file(dir)) && /"name" must be a non-empty string/.test(e.message), JSON.stringify(name));
     }
-  });
-
-  test('the page title\'s source, /api/graph, answers the name of the project of the caller\'s directory (the projectId when the config has no name)', async () => {
-    const ask = async (): Promise<unknown> => handleApiRoute('/api/graph', new URLSearchParams(), 'GET', async () => '', async () => { throw new Error('no op'); });
-    process.env.APERAS_CWD = config(withId({ name: 'Webapp Title' }), 'served');
-    assert.deepEqual(await ask(), { status: 200, body: { name: 'Webapp Title' } });
-    process.env.APERAS_CWD = config(withId(), 'served-unnamed');
-    assert.deepEqual(await ask(), { status: 200, body: { name: 'proj.test' } });
   });
 });
 

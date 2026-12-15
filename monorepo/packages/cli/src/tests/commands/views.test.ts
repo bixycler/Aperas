@@ -11,10 +11,10 @@ import { runProfileCreate, runProfileCreateView, runProfileList, runProfileListV
 import { runFold } from '../../kgFold';
 import { runZoom } from '../../kgZoom';
 import { runUnfold } from '../../kgUnfold';
-import { runTree } from '../../kgTree';
 import { runRemove } from '../../kgRemove';
 import { makeFixtureStore, type FixtureStore } from '../support/fixture.ts';
 import { buildCorpus, type Corpus } from '../support/commandsCorpus.ts';
+import { runTreeText } from '../support/cliText.ts';
 
 const sorted = (xs: readonly string[]): string[] => [...xs].sort();
 const refuses = (fn: () => unknown, message: RegExp): void => assert.throws(fn, (e: unknown) => e instanceof Error && message.test(e.message), `expected a refusal matching ${message}`);
@@ -122,7 +122,7 @@ describe('profile and view commands', () => {
     });
 
     test('a tree of the view with no path renders from its root, and a second zoom moves the one root', () => {
-      const from = (): string => (runTree(fx.store, { noHolders: false, showTombstoned: false, viewRef: 'mine' }) as string[])[0];
+      const from = (): string => runTreeText(fx.store, { noHolders: false, showTombstoned: false, viewRef: 'mine' })[0];
       assert.equal(from(), 'aperas://tree/cmd_demo/beta.md');
       const r = runZoom(fx.store, c.alpha, resolveTreeView(fx.store, 'mine'));
       assert.equal(r.label, 'heading');
@@ -192,7 +192,7 @@ describe('profile and view commands', () => {
       runZoom(fx.store, c.betaArt, view);
       runRemove(fx.store, { path: 'cmd_demo/beta.md/Beta/Other' });
       refuses(() => runZoom(fx.store, c.betaOther, resolveTreeView(fx.store, 'mine')), /is tombstoned — zooming a view onto a dead node isn't meaningful/);
-      assert.equal((runTree(fx.store, { noHolders: false, showTombstoned: false, viewRef: 'mine' }) as string[])[0], 'aperas://tree/cmd_demo/beta.md');
+      assert.equal(runTreeText(fx.store, { noHolders: false, showTombstoned: false, viewRef: 'mine' })[0], 'aperas://tree/cmd_demo/beta.md');
     });
   });
 });

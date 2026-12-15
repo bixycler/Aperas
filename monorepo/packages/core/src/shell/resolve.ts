@@ -23,7 +23,7 @@
  * the maps' `liveAtPath` directly — nothing to port for any of them.
  */
 
-import { graphPathOfAddress, threadsAliasRest } from './address';
+import { graphPathOfAddress, pathScopeGraph, threadsAliasRest } from './address';
 import { graphOfId, nodeExists, type Db } from './db';
 import type { GraphName } from '@aperas/core/apeironNgn/interface';
 import { wrap } from './node';
@@ -158,5 +158,5 @@ export function resolveDeepPath(store: Db, ref: string, opts: ResolveOpts = {}):
     return descend(store, baseId, pathTokens);
   }
 
-  return resolveTokens(store, store.defaultGraph, pathTokens);
+  return resolveTokens(store, pathScopeGraph(store), pathTokens);
 }

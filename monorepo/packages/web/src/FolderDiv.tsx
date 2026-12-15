@@ -1,7 +1,7 @@
 import { For, Show, Suspense, createSignal, createEffect, createMemo, onCleanup, lazy } from 'solid-js';
 import { Portal } from 'solid-js/web';
 import type { RenderItem, BacklinkEntry } from './render';
-import { apiFetch } from './apiFetch';
+import { callApi } from './apiFetch';
 import Inline from './Inline';
 import { classifyBlock } from './markdown';
 import MarkdownTable from './MarkdownTable';
@@ -16,12 +16,12 @@ const MermaidDiagram = lazy(() => import('./MermaidDiagram'));
 
 /**
  * `FolderDiv` — first Solid pass at the fold/unfold/zoom/edit mechanics discussion/webapp.md
- * settled on, driven directly by a `RenderItem` (the wire shape `/api/tree` returns). This is a v0,
+ * settled on, driven directly by a `RenderItem` (the wire shape the `tree` route returns). This is a v0,
  * not the full port the original vanilla `FolderDiv.js` sketch described — Wikipedia-style
  * `cite-ref`/`cite-note` numbered back-references between the two link sites aren't built (an
  * inline prose link and its structural endnote row, when both exist, aren't cross-highlighted or
  * scroll-linked to each other yet; each works correctly on its own). What *is* real: the arrow
- * handle folds/unfolds by writing to the actual `TreeView.unfolds` set (`/api/fold`, which shells to
+ * handle folds/unfolds by writing to the actual `TreeView.unfolds` set (the `fold` route, which shells to
  * the same `aperas unfold`/`fold` verbs a terminal caller uses) and refetching, not a client-side-
  * only simulation; ctrl-click zooms by making the clicked node the new apex; an inline prose link
  * (`Inline.tsx`) is a real navigable anchor with a hover popover that can promote it into `unfolds`;
@@ -36,7 +36,7 @@ export interface FolderDivProps {
   view: string;
   onZoom: (id: string) => void;
   onFold: (ref: string, action: 'unfold' | 'fold') => void;
-  /** Slice 8's shallow write: replaces `id`'s own text (`/api/update`, `aperas update --text-only`)
+  /** Slice 8's shallow write: replaces `id`'s own text (the `update` route, `aperas update --text-only`)
    * and re-fetches. The one edit Phase 1 supports — the current node's own text, nothing else;
    * deep write (composing an intent for the Agent) is Phase 2+ (discussion/webapp.md's Settled). */
   onEdit: (id: string, text: string) => Promise<void>;
@@ -110,7 +110,7 @@ function Gutter(props: { arrow?: boolean; open?: boolean; hasStem: boolean; onTo
 }
 
 /** The shallow-write UI itself: opened on-demand (never pre-fetched for every visible node), always
- * reads `id`'s current *stored* `text` fresh via `/api/show` rather than reusing the row's own
+ * reads `id`'s current *stored* `text` fresh via the `show` route rather than reusing the row's own
  * (possibly truncated, and possibly stale by the time a slow edit finishes) `abstract` — the same
  * "never reconstruct from an already-projected/derived view" discipline the `aperas` skill applies
  * to CLI editing applies here too. */
@@ -120,8 +120,7 @@ function Editor(props: { id: string; onSave: (text: string) => Promise<void>; on
   const [saving, setSaving] = createSignal(false);
   const [error, setError] = createSignal<string>();
 
-  apiFetch(`/api/show?id=${encodeURIComponent(props.id)}`)
-    .then((r) => r.json())
+  callApi<{ text?: string }>('show', { pathArg: props.id })
     .then((doc) => { setText(doc.text ?? ''); setLoading(false); })
     .catch((err) => { setError(err instanceof Error ? err.message : String(err)); setLoading(false); });
 
@@ -187,7 +186,7 @@ function Tags(props: { holder?: boolean; starred?: boolean; tombstonedAt?: strin
  * owner's `label` — the same `displayLabel` value `kindGlyph` already maps elsewhere — title, then
  * abstract beneath it), since that's what a backlink actually is: another node's title-and-text,
  * with this one cited from inside it. Fetched lazily on open, same as `Inline.tsx`'s own link
- * hover-popover, via the dev bridge's `/api/backlinks` (wrapping the existing service `'backlinks'`
+ * hover-popover, via the `backlinks` route (wrapping the existing service `'backlinks'`
  * op — no new core computation). */
 function BacklinksPopover(props: {
   nodeId: string; anchorLeft: number; anchorTop: number; anchorBottom: number;
@@ -201,9 +200,8 @@ function BacklinksPopover(props: {
   );
   let el: HTMLDivElement | undefined;
 
-  apiFetch(`/api/backlinks?id=${encodeURIComponent(props.nodeId)}`)
-    .then((r) => r.json())
-    .then((body: BacklinkEntry[]) => setEntries(body))
+  callApi<BacklinkEntry[]>('backlinks', { pathArg: props.nodeId })
+    .then((body) => setEntries(body))
     .catch((err) => setError(err instanceof Error ? err.message : String(err)));
 
   // Two-phase positioning (hidden first render, measured and placed on the next): the request was

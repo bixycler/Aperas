@@ -16,8 +16,9 @@
  *  - the readers of a setting (`resolveServiceSettings`, `resolveEffectiveThreadSizeCap`, `resolveProjectName`) and of the served mirror all start from it.
  */
 
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { tmpdir, totalmem } from 'node:os';
+import { isIP } from 'node:net';
 import { dirname, join, resolve } from 'node:path';
 import { isGraphName } from './apeironNgn/graphName';
 
@@ -26,6 +27,12 @@ const CONFIG_FILENAME = 'aperas.config.json';
 export const GRAPH_FILENAME = 'aperas.graph.json';
 /** The id of a graph whose mirror defines none, for compatibility with the system as it was. */
 export const DEFAULT_GRAPH_ID = 'tree';
+/** The catalog of the project, beside the config (design/packaging.md, "The handshake over the catalog"): the content mirrors created through the HTTP API, written by the service and never by hand. */
+export const CATALOG_FILENAME = 'aperas.catalog.json';
+/** The folder beside the config under which the API makes the mirror of a graph it creates: `graphs/<graphId>/Apeiron` and `graphs/<graphId>/artifacts`. */
+export const CATALOG_DIRECTORY = 'graphs';
+/** The catalog file of the config at `configPath`. */
+export const catalogPathOf = (configPath: string): string => join(dirname(configPath), CATALOG_FILENAME);
 
 /** The environment variable that names the directory a command starts from, in place of the working directory. */
 export const CALLER_DIRECTORY_ENV = 'APERAS_CWD';
@@ -92,6 +99,8 @@ export interface ProjectConfig {
   threads: ProjectGraphConfig;
   /** The views graph, `views.<projectId>`: the record of `graphs` that stands for it, else the folder `.views`. */
   views: ProjectGraphConfig;
+  /** The ids of the content mirrors that came from the catalog (`aperas.catalog.json`, written by the API) rather than from the config's `graphs`; they are in `mirrors` too, after the config's. */
+  catalog: readonly string[];
   /** The id of the graph that a path without a graph means. */
   defaultGraph: string;
   /** The graph above this one — a path (resolved absolute, relative to the config's directory) or a URL, verbatim; undefined for a root graph. Not walked or dereferenced here. */
@@ -108,6 +117,16 @@ export interface ProjectConfig {
   search?: SearchMode;
   /** The port of the service's HTTP listener; undefined when the config does not set it. */
   httpPort?: number;
+  /** The address the service's HTTP listener binds; undefined when the config does not set it, which is `DEFAULT_HTTP_BIND`. */
+  httpBind?: string;
+  /** The secret of the backend scope of the HTTP API (`Authorization: Bearer`); undefined when the config does not set it, and then no Bearer credential is accepted. */
+  httpSecret?: string;
+  /** The largest request body the HTTP API reads, in MB; undefined when the config does not set it, which is `DEFAULT_HTTP_BODY_LIMIT_MB`. */
+  httpBodyLimitMb?: number;
+  /** How long a request of the HTTP API waits in the queue of the project, in seconds, before it is answered `busy`; undefined when the config does not set it, which is `DEFAULT_HTTP_QUEUE_WAIT_SECONDS`. */
+  httpQueueWaitSeconds?: number;
+  /** How long the body of a request of the HTTP API may stay silent, in seconds, before the request is closed `408`; undefined when the config does not set it, which is `DEFAULT_HTTP_BODY_WAIT_SECONDS`. */
+  httpBodyWaitSeconds?: number;
   /** The run directory of the service, absolute (a relative value is taken from the config's directory); undefined when the config does not set it. */
   runtimeDir?: string;
 }
@@ -124,19 +143,52 @@ function readHttpPort(raw: Record<string, unknown>, configPath: string): number 
   return raw.httpPort;
 }
 
+/** `httpBind` as a config may set it: an IP address (v4 or v6), or absent. Anything else is an error that names the file. */
+function readHttpBind(raw: Record<string, unknown>, configPath: string): string | undefined {
+  if (raw.httpBind === undefined) return undefined;
+  if (typeof raw.httpBind !== 'string' || isIP(raw.httpBind) === 0) throw new Error(`${configPath}: "httpBind" must be an IP address, not ${JSON.stringify(raw.httpBind)}`);
+  return raw.httpBind;
+}
+
+/** `httpSecret` as a config may set it: a non-empty string, or absent. The text of an error never holds the value. */
+function readHttpSecret(raw: Record<string, unknown>, configPath: string): string | undefined {
+  if (raw.httpSecret === undefined) return undefined;
+  if (typeof raw.httpSecret !== 'string' || raw.httpSecret === '') throw new Error(`${configPath}: "httpSecret" must be a non-empty string`);
+  return raw.httpSecret;
+}
+
+/** `httpBodyLimitMb` as a config may set it: a finite number of MB above zero, or absent. Anything else is an error that names the file. */
+function readHttpBodyLimitMb(raw: Record<string, unknown>, configPath: string): number | undefined {
+  if (raw.httpBodyLimitMb === undefined) return undefined;
+  const v = raw.httpBodyLimitMb;
+  if (typeof v !== 'number' || !Number.isFinite(v) || v <= 0) throw new Error(`${configPath}: "httpBodyLimitMb" must be a number of MB above zero, not ${JSON.stringify(v)}`);
+  return v;
+}
+
+/** `httpQueueWaitSeconds` as a config may set it: a finite number of seconds above zero, or absent. Anything else is an error that names the file. */
+function readHttpQueueWaitSeconds(raw: Record<string, unknown>, configPath: string): number | undefined {
+  if (raw.httpQueueWaitSeconds === undefined) return undefined;
+  const v = raw.httpQueueWaitSeconds;
+  if (typeof v !== 'number' || !Number.isFinite(v) || v <= 0) throw new Error(`${configPath}: "httpQueueWaitSeconds" must be a number of seconds above zero, not ${JSON.stringify(v)}`);
+  return v;
+}
+
+/** `httpBodyWaitSeconds` as a config may set it: a finite number of seconds above zero, or absent. Anything else is an error that names the file. */
+function readHttpBodyWaitSeconds(raw: Record<string, unknown>, configPath: string): number | undefined {
+  if (raw.httpBodyWaitSeconds === undefined) return undefined;
+  const v = raw.httpBodyWaitSeconds;
+  if (typeof v !== 'number' || !Number.isFinite(v) || v <= 0) throw new Error(`${configPath}: "httpBodyWaitSeconds" must be a number of seconds above zero, not ${JSON.stringify(v)}`);
+  return v;
+}
+
 /** `perfLog` as a config may set it: true or false, or absent. Anything else is an error that names the file. */
 function readPerfLog(raw: Record<string, unknown>, configPath: string): boolean | undefined {
-  if (raw.perfLog === undefined) return undefined;
-  if (typeof raw.perfLog !== 'boolean') throw new Error(`${configPath}: "perfLog" must be true or false, not ${JSON.stringify(raw.perfLog)}`);
-  return raw.perfLog;
+  return readSettable(raw, 'perfLog', configPath) as boolean | undefined;
 }
 
 /** `tombstoneGraceSeconds` as a config may set it: a finite number of seconds, zero or more, or absent. Anything else is an error that names the file. */
 function readTombstoneGraceSeconds(raw: Record<string, unknown>, configPath: string): number | undefined {
-  if (raw.tombstoneGraceSeconds === undefined) return undefined;
-  const v = raw.tombstoneGraceSeconds;
-  if (typeof v !== 'number' || !Number.isFinite(v) || v < 0) throw new Error(`${configPath}: "tombstoneGraceSeconds" must be a number of seconds, zero or more, not ${JSON.stringify(v)}`);
-  return v;
+  return readSettable(raw, 'tombstoneGraceSeconds', configPath) as number | undefined;
 }
 
 /** `heapMb` as a config may set it: a whole number of MB, 256 or more, or absent. Anything else is an error that names the file. */
@@ -149,10 +201,83 @@ function readHeapMb(raw: Record<string, unknown>, configPath: string): number | 
 
 /** `search` as a config may set it: one of `SEARCH_MODES`, or absent. Anything else is an error that names the file and the allowed values. */
 function readSearch(raw: Record<string, unknown>, configPath: string): SearchMode | undefined {
-  if (raw.search === undefined) return undefined;
-  const v = raw.search;
-  if (!isSearchMode(v)) throw new Error(`${configPath}: "search" must be one of ${SEARCH_MODES.map((m) => `"${m}"`).join(', ')}, not ${JSON.stringify(v)}`);
-  return v;
+  return readSettable(raw, 'search', configPath) as SearchMode | undefined;
+}
+
+// -- The settings the API may change (design/packaging.md, "The interface of v1", Settings) --------------------------------------------------------------------
+// Four options of the service may be set through the HTTP API: `search`, `embedding`, `perfLog` and `tombstoneGraceSeconds`. The reader of a value is one for the hand-written config, the file of
+// the API and the request of the API, so that a value is accepted by all three or by none. A value set through the API is kept in `aperas.settings.json` beside `aperas.config.json`, a machine-written file
+// the service writes atomically; the hand-written config is never rewritten. The order of precedence of a setting, highest first: the file of the API (`api`), the environment, the config, the default.
+
+/** The file of the settings set through the API, beside the config. */
+export const SETTINGS_FILENAME = 'aperas.settings.json';
+
+/** The keys the API lists as settable. `embedding` is listed, and a set of it is refused until a reader of the value exists (`EMBEDDING_REFUSAL`). */
+export const SETTABLE_KEYS = ['search', 'embedding', 'perfLog', 'tombstoneGraceSeconds'] as const;
+export type SettableKey = (typeof SETTABLE_KEYS)[number];
+/** The settable keys that have a reader: the ones the file of the API may hold. */
+export type ReadableSettableKey = Exclude<SettableKey, 'embedding'>;
+export const EMBEDDING_REFUSAL = 'The setting "embedding" has no reader yet: nothing in the service uses its value, so it cannot be set. Nothing was changed.';
+
+interface SettingRule { readonly must: () => string; ok(value: unknown): boolean }
+const SETTING_RULES: Readonly<Record<ReadableSettableKey, SettingRule>> = {
+  search: { must: () => `one of ${SEARCH_MODES.map((m) => `"${m}"`).join(', ')}`, ok: (v) => isSearchMode(v) },
+  perfLog: { must: () => 'true or false', ok: (v) => typeof v === 'boolean' },
+  tombstoneGraceSeconds: { must: () => 'a number of seconds, zero or more', ok: (v) => typeof v === 'number' && Number.isFinite(v) && v >= 0 },
+};
+export const isReadableSettableKey = (key: string): key is ReadableSettableKey => Object.prototype.hasOwnProperty.call(SETTING_RULES, key);
+
+/** Why `value` is not one of the setting `key` (`must be one of "off", ..., not "x"`), or undefined when it is. The one rule of the config, the file of the API and the request of the API. */
+export function settingProblem(key: ReadableSettableKey, value: unknown): string | undefined {
+  const rule = SETTING_RULES[key];
+  return rule.ok(value) ? undefined : `must be ${rule.must()}, not ${JSON.stringify(value)}`;
+}
+
+/** The setting `key` of a parsed config or settings file: undefined when absent, an error naming `file` when it is not valid. */
+function readSettable(raw: Record<string, unknown>, key: ReadableSettableKey, file: string): unknown {
+  const value = raw[key];
+  if (value === undefined) return undefined;
+  const problem = settingProblem(key, value);
+  if (problem !== undefined) throw new Error(`${file}: "${key}" ${problem}`);
+  return value;
+}
+
+/** The values the file of the API holds. */
+export type ApiSettingValues = { search?: SearchMode; perfLog?: boolean; tombstoneGraceSeconds?: number };
+
+/**
+ * The settings the API has set: what `aperas.settings.json` holds, beside the config at `configPath`; none when the file is absent. A damaged file (not JSON, not an object, or holding a bad value) is passed over
+ * whole, like a bad environment value: no value comes from it, so the rungs below it apply, and `warnings` carries one line that names the file and what is wrong. It never raises, so a damaged file stops no `status`,
+ * `start` or service.
+ */
+export function readApiSettings(configPath: string): { values: ApiSettingValues; warnings: string[] } {
+  const file = join(dirname(configPath), SETTINGS_FILENAME);
+  if (!existsSync(file)) return { values: {}, warnings: [] };
+  const passedOver = (why: string): { values: ApiSettingValues; warnings: string[] } => ({ values: {}, warnings: [`${why} It is passed over, and the values of the environment, the config and the defaults apply.`] });
+  let raw: unknown;
+  try { raw = JSON.parse(readFileSync(file, 'utf-8')); } catch { return passedOver(`${file} is not valid JSON.`); }
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return passedOver(`${file} must be a JSON object.`);
+  const record = raw as Record<string, unknown>;
+  const found: ApiSettingValues = {};
+  for (const key of ['search', 'perfLog', 'tombstoneGraceSeconds'] as const) {
+    let value: unknown;
+    try { value = readSettable(record, key, file); } catch (e) { return passedOver(`${e instanceof Error ? e.message : String(e)}.`); }
+    if (value !== undefined) (found as Record<string, unknown>)[key] = value;
+  }
+  return { values: found, warnings: [] };
+}
+
+/** Sets and unsets keys of `aperas.settings.json` beside the config at `configPath`, atomically (a temporary file in the same directory, renamed over the file); the values are checked by the caller. Gives the path of the file. */
+export function writeApiSettings(configPath: string, set: Partial<Record<ReadableSettableKey, unknown>>, unset: readonly ReadableSettableKey[]): string {
+  const file = join(dirname(configPath), SETTINGS_FILENAME);
+  const next: Record<string, unknown> = {};
+  Object.assign(next, readApiSettings(configPath).values); // a damaged file is replaced by the write: its values were passed over already
+  for (const [key, value] of Object.entries(set)) next[key] = value;
+  for (const key of unset) delete next[key];
+  const temporary = `${file}.${process.pid}.tmp`;
+  writeFileSync(temporary, `${JSON.stringify(next, null, 2)}\n`);
+  renameSync(temporary, file);
+  return file;
 }
 
 /** `runtimeDir` as a config may set it: a non-empty string, made absolute from the config's directory, or absent. */
@@ -234,8 +359,8 @@ function implicitProjectGraph(configPath: string, projectDir: string, role: 'thr
 }
 
 /** The mirrors a `graphs` value names: a plain path (the shorthand for `Apeiron/` and `artifacts/` under it), a single record, or a list of records. Ids are filled in by the caller. */
-function readMirrors(raw: Record<string, unknown>, configPath: string): Omit<MirrorConfig, 'graphId'>[] {
-  const configDir = dirname(configPath);
+function readMirrors(raw: Record<string, unknown>, configPath: string, baseDir: string = dirname(configPath)): Omit<MirrorConfig, 'graphId'>[] {
+  const configDir = baseDir;
   const graphs = raw.graphs;
   if (graphs === undefined) throw new Error(`${configPath}: "graphs" is required: the list of the project's mirrors, each { "apeiron": "...", "artifacts": "..." } with its paths relative to the config (or a plain path, for a project of one mirror)`);
   if (typeof graphs === 'string') {
@@ -262,6 +387,24 @@ function readMirrors(raw: Record<string, unknown>, configPath: string): Omit<Mir
       ...(interval === undefined ? {} : { flushIntervalMs: interval as number }),
     };
   });
+}
+
+/** The records of the catalog file beside the config at `configPath`, in the shape of the records of `graphs` (paths relative to the config's directory); none when there is no file. A file that is no JSON object with a list `graphs` of records is an error that names it. */
+export function readCatalogRecords(configPath: string): Omit<MirrorConfig, 'graphId'>[] {
+  const file = catalogPathOf(configPath);
+  if (!existsSync(file)) return [];
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(readFileSync(file, 'utf-8'));
+  } catch (err: any) {
+    throw new Error(`${file} isn't valid JSON: ${err.message || err}`);
+  }
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) throw new Error(`${file}: the catalog must be a JSON object { "graphs": [ { "apeiron": "...", "artifacts": "..." } ] }`);
+  const graphs = (parsed as { graphs?: unknown }).graphs;
+  if (!Array.isArray(graphs)) throw new Error(`${file}: "graphs" must be a list of records { "apeiron": "...", "artifacts": "..." }, not ${JSON.stringify(graphs)}`);
+  if (graphs.length === 0) return [];
+  // The same reader as the config's `graphs`, with the paths taken from the config's directory (the catalog sits beside it).
+  return readMirrors({ graphs }, file, dirname(configPath));
 }
 
 /** Reads and checks the config at `configPath` (and the `aperas.graph.json` of each of its mirrors). Throws an error that names the file, and the field, for anything it refuses. */
@@ -291,7 +434,14 @@ export function readProjectConfig(configPath: string): ProjectConfig {
   const threadsId = threadsGraphIdOf(projectId);
   const viewsId = viewsGraphIdOf(projectId);
   const records = readMirrors(raw, configPath);
-  const listed: MirrorConfig[] = records.map((record) => ({ ...record, graphId: readGraphId(record.apeiron) }));
+  const fromConfig: MirrorConfig[] = records.map((record) => ({ ...record, graphId: readGraphId(record.apeiron) }));
+  // The graphs created through the API follow the config's, in the order of the catalog; a catalog graph is a content mirror and nothing else, so it may not take the id of a project graph.
+  const fromCatalog: MirrorConfig[] = readCatalogRecords(configPath).map((record) => ({ ...record, graphId: readGraphId(record.apeiron) }));
+  for (const mirror of fromCatalog) {
+    if (mirror.graphId === threadsId || mirror.graphId === viewsId) throw new Error(`${catalogPathOf(configPath)}: the graph ${JSON.stringify(mirror.graphId)} (${mirror.apeiron}) is the ${mirror.graphId === threadsId ? 'threads' : 'views'} graph of the project, not a content mirror`);
+  }
+  const listed: MirrorConfig[] = [...fromConfig, ...fromCatalog];
+  const catalogIds = new Set(fromCatalog.map((m) => m.graphId));
   const seen = new Map<string, MirrorConfig>();
   for (const mirror of listed) {
     const first = seen.get(mirror.graphId);
@@ -306,14 +456,16 @@ export function readProjectConfig(configPath: string): ProjectConfig {
     return record === undefined ? undefined : { ...record, role, implicit: false };
   };
   const mirrors: MirrorConfig[] = listed.filter((m) => m.graphId !== threadsId && m.graphId !== viewsId);
-  if (mirrors.length === 0) throw new Error(`${configPath}: "graphs" must list at least one content mirror besides the threads graph ${JSON.stringify(threadsId)} and the views graph ${JSON.stringify(viewsId)}`);
+  /** The content mirrors of the config alone: the count that makes `default` required, since a graph the API creates must not turn a project of one mirror into one that needs the key. */
+  const ofConfig = mirrors.filter((m) => !catalogIds.has(m.graphId));
+  if (ofConfig.length === 0) throw new Error(`${configPath}: "graphs" must list at least one content mirror besides the threads graph ${JSON.stringify(threadsId)} and the views graph ${JSON.stringify(viewsId)}`);
   const threads = explicit(threadsId, 'threads') ?? implicitProjectGraph(configPath, projectDir, 'threads', threadsId);
   const views = explicit(viewsId, 'views') ?? implicitProjectGraph(configPath, projectDir, 'views', viewsId);
 
   let defaultGraph: string;
   if (raw.default === undefined) {
-    if (mirrors.length > 1) throw new Error(`${configPath}: "default" is required for a project of ${mirrors.length} content mirrors: the id of the graph that a path without a graph means (${mirrors.map((m) => JSON.stringify(m.graphId)).join(', ')})`);
-    defaultGraph = mirrors[0]!.graphId;
+    if (ofConfig.length > 1) throw new Error(`${configPath}: "default" is required for a project of ${ofConfig.length} content mirrors: the id of the graph that a path without a graph means (${ofConfig.map((m) => JSON.stringify(m.graphId)).join(', ')})`);
+    defaultGraph = ofConfig[0]!.graphId;
   } else {
     if (raw.default === threadsId || raw.default === viewsId) {
       throw new Error(`${configPath}: "default" ${JSON.stringify(raw.default)} is the ${raw.default === threadsId ? 'threads' : 'views'} graph of the project, which cannot be the default graph (a content mirror of ${mirrors.map((m) => JSON.stringify(m.graphId)).join(', ')} can)`);
@@ -328,7 +480,7 @@ export function readProjectConfig(configPath: string): ProjectConfig {
     ? undefined
     : (typeof raw.parent === 'string' ? (isUrl(raw.parent) ? raw.parent : resolve(projectDir, raw.parent)) : (() => { throw new Error(`${configPath}: "parent" must be a path or a URL, not ${JSON.stringify(raw.parent)}`); })());
   const threadSizeCap = typeof raw.threadSizeCap === 'number' ? raw.threadSizeCap : undefined;
-  return { configPath, projectDir, projectId, name, mirrors, threads, views, defaultGraph, parent, threadSizeCap, perfLog: readPerfLog(raw, configPath), tombstoneGraceSeconds: readTombstoneGraceSeconds(raw, configPath), heapMb: readHeapMb(raw, configPath), search: readSearch(raw, configPath), httpPort: readHttpPort(raw, configPath), runtimeDir: readRuntimeDir(raw, configPath) };
+  return { configPath, projectDir, projectId, name, mirrors, threads, views, catalog: [...catalogIds], defaultGraph, parent, threadSizeCap, perfLog: readPerfLog(raw, configPath), tombstoneGraceSeconds: readTombstoneGraceSeconds(raw, configPath), heapMb: readHeapMb(raw, configPath), search: readSearch(raw, configPath), httpPort: readHttpPort(raw, configPath), httpBind: readHttpBind(raw, configPath), httpSecret: readHttpSecret(raw, configPath), httpBodyLimitMb: readHttpBodyLimitMb(raw, configPath), httpQueueWaitSeconds: readHttpQueueWaitSeconds(raw, configPath), httpBodyWaitSeconds: readHttpBodyWaitSeconds(raw, configPath), runtimeDir: readRuntimeDir(raw, configPath) };
 }
 
 /**
@@ -384,13 +536,27 @@ export function resolveEffectiveThreadSizeCap(startDir?: string): number {
 }
 
 // -- The settings of the service (design/packaging.md, "Settings of the service") ------------------------------------------------------------------------
-// `httpPort`, `runtimeDir`, `tombstoneGraceSeconds`, `heapMb` and `search`, each read with one precedence: the environment, then the config the walk-up finds, then the default.
+// `httpPort`, `httpBind`, `httpSecret`, `httpBodyLimitMb`, `httpQueueWaitSeconds`, `httpBodyWaitSeconds`, `runtimeDir`, `tombstoneGraceSeconds`, `heapMb`, `search` and `perfLog`, each read with one precedence: for the four the API may set (`SETTABLE_KEYS`) the file of the API first, then the environment, then the config the walk-up finds, then the default.
 
 /** The built-in port of the HTTP listener when nothing sets one: it spells "apeo" on a phone keypad, as the dev ports of `packages/web/vite.config.ts` spell "aper" and "apei". */
 export const DEFAULT_HTTP_PORT = 2736;
 /** The port `aperas init` suggests in the config (as a hint key), apart from the built-in one so that two projects on one machine do not meet on the default; the user changes it by hand when several exist. */
 export const SUGGESTED_HTTP_PORT = 52736;
 export const HTTP_PORT_ENV = 'APERAS_HTTP_PORT';
+/** The built-in address of the HTTP listener: the loopback, so that only this machine reaches it. */
+export const DEFAULT_HTTP_BIND = '127.0.0.1';
+export const HTTP_BIND_ENV = 'APERAS_HTTP_BIND';
+/** The variable of the secret of the backend scope (`Authorization: Bearer`) of the HTTP API. */
+export const HTTP_SECRET_ENV = 'APERAS_HTTP_SECRET';
+/** The built-in largest request body of the HTTP API, in MB. */
+export const DEFAULT_HTTP_BODY_LIMIT_MB = 16;
+export const HTTP_BODY_LIMIT_MB_ENV = 'APERAS_HTTP_BODY_LIMIT_MB';
+/** The built-in wait of a request of the HTTP API in the queue of the project, in seconds, after which it is answered `busy`. */
+export const DEFAULT_HTTP_QUEUE_WAIT_SECONDS = 30;
+export const HTTP_QUEUE_WAIT_SECONDS_ENV = 'APERAS_HTTP_QUEUE_WAIT_SECONDS';
+/** The built-in silence of a request body of the HTTP API, in seconds: a body that sends nothing for this long is closed `408`. */
+export const DEFAULT_HTTP_BODY_WAIT_SECONDS = 30;
+export const HTTP_BODY_WAIT_SECONDS_ENV = 'APERAS_HTTP_BODY_WAIT_SECONDS';
 export const RUNTIME_DIR_ENV = 'APERAS_RUNTIME_DIR';
 /** The built-in grace window of the sweep, in seconds (24 hours): a tombstone younger than it survives the sweep, so that a removal can be revived. 0 keeps the immediate delete. */
 export const DEFAULT_TOMBSTONE_GRACE_SECONDS = 86_400;
@@ -401,6 +567,8 @@ export const SEARCH_MODES = ['off', 'text', 'vector', 'hybrid'] as const;
 export type SearchMode = (typeof SEARCH_MODES)[number];
 export const DEFAULT_SEARCH: SearchMode = 'off';
 export const SEARCH_ENV = 'APERAS_SEARCH';
+/** `1` or `0` turns the detail of the performance log on or off over the config; any other value is passed over. */
+export const PERF_LOG_ENV = 'APERAS_PERF_LOG';
 export const isSearchMode = (v: unknown): v is SearchMode => typeof v === 'string' && (SEARCH_MODES as readonly string[]).includes(v);
 /** The smallest heap a setting may name, in MB. */
 export const MIN_HEAP_MB = 256;
@@ -417,15 +585,24 @@ export function defaultHeapMb(totalMemBytes: number = totalmem()): number {
   return Math.min(HEAP_CAP_MB, Math.max(HEAP_FLOOR_MB, share));
 }
 
-/** Where the value of one setting came from: `environment` (the variable named in `source`), `config` (the file named in `source`) or `default` (`source` says what the default was made of). */
+/** Where the value of one setting came from: `api` (the file of the API named in `source`), `environment` (the variable named in `source`), `config` (the file named in `source`) or `default` (`source` says what the default was made of). */
 export interface SettingSource<T> {
   value: T;
-  via: 'environment' | 'config' | 'default';
+  via: 'api' | 'environment' | 'config' | 'default';
   source: string;
 }
 
 export interface ServiceSettings {
   httpPort: SettingSource<number>;
+  /** The address the HTTP listener binds. */
+  httpBind: SettingSource<string>;
+  /** The secret of the backend scope of the HTTP API; the value is undefined when none is set. It is never printed. */
+  httpSecret: SettingSource<string | undefined>;
+  /** The largest request body of the HTTP API, in MB. */
+  httpBodyLimitMb: SettingSource<number>;
+  /** The wait of a request of the HTTP API in the queue, in seconds. */
+  httpQueueWaitSeconds: SettingSource<number>;
+  httpBodyWaitSeconds: SettingSource<number>;
   runtimeDir: SettingSource<string>;
   /** The grace window of the sweep, in seconds. */
   tombstoneGraceSeconds: SettingSource<number>;
@@ -433,6 +610,10 @@ export interface ServiceSettings {
   heapMb: SettingSource<number>;
   /** The search option of the service. */
   search: SettingSource<SearchMode>;
+  /** Whether the service writes the detail of the performance log. */
+  perfLog: SettingSource<boolean>;
+  /** What a reader passed over, each a line that names the file: today a damaged `aperas.settings.json`. Empty when nothing was. */
+  warnings: string[];
   /** The config the settings were read from. */
   configPath: string;
   /** The project: its id (which names the default run directory) and its name (which a UI shows). */
@@ -455,12 +636,43 @@ export function defaultRuntimeDir(projectId: string): { path: string; base: 'XDG
  */
 export function resolveServiceSettings(startDir?: string): ServiceSettings {
   const config = resolveProjectConfig(startDir);
+  const { values: api, warnings } = readApiSettings(config.configPath);
+  const apiFile = join(dirname(config.configPath), SETTINGS_FILENAME);
 
   let httpPort: SettingSource<number>;
   const envPort = Number(process.env[HTTP_PORT_ENV]);
   if (process.env[HTTP_PORT_ENV]?.trim() && Number.isInteger(envPort) && envPort > 0 && envPort <= 65535) httpPort = { value: envPort, via: 'environment', source: HTTP_PORT_ENV };
   else if (config.httpPort !== undefined) httpPort = { value: config.httpPort, via: 'config', source: config.configPath };
   else httpPort = { value: DEFAULT_HTTP_PORT, via: 'default', source: `the built-in ${DEFAULT_HTTP_PORT}` };
+
+  let httpBind: SettingSource<string>;
+  const envBind = process.env[HTTP_BIND_ENV]?.trim();
+  if (envBind && isIP(envBind) !== 0) httpBind = { value: envBind, via: 'environment', source: HTTP_BIND_ENV };
+  else if (config.httpBind !== undefined) httpBind = { value: config.httpBind, via: 'config', source: config.configPath };
+  else httpBind = { value: DEFAULT_HTTP_BIND, via: 'default', source: `the built-in ${DEFAULT_HTTP_BIND}` };
+  let httpSecret: SettingSource<string | undefined>;
+  const envSecret = process.env[HTTP_SECRET_ENV];
+  if (envSecret !== undefined && envSecret !== '') httpSecret = { value: envSecret, via: 'environment', source: HTTP_SECRET_ENV };
+  else if (config.httpSecret !== undefined) httpSecret = { value: config.httpSecret, via: 'config', source: config.configPath };
+  else httpSecret = { value: undefined, via: 'default', source: 'none set' };
+  let httpBodyLimitMb: SettingSource<number>;
+  const envBody = process.env[HTTP_BODY_LIMIT_MB_ENV];
+  const parsedBody = Number(envBody);
+  if (envBody?.trim() && Number.isFinite(parsedBody) && parsedBody > 0) httpBodyLimitMb = { value: parsedBody, via: 'environment', source: HTTP_BODY_LIMIT_MB_ENV };
+  else if (config.httpBodyLimitMb !== undefined) httpBodyLimitMb = { value: config.httpBodyLimitMb, via: 'config', source: config.configPath };
+  else httpBodyLimitMb = { value: DEFAULT_HTTP_BODY_LIMIT_MB, via: 'default', source: `the built-in ${DEFAULT_HTTP_BODY_LIMIT_MB}` };
+  let httpBodyWaitSeconds: SettingSource<number>;
+  const envBodyWait = process.env[HTTP_BODY_WAIT_SECONDS_ENV];
+  const parsedBodyWait = Number(envBodyWait);
+  if (envBodyWait?.trim() && Number.isFinite(parsedBodyWait) && parsedBodyWait > 0) httpBodyWaitSeconds = { value: parsedBodyWait, via: 'environment', source: HTTP_BODY_WAIT_SECONDS_ENV };
+  else if (config.httpBodyWaitSeconds !== undefined) httpBodyWaitSeconds = { value: config.httpBodyWaitSeconds, via: 'config', source: config.configPath };
+  else httpBodyWaitSeconds = { value: DEFAULT_HTTP_BODY_WAIT_SECONDS, via: 'default', source: `the built-in ${DEFAULT_HTTP_BODY_WAIT_SECONDS}` };
+  let httpQueueWaitSeconds: SettingSource<number>;
+  const envWait = process.env[HTTP_QUEUE_WAIT_SECONDS_ENV];
+  const parsedWait = Number(envWait);
+  if (envWait?.trim() && Number.isFinite(parsedWait) && parsedWait > 0) httpQueueWaitSeconds = { value: parsedWait, via: 'environment', source: HTTP_QUEUE_WAIT_SECONDS_ENV };
+  else if (config.httpQueueWaitSeconds !== undefined) httpQueueWaitSeconds = { value: config.httpQueueWaitSeconds, via: 'config', source: config.configPath };
+  else httpQueueWaitSeconds = { value: DEFAULT_HTTP_QUEUE_WAIT_SECONDS, via: 'default', source: `the built-in ${DEFAULT_HTTP_QUEUE_WAIT_SECONDS}` };
 
   let runtimeDir: SettingSource<string>;
   const envDir = process.env[RUNTIME_DIR_ENV];
@@ -473,7 +685,8 @@ export function resolveServiceSettings(startDir?: string): ServiceSettings {
   let tombstoneGraceSeconds: SettingSource<number>;
   const envGrace = process.env[TOMBSTONE_GRACE_ENV];
   const parsedGrace = Number(envGrace);
-  if (envGrace?.trim() && Number.isFinite(parsedGrace) && parsedGrace >= 0) tombstoneGraceSeconds = { value: parsedGrace, via: 'environment', source: TOMBSTONE_GRACE_ENV };
+  if (api.tombstoneGraceSeconds !== undefined) tombstoneGraceSeconds = { value: api.tombstoneGraceSeconds, via: 'api', source: apiFile };
+  else if (envGrace?.trim() && Number.isFinite(parsedGrace) && parsedGrace >= 0) tombstoneGraceSeconds = { value: parsedGrace, via: 'environment', source: TOMBSTONE_GRACE_ENV };
   else if (config.tombstoneGraceSeconds !== undefined) tombstoneGraceSeconds = { value: config.tombstoneGraceSeconds, via: 'config', source: config.configPath };
   else tombstoneGraceSeconds = { value: DEFAULT_TOMBSTONE_GRACE_SECONDS, via: 'default', source: `the built-in ${DEFAULT_TOMBSTONE_GRACE_SECONDS}` };
   let heapMb: SettingSource<number>;
@@ -484,10 +697,17 @@ export function resolveServiceSettings(startDir?: string): ServiceSettings {
   else heapMb = { value: defaultHeapMb(), via: 'default', source: `${HEAP_SHARE * 100}% of ${Math.floor(totalmem() / (1024 * 1024))} MB of memory, between ${HEAP_FLOOR_MB} and ${HEAP_CAP_MB}` };
   let search: SettingSource<SearchMode>;
   const envSearch = process.env[SEARCH_ENV]?.trim();
-  if (isSearchMode(envSearch)) search = { value: envSearch, via: 'environment', source: SEARCH_ENV };
+  if (api.search !== undefined) search = { value: api.search, via: 'api', source: apiFile };
+  else if (isSearchMode(envSearch)) search = { value: envSearch, via: 'environment', source: SEARCH_ENV };
   else if (config.search !== undefined) search = { value: config.search, via: 'config', source: config.configPath };
   else search = { value: DEFAULT_SEARCH, via: 'default', source: `the built-in ${DEFAULT_SEARCH}` };
-  return { httpPort, runtimeDir, tombstoneGraceSeconds, heapMb, search, configPath: config.configPath, projectId: config.projectId, name: config.name };
+  let perfLog: SettingSource<boolean>;
+  const envPerf = process.env[PERF_LOG_ENV];
+  if (api.perfLog !== undefined) perfLog = { value: api.perfLog, via: 'api', source: apiFile };
+  else if (envPerf === '1' || envPerf === '0') perfLog = { value: envPerf === '1', via: 'environment', source: PERF_LOG_ENV };
+  else if (config.perfLog !== undefined) perfLog = { value: config.perfLog, via: 'config', source: config.configPath };
+  else perfLog = { value: false, via: 'default', source: 'the built-in false' };
+  return { httpPort, httpBind, httpSecret, httpBodyLimitMb, httpQueueWaitSeconds, httpBodyWaitSeconds, runtimeDir, tombstoneGraceSeconds, heapMb, search, perfLog, configPath: config.configPath, projectId: config.projectId, name: config.name, warnings };
 }
 
 // -- The graphs of the shell (design/core.md, "Addressing"; design/packaging.md, "The project graphs") ----------------------------------------------------

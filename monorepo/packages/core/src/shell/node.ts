@@ -1963,7 +1963,7 @@ function buildLinkItem(
  *  `item.abstract` only for the textless-list case where `text` is never set (`buildNodeItem`'s own
  *  `abstract` computation is unchanged and still feeds `Inline.tsx`'s hover popover, which wants the
  *  capped form). */
-function toText(items: RenderItem[], lines: string[]): void {
+export function toText(items: RenderItem[], lines: string[]): void {
   for (const item of items) {
     const indent = '│ '.repeat(item.depth);
     if (item.kind === 'node') {
@@ -2054,6 +2054,41 @@ export function buildRenderTree(store: Db, rootId: string, view: TreeView, opts:
   }
 
   return buildNodeItem(store, rootId, rootCone, 0, opts, zs, starred, true);
+}
+
+/** The plain render of a node (`TreeNode.renderTree` with no view: title only, always recursing, no links) as the same items `buildRenderTree` makes, so that one `toText` writes the lines of both and a caller that has the items
+ *  needs no other form. `opts.noHolders` and `opts.maxDepth` act as they do in `renderTreeLines`; `truncated` is set where that function writes its `…` line, a node with children cut off by `maxDepth`. Returns `null` when `rootId` itself is
+ *  tombstone-hidden, as `buildRenderTree` does. */
+export function buildPlainRenderTree(store: Db, rootId: string, opts: TreeOptions = {}): RenderNodeItem | null {
+  return plainRenderItem(store, wrap(store, rootId) as unknown as TreeNode, 0, opts);
+}
+
+function plainRenderItem(store: Db, node: TreeNode, depth: number, opts: TreeOptions): RenderNodeItem | null {
+  const id = node.id;
+  if (node.title === undefined) return { kind: 'node', id, depth, found: false };
+  if (shouldHideTombstoned(node as unknown as { tombstonedAt?: string }, opts)) return null;
+  const holder = node.holder === true;
+  const hidden = opts.noHolders === true && holder;
+  const refs = node.treeChildren;
+  const childDepth = hidden ? depth : depth + 1;
+  const children: RenderItem[] = [];
+  let truncated = false;
+  if (!hidden && opts.maxDepth !== undefined && depth >= opts.maxDepth) {
+    truncated = refs.length > 0;
+  } else {
+    for (const child of refs) {
+      const item = plainRenderItem(store, child, childDepth, opts);
+      if (item) children.push(item);
+    }
+  }
+  return {
+    kind: 'node', id, depth, found: true, hidden,
+    displayLabel: hidden ? '' : displayLabel(id, node), title: hidden ? '' : node.title as string,
+    isTextlessList: !hidden && nodeKindFromId(id) === 'BlockNode' && (node as unknown as BlockNode).type === 'list',
+    tier: 'title-only', holder: hidden ? false : holder, starred: false,
+    tombstonedAt: hidden ? undefined : (node as unknown as { tombstonedAt?: string }).tombstonedAt,
+    hiddenCount: 0, truncated, backlinkCount: hidden ? 0 : backlinks(store, id, 'target').length, children,
+  };
 }
 
 function renderTreeWithView(store: Db, rootId: string, view: TreeView, opts: TreeOptions): string[] {

@@ -172,9 +172,9 @@ describe('the settings of the service', () => {
     assert.equal(describeSource({ value: 1, via: 'default', source: 'the built-in 2736' }), 'default: the built-in 2736');
     const st: ServiceStatus = {
       state: 'stopped', staleLock: false, lockStatus: null, pid: null, startedAt: null, uptimeSeconds: null, httpPort: null, projectId: null, pairs: null,
-      runDir: '/r', version: '0', codeFingerprint: null, currentCodeFingerprint: 'x', build: null, currentBuild: null, codeStale: false, configPath: '/p/aperas.config.json', resolvedProjectId: 'p.prj',
+      runDir: '/r', warnings: [], version: '0', codeFingerprint: null, currentCodeFingerprint: 'x', build: null, currentBuild: null, codeStale: false, configPath: '/p/aperas.config.json', resolvedProjectId: 'p.prj',
       resolvedPairs: [{ apeiron: '/g/Apeiron', artifacts: '/g/artifacts' }, { apeiron: '/g/V', artifacts: '' }],
-      settings: { httpPort: settings, runtimeDir: { value: '/r', via: 'environment', source: 'APERAS_RUNTIME_DIR' }, tombstoneGraceSeconds: { value: 86400, via: 'default', source: 'the built-in 86400' }, heapMb: { value: 4096, via: 'default', source: 'test' }, search: { value: 'off', via: 'default', source: 'the built-in off' } },
+      settings: { httpPort: settings, runtimeDir: { value: '/r', via: 'environment', source: 'APERAS_RUNTIME_DIR' }, tombstoneGraceSeconds: { value: 86400, via: 'default', source: 'the built-in 86400' }, heapMb: { value: 4096, via: 'default', source: 'test' }, search: { value: 'off', via: 'default', source: 'the built-in off' }, perfLog: { value: false, via: 'api', source: '/p/aperas.settings.json' } },
       lockPath: '/r/apeironngn.lock', lock: null, perf: null, runningSearch: null,
       mirrorLocks: [{ graph: 'g.kg', path: '/g/Apeiron/.state/service.lock', lock: null }, { graph: 'threads.p.prj', path: '/g/.threads/Apeiron/.state/service.lock', lock: { runDir: '/r' } }, { graph: 'views.p.prj', path: '/g/V/.state/service.lock', lock: null }],
     };
@@ -183,6 +183,7 @@ describe('the settings of the service', () => {
     assert.ok(text.includes('  tombstone window: 86400 s (default: the built-in 86400)'), text);
     assert.ok(text.includes('  heap: 4096 MB (default: test); the value a start gives the service'), text);
     assert.ok(text.includes('  search: off (default: the built-in off); the value a start gives the service'), text);
+    assert.ok(text.includes('  performance log detail: off (api /p/aperas.settings.json); the value a start or a reload gives the service'), text);
     assert.ok(text.includes('  run directory: /r (environment APERAS_RUNTIME_DIR)'), text);
     assert.ok(text.includes('  config: /p/aperas.config.json'), text);
     assert.ok(text.includes('  project id: p.prj'), text);
@@ -191,5 +192,7 @@ describe('the settings of the service', () => {
     assert.deepEqual(blocks, ['  mirror lock g.kg (/g/Apeiron/.state/service.lock): none', '  mirror lock threads.p.prj (/g/.threads/Apeiron/.state/service.lock):', '  mirror lock views.p.prj (/g/V/.state/service.lock): none'], 'one block for each graph, in the order of the list');
     assert.ok(text.endsWith('\n  mirror lock views.p.prj (/g/V/.state/service.lock): none'), text);
     assert.ok(text.includes('  mirror lock threads.p.prj (/g/.threads/Apeiron/.state/service.lock):\n    runDir: /r\n'), text);
+    assert.ok(!text.includes('  warning:'), 'no warning line when nothing was passed over');
+    assert.ok(formatStatus({ ...st, warnings: ['/p/aperas.settings.json is not valid JSON. It is passed over.'] }).includes('  warning: /p/aperas.settings.json is not valid JSON. It is passed over.'), 'a passed-over file is a line of the status');
   });
 });

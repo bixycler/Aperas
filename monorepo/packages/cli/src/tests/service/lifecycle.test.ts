@@ -24,6 +24,7 @@ import { wrap, createNode, tombstoneNode, tombstoneVacuousContainers, sweepTombs
 import { graphOfId, newDb, openDb, type Db } from '@aperas/core/shell/db';
 import { dumpMirror as dumpEngineMirror } from '@aperas/core/shell/mirrorDump';
 import { generateNodeId } from '@aperas/core/snowflake';
+import { treeLines, type TreeResult } from '../../kgTree';
 
 const THREAD_CAP = 3;
 /**
@@ -240,7 +241,7 @@ describe('service lifecycle', () => {
     test('a write to a thread artifact over the cap carries the warning, and the client prints it; the same size outside the threads does not', async () => {
       const plain = await req<{ threadSize?: unknown }>({ op: 'insert', path: 'cmd_demo/dup.md/Dup', markdown: '## Item Three\n', flush: true, reload: false });
       assert.equal(plain.threadSize, undefined, 'cmd_demo/dup.md is over the cap too, but is not a thread');
-      const { result, stderr } = await withStderr(() => req<{ lines: string[]; threadSize?: { count: number; cap: number; artifactPath: string | null } }>({ op: 'insert', path: seed.thread, markdown: '# Four\n', flush: true, reload: false }));
+      const { result, stderr } = await withStderr(() => req<{ created: unknown[]; threadSize?: { count: number; cap: number; artifactPath: string | null } }>({ op: 'insert', path: seed.thread, markdown: '# Four\n', flush: true, reload: false }));
       assert.equal(result.threadSize?.cap, THREAD_CAP);
       assert.equal(result.threadSize?.artifactPath, '.threads/t.md');
       assert.ok(result.threadSize!.count > THREAD_CAP, JSON.stringify(result.threadSize));
@@ -258,7 +259,7 @@ describe('service lifecycle', () => {
       assert.ok(error.includes('Refusing to flush: BlockNode.jsonld changed on disk since this service last read it'), error);
       assert.ok(error.includes(CONFLICT_RESOLUTION_HINT), 'the refusal says how to resolve it');
       assert.equal(readMirrorFile(iso, 'BlockNode'), external, 'the file the outside wrote is untouched');
-      const lines = await req<string[]>({ op: 'tree', pathArg: 'cmd_demo/dup.md', noHolders: false, showTombstoned: false, reload: false });
+      const lines = treeLines(await req<TreeResult>({ op: 'tree', pathArg: 'cmd_demo/dup.md', noHolders: false, showTombstoned: false, reload: false }));
       assert.ok(lines.some((l) => l.includes('## Pending One')), 'the local change is still in memory');
     });
 
@@ -295,7 +296,7 @@ describe('service lifecycle', () => {
       await fail({ op: 'flush', clobber: false });
       const r = await req<{ prunedTombstones: number; tombstonedContainers: number }>({ op: 'reload', discard: true });
       assert.deepEqual([r.prunedTombstones, r.tombstonedContainers], [0, 0], 'a discard sweeps nothing');
-      const lines = await req<string[]>({ op: 'tree', pathArg: 'cmd_demo/dup.md', noHolders: false, showTombstoned: false, reload: false });
+      const lines = treeLines(await req<TreeResult>({ op: 'tree', pathArg: 'cmd_demo/dup.md', noHolders: false, showTombstoned: false, reload: false }));
       assert.ok(lines.some((l) => l.includes('## Pending One')), 'what the file held is the state now');
       assert.ok(!lines.some((l) => l.includes('## Pending Three')), 'the pending change is gone');
       assert.equal(readMirrorFile(iso, 'BlockNode'), external, 'and the file is as the outside left it');

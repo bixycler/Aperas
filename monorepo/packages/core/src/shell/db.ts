@@ -59,6 +59,8 @@ export interface Db {
   readonly changed: Set<GraphName>;
   /** The callbacks told, as each write is made, the id of every node the write named (the write layer's `watch`, whether or not a recording is open). A holder of derived state (the link status of the service) adds its own and settles what it was told when the operation ends; a callback must only note the id. */
   readonly watchers: Array<(id: Id) => void>;
+  /** The graph the operation running now was scoped to by its caller (the route of the HTTP API names one): a path without a graph means that graph's path and not the default graph's. Unset, a path means the default graph, as the command line has it. Only `withPathGraph` sets it. */
+  readonly scope: { pathGraph?: GraphName };
 }
 
 /** The settings of a mirror at `root` with the layout of an implicit project: the main graph at `root`, the threads graph in `.threads/Apeiron` and the views graph in `.views`, in the directory that holds `root`. */
@@ -80,7 +82,7 @@ function handle(engine: Engine, settings: readonly GraphSettings[], configPath?:
   const touch = (graph: GraphName | undefined): void => { if (graph === undefined) for (const g of graphs) changed.add(g); else changed.add(graph); };
   const anchors = createAnchorIndex(engine, graphs);
   const watchers: Array<(id: Id) => void> = [];
-  return { engine, maps, anchors, mapping, settings, graphs, mirrors, defaultGraph, threadsGraph, viewsGraph, ...(configPath === undefined ? {} : { configPath }), write: createWriteLayer(engine, maps, touch, graphs, defaultGraph, viewsGraph, (id) => { anchors.mark(id); for (const w of watchers) w(id); }), changed, watchers };
+  return { engine, maps, anchors, mapping, settings, graphs, mirrors, defaultGraph, threadsGraph, viewsGraph, ...(configPath === undefined ? {} : { configPath }), write: createWriteLayer(engine, maps, touch, graphs, defaultGraph, viewsGraph, (id) => { anchors.mark(id); for (const w of watchers) w(id); }), changed, watchers, scope: {} };
 }
 
 /** What `openDb` gives besides the handle. */

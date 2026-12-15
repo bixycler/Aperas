@@ -126,7 +126,7 @@ const brief = (t: Tally): { n: number; ms: number; max: number } => ({ n: t.n, m
 
 export class PerfAccount {
   private readonly dir: string;
-  private readonly detail: boolean;
+  private detail: boolean;
   private readonly now: () => number;
   private readonly detailMax: number;
   private readonly keepFiles: number;
@@ -157,6 +157,8 @@ export class PerfAccount {
 
   /** Whether `perf.jsonl` is written, so that a caller makes what only its lines carry (`perfTrace.ts`) only then. */
   get detailOn(): boolean { return this.detail; }
+  /** Turns the detail file on or off (a `reload` that finds the setting `perfLog` changed). */
+  setDetail(on: boolean): void { this.detail = on; }
 
   /** One operation of the service ended after `ms`, in an error or not; `ids` are the nodes it acted on (`perfTrace.ts`), for its line of `perf.jsonl` only. */
   op(name: string, ms: number, ok: boolean, ids?: TraceIds): void {

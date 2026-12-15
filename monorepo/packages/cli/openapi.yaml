@@ -1,0 +1,982 @@
+openapi: 3.0.3
+info:
+  title: Aperas HTTP API
+  version: v1
+  description: |
+    One versioned JSON-over-HTTP API, RPC-style with one POST per operation (the catalog of graphs uses GET, POST and DELETE), answered by one handler on the unix socket and on TCP.
+    Every route carries the project id. A graph is named in the path of a call on content. Additions keep v1.
+    The browser scope (the per-run token in X-Aperas-Token) holds eight operations (tree, unfold, fold, zoom, show, backlinks, update, views/list) with a narrower set of fields; every other operation, and the catalog of graphs, is the backend scope's (the unix socket, or Authorization: Bearer).
+servers:
+  - url: http://127.0.0.1:{port}
+    variables:
+      port: { default: "0" }
+security:
+  - bearer: []
+  - browserToken: []
+paths:
+  /v1/projects/{projectId}/ping:
+    post:
+      operationId: ping
+      summary: ping
+      description: "The identity of the service: project, version, protocol, stored shape, operations and code fingerprint, with `pong`. Backend scope only."
+      parameters:
+        - $ref: '#/components/parameters/projectId'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties: {}
+      responses:
+        '200':
+          $ref: '#/components/responses/Ok'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/projects/{projectId}/reload:
+    post:
+      operationId: reload
+      summary: reload
+      description: "Reloads the graphs from their mirrors, or discards the service's changes with `discard`. Backend scope only."
+      parameters:
+        - $ref: '#/components/parameters/projectId'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                discard:
+                  type: boolean
+                  default: false
+                startAnyway:
+                  type: boolean
+      responses:
+        '200':
+          $ref: '#/components/responses/Ok'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/projects/{projectId}/flush:
+    post:
+      operationId: flush
+      summary: flush
+      description: "Writes every graph written since the last flush to its mirror. Backend scope only."
+      parameters:
+        - $ref: '#/components/parameters/projectId'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                clobber:
+                  type: boolean
+                  default: false
+      responses:
+        '200':
+          $ref: '#/components/responses/Ok'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/projects/{projectId}/graphs/{graphId}/track:
+    post:
+      operationId: track
+      summary: track
+      description: "Starts tracking the files of the artifacts directory under the given paths. The default graph's alone. Backend scope only."
+      parameters:
+        - $ref: '#/components/parameters/projectId'
+        - $ref: '#/components/parameters/graphId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [paths]
+              properties:
+                paths:
+                  type: array
+                  items: { type: string }
+                force:
+                  type: boolean
+                  default: false
+      responses:
+        '200':
+          $ref: '#/components/responses/Ok'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/projects/{projectId}/graphs/{graphId}/trackReverse:
+    post:
+      operationId: trackReverse
+      summary: trackReverse
+      description: "Lists the nodes of the graph that have no file. The default graph's alone. Backend scope only."
+      parameters:
+        - $ref: '#/components/parameters/projectId'
+        - $ref: '#/components/parameters/graphId'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties: {}
+      responses:
+        '200':
+          $ref: '#/components/responses/Ok'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/projects/{projectId}/graphs/{graphId}/ingest:
+    post:
+      operationId: ingest
+      summary: ingest
+      description: "Reads the markdown files under the given paths into the graph. The default graph's alone. Backend scope only."
+      parameters:
+        - $ref: '#/components/parameters/projectId'
+        - $ref: '#/components/parameters/graphId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [paths]
+              properties:
+                paths:
+                  type: array
+                  items: { type: string }
+                track:
+                  type: boolean
+                  default: false
+                force:
+                  type: boolean
+                  default: false
+      responses:
+        '200':
+          $ref: '#/components/responses/Ok'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/projects/{projectId}/graphs/{graphId}/unfold:
+    post:
+      operationId: unfold
+      summary: unfold
+      description: "Unfolds a node into a view, or peeks at it. Browser scope: fields ref, view."
+      parameters:
+        - $ref: '#/components/parameters/projectId'
+        - $ref: '#/components/parameters/graphId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [ref]
+              properties:
+                ref:
+                  type: string
+                view:
+                  type: string
+                peek:
+                  type: boolean
+                showTombstoned:
+                  type: boolean
+                  default: false
+      responses:
+        '200':
+          $ref: '#/components/responses/Ok'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/projects/{projectId}/graphs/{graphId}/fold:
+    post:
+      operationId: fold
+      summary: fold
+      description: "Folds a node in a view. Browser scope: fields ref, view."
+      parameters:
+        - $ref: '#/components/parameters/projectId'
+        - $ref: '#/components/parameters/graphId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [ref]
+              properties:
+                ref:
+                  type: string
+                view:
+                  type: string
+      responses:
+        '200':
+          $ref: '#/components/responses/Ok'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/projects/{projectId}/graphs/{graphId}/zoom:
+    post:
+      operationId: zoom
+      summary: zoom
+      description: "Re-roots a view onto a node. Browser scope: fields ref, view."
+      parameters:
+        - $ref: '#/components/parameters/projectId'
+        - $ref: '#/components/parameters/graphId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [ref]
+              properties:
+                ref:
+                  type: string
+                view:
+                  type: string
+      responses:
+        '200':
+          $ref: '#/components/responses/Ok'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/projects/{projectId}/graphs/{graphId}/resolve:
+    post:
+      operationId: resolve
+      summary: resolve
+      description: "Resolves paths and titles to node ids. Backend scope only."
+      parameters:
+        - $ref: '#/components/parameters/projectId'
+        - $ref: '#/components/parameters/graphId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [paths]
+              properties:
+                paths:
+                  type: array
+                  items: { type: string }
+                base:
+                  type: string
+                createHolder:
+                  type: boolean
+                  default: false
+                titles:
+                  type: array
+                  items: { type: string }
+      responses:
+        '200':
+          $ref: '#/components/responses/Ok'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/projects/{projectId}/graphs/{graphId}/insert:
+    post:
+      operationId: insert
+      summary: insert
+      description: "Inserts markdown under a node, after or before a sibling; with no markdown, moves the node. Backend scope only."
+      parameters:
+        - $ref: '#/components/parameters/projectId'
+        - $ref: '#/components/parameters/graphId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [path]
+              properties:
+                path:
+                  type: string
+                base:
+                  type: string
+                markdown:
+                  type: string
+                after:
+                  type: string
+                before:
+                  type: string
+      responses:
+        '200':
+          $ref: '#/components/responses/Ok'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/projects/{projectId}/graphs/{graphId}/update:
+    post:
+      operationId: update
+      summary: update
+      description: "Replaces the markdown of a node, or only its text with `textOnly`. Browser scope: fields path, markdown."
+      parameters:
+        - $ref: '#/components/parameters/projectId'
+        - $ref: '#/components/parameters/graphId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [path, markdown]
+              properties:
+                path:
+                  type: string
+                base:
+                  type: string
+                markdown:
+                  type: string
+                textOnly:
+                  type: boolean
+                  default: false
+      responses:
+        '200':
+          $ref: '#/components/responses/Ok'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/projects/{projectId}/graphs/{graphId}/remove:
+    post:
+      operationId: remove
+      summary: remove
+      description: "Removes a node and its subtree (tombstones it). Backend scope only."
+      parameters:
+        - $ref: '#/components/parameters/projectId'
+        - $ref: '#/components/parameters/graphId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [path]
+              properties:
+                path:
+                  type: string
+                base:
+                  type: string
+      responses:
+        '200':
+          $ref: '#/components/responses/Ok'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/projects/{projectId}/graphs/{graphId}/revive:
+    post:
+      operationId: revive
+      summary: revive
+      description: "Brings a removed node back. Backend scope only."
+      parameters:
+        - $ref: '#/components/parameters/projectId'
+        - $ref: '#/components/parameters/graphId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [path]
+              properties:
+                path:
+                  type: string
+                base:
+                  type: string
+                after:
+                  type: string
+      responses:
+        '200':
+          $ref: '#/components/responses/Ok'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/projects/{projectId}/graphs/{graphId}/retype:
+    post:
+      operationId: retype
+      summary: retype
+      description: "Changes the type of a block. Backend scope only."
+      parameters:
+        - $ref: '#/components/parameters/projectId'
+        - $ref: '#/components/parameters/graphId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [path, to]
+              properties:
+                path:
+                  type: string
+                base:
+                  type: string
+                to:
+                  type: string
+      responses:
+        '200':
+          $ref: '#/components/responses/Ok'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/projects/{projectId}/graphs/{graphId}/project:
+    post:
+      operationId: project
+      summary: project
+      description: "Writes the projection of an artifact to its file. The default graph's alone. Backend scope only."
+      parameters:
+        - $ref: '#/components/parameters/projectId'
+        - $ref: '#/components/parameters/graphId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [path]
+              properties:
+                path:
+                  type: string
+                dryRun:
+                  type: boolean
+                  default: false
+                force:
+                  type: boolean
+                  default: false
+      responses:
+        '200':
+          $ref: '#/components/responses/Ok'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/projects/{projectId}/graphs/{graphId}/tree:
+    post:
+      operationId: tree
+      summary: tree
+      description: "The tree under a node or the lens of a view, as structured data. Browser scope: fields pathArg, view, maxDepth."
+      parameters:
+        - $ref: '#/components/parameters/projectId'
+        - $ref: '#/components/parameters/graphId'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                pathArg:
+                  type: string
+                maxDepth:
+                  type: number
+                noHolders:
+                  type: boolean
+                  default: false
+                showTombstoned:
+                  type: boolean
+                  default: false
+                view:
+                  type: string
+      responses:
+        '200':
+          $ref: '#/components/responses/Ok'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/projects/{projectId}/graphs/{graphId}/path:
+    post:
+      operationId: path
+      summary: path
+      description: "The path of a node: its ancestors. Backend scope only."
+      parameters:
+        - $ref: '#/components/parameters/projectId'
+        - $ref: '#/components/parameters/graphId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [idArg]
+              properties:
+                idArg:
+                  type: string
+      responses:
+        '200':
+          $ref: '#/components/responses/Ok'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/projects/{projectId}/graphs/{graphId}/backlinks:
+    post:
+      operationId: backlinks
+      summary: backlinks
+      description: "The nodes that link to a node. Browser scope: fields pathArg."
+      parameters:
+        - $ref: '#/components/parameters/projectId'
+        - $ref: '#/components/parameters/graphId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [pathArg]
+              properties:
+                pathArg:
+                  type: string
+                includeText:
+                  type: boolean
+                  default: false
+      responses:
+        '200':
+          $ref: '#/components/responses/Ok'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/projects/{projectId}/graphs/{graphId}/show:
+    post:
+      operationId: show
+      summary: show
+      description: "The stored record of a node. Browser scope: fields pathArg."
+      parameters:
+        - $ref: '#/components/parameters/projectId'
+        - $ref: '#/components/parameters/graphId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [pathArg]
+              properties:
+                pathArg:
+                  type: string
+      responses:
+        '200':
+          $ref: '#/components/responses/Ok'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/projects/{projectId}/profiles/create:
+    post:
+      operationId: profileCreate
+      summary: profileCreate
+      description: "Creates a profile. Backend scope only."
+      parameters:
+        - $ref: '#/components/parameters/projectId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [handle]
+              properties:
+                handle:
+                  type: string
+                name:
+                  type: string
+                kind:
+                  type: string
+      responses:
+        '200':
+          $ref: '#/components/responses/Ok'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/projects/{projectId}/profiles/list:
+    post:
+      operationId: profileList
+      summary: profileList
+      description: "Lists the profiles, or one. Backend scope only."
+      parameters:
+        - $ref: '#/components/parameters/projectId'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                handle:
+                  type: string
+      responses:
+        '200':
+          $ref: '#/components/responses/Ok'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/projects/{projectId}/profiles/remove:
+    post:
+      operationId: profileRemove
+      summary: profileRemove
+      description: "Removes a profile. Backend scope only."
+      parameters:
+        - $ref: '#/components/parameters/projectId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [handle]
+              properties:
+                handle:
+                  type: string
+      responses:
+        '200':
+          $ref: '#/components/responses/Ok'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/projects/{projectId}/views/create:
+    post:
+      operationId: profileCreateView
+      summary: profileCreateView
+      description: "Creates a view for a profile. Backend scope only."
+      parameters:
+        - $ref: '#/components/parameters/projectId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [name, profileHandle]
+              properties:
+                name:
+                  type: string
+                profileHandle:
+                  type: string
+      responses:
+        '200':
+          $ref: '#/components/responses/Ok'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/projects/{projectId}/views/list:
+    post:
+      operationId: profileListView
+      summary: profileListView
+      description: "Lists the views, or one. Browser scope: fields name."
+      parameters:
+        - $ref: '#/components/parameters/projectId'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                name:
+                  type: string
+      responses:
+        '200':
+          $ref: '#/components/responses/Ok'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/projects/{projectId}/views/remove:
+    post:
+      operationId: profileRemoveView
+      summary: profileRemoveView
+      description: "Removes a view. Backend scope only."
+      parameters:
+        - $ref: '#/components/parameters/projectId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [name]
+              properties:
+                name:
+                  type: string
+      responses:
+        '200':
+          $ref: '#/components/responses/Ok'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/projects/{projectId}/checkLinks:
+    post:
+      operationId: checkLinks
+      summary: checkLinks
+      description: "Sweeps the links of the graphs for breakage, and repairs them with `repair`. Backend scope only."
+      parameters:
+        - $ref: '#/components/parameters/projectId'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                repair:
+                  type: boolean
+                  default: false
+                full:
+                  type: boolean
+      responses:
+        '200':
+          $ref: '#/components/responses/Ok'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/projects/{projectId}/perf:
+    post:
+      operationId: perf
+      summary: perf
+      description: "The performance account of the service. Backend scope only."
+      parameters:
+        - $ref: '#/components/parameters/projectId'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties: {}
+      responses:
+        '200':
+          $ref: '#/components/responses/Ok'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/projects/{projectId}/graphs/{graphId}/search:
+    post:
+      operationId: search
+      summary: search
+      description: "Searches the graph. Answers `{search, indexBuilt, moduleLoaded, hits, notBuilt}`; with search off, `{search: \"off\", hits: []}`. Backend scope only."
+      parameters:
+        - $ref: '#/components/parameters/projectId'
+        - $ref: '#/components/parameters/graphId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [query]
+              properties:
+                query:
+                  type: string
+                limit:
+                  type: number
+                mode:
+                  type: string
+                  enum: [off, text, vector, hybrid]
+      responses:
+        '200':
+          $ref: '#/components/responses/Ok'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/projects/{projectId}/settings:
+    post:
+      operationId: settings
+      summary: settings
+      description: "Reads the options of the project (an empty body) or changes them with `set` and `unset`; a change applies at the next start or `reload`. Answered by the handler itself, no operation of the service. Backend scope only."
+      parameters:
+        - $ref: '#/components/parameters/projectId'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                set:
+                  type: object
+                  additionalProperties: true
+                unset:
+                  type: array
+                  items: { type: string }
+      responses:
+        '200':
+          $ref: '#/components/responses/Ok'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/projects/{projectId}/graphs/{graphId}/batch:
+    post:
+      operationId: batch
+      summary: batch
+      description: "Runs operations of the routes of a graph in one queue slot, in order; stops at the first failure and names its index, flushes once at the end, and is not atomic. Answered by the handler itself. Backend scope only."
+      parameters:
+        - $ref: '#/components/parameters/projectId'
+        - $ref: '#/components/parameters/graphId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [ops]
+              properties:
+                ops:
+                  type: array
+                  minItems: 1
+                  items:
+                    type: object
+                    required: [op]
+                    properties:
+                      op: { type: string, description: The route name of a graph route. }
+                    additionalProperties: true
+      responses:
+        '200':
+          description: Every operation ran; `results` holds their results in order.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, result]
+                properties:
+                  ok: { type: boolean, enum: [true] }
+                  result:
+                    type: object
+                    properties:
+                      results: { type: array, items: {} }
+                  conflict: { $ref: "#/components/schemas/Conflict" }
+                  linkWarning: { type: string }
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/projects/{projectId}/graphs:
+    get:
+      operationId: graphsList
+      summary: graphs
+      description: "Lists the content mirrors of the project in the order the service serves them: the config's, then the catalog's. Answered by the handler itself. Backend scope only (403 for the browser's token)."
+      parameters:
+        - $ref: '#/components/parameters/projectId'
+      responses:
+        '200':
+          description: The graphs of the project.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, result]
+                properties:
+                  ok: { type: boolean, enum: [true] }
+                  result:
+                    type: object
+                    required: [graphs]
+                    properties:
+                      graphs: { type: array, items: { $ref: '#/components/schemas/Graph' } }
+        default:
+          $ref: '#/components/responses/Error'
+    post:
+      operationId: graphsCreate
+      summary: graphs/create
+      description: "Creates the mirror of a graph under `graphs/<graphId>/` of the project (`Apeiron/` with its `aperas.graph.json`, and an empty `artifacts/`) and a record of it in `aperas.catalog.json` beside the config, and the service serves, flushes and locks it from then on with no restart; the config is not written. 409 `conflict` when the project has the graph or the directory is there. Backend scope only."
+      parameters:
+        - $ref: '#/components/parameters/projectId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [graphId]
+              properties:
+                graphId: { type: string, description: "A graph name: a domain name such as notes.kg." }
+      responses:
+        '200':
+          description: The graph made.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, result]
+                properties:
+                  ok: { type: boolean, enum: [true] }
+                  result: { $ref: '#/components/schemas/Graph' }
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/projects/{projectId}/graphs/{graphId}:
+    delete:
+      operationId: graphsDrop
+      summary: graphs/drop
+      description: "Drops a graph of the catalog from the service and the catalog and deletes no file. 409 `graph_in_use` while views, threads or another graph point into it, and nothing is changed; 422 `refused` for a graph the config lists, the default graph and the project's own graphs; 404 for a graph the project does not have. Backend scope only."
+      parameters:
+        - $ref: '#/components/parameters/projectId'
+        - $ref: '#/components/parameters/graphId'
+      responses:
+        '200':
+          description: The graph dropped; its files are kept.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, result]
+                properties:
+                  ok: { type: boolean, enum: [true] }
+                  result:
+                    type: object
+                    properties:
+                      graphId: { type: string }
+                      dropped: { type: boolean, enum: [true] }
+                      filesKept: { type: boolean, enum: [true] }
+        default:
+          $ref: '#/components/responses/Error'
+components:
+  securitySchemes:
+    bearer: { type: http, scheme: bearer, description: The backend scope; the unix socket needs no credential. }
+    browserToken: { type: apiKey, in: header, name: X-Aperas-Token, description: The browser scope, the per-run token of the page. }
+  parameters:
+    projectId: { name: projectId, in: path, required: true, schema: { type: string } }
+    graphId: { name: graphId, in: path, required: true, schema: { type: string }, description: The id of a graph of the project. }
+  schemas:
+    Graph:
+      type: object
+      required: [graphId, default, source, apeiron, artifacts]
+      properties:
+        graphId: { type: string }
+        default: { type: boolean, description: Whether a path without a graph means this graph. }
+        source: { type: string, enum: [config, catalog], description: "config: listed in aperas.config.json; catalog: made through the API." }
+        apeiron: { type: string, description: "The directory of the kind files, relative to the project." }
+        artifacts: { type: string, nullable: true, description: "The directory of the projection, relative to the project; null for a mirror with none." }
+    Conflict:
+      type: object
+      properties:
+        content: { type: string }
+        state: { type: string }
+    Error:
+      type: object
+      required: [ok, error]
+      properties:
+        ok: { type: boolean, enum: [false] }
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code: { type: string, enum: [bad_request, unauthorized, forbidden, not_found, method_not_allowed, project_mismatch, conflict, graph_in_use, too_large, refused, starting, busy, internal] }
+            message: { type: string }
+            index: { type: integer, description: "A failed batch: the position of the failing operation." }
+            completed: { type: array, items: {}, description: "A failed batch: the results of the operations that ran before it." }
+            flushed: { type: boolean, description: "A failed batch: whether what ran was flushed." }
+  responses:
+    Ok:
+      description: The result of the operation, with the standing conflict and link warning when there are any.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [ok, result]
+            properties:
+              ok: { type: boolean, enum: [true] }
+              result: {}
+              conflict: { $ref: "#/components/schemas/Conflict" }
+              linkWarning: { type: string }
+    Error:
+      description: "An HTTP status and the error. 400 bad_request, 401 unauthorized, 403 forbidden, 404 not_found or project_mismatch, 405 method_not_allowed (Allow: the methods of the path), 408 bad_request, 409 conflict or graph_in_use, 413 too_large, 422 refused, 503 starting or busy (Retry-After), 500 internal."
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }

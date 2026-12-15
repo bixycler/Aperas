@@ -23,8 +23,8 @@ import { STORED_SHAPE } from '@aperas/core/storedShape';
 export const START_ANYWAY_ENV = 'APERAS_START_ANYWAY';
 
 /** The number of this wire protocol (design/packaging.md, "The identity of the service"): raised by hand when the shape of a request or a response changes so that an older
- *  client and a newer service, or the reverse, refuse each other instead of misreading one another. Protocol 1 identified a service by its two roots; protocol 2 by its project id and the list of its (apeiron, artifacts) pairs. */
-export const PROTOCOL = 3;
+ *  client and a newer service, or the reverse, refuse each other instead of misreading one another. Protocol 1 identified a service by its two roots; protocol 2 by its project id and the list of its (apeiron, artifacts) pairs; from protocol 4 on, `tree`, `resolve`, `insert`, `path` and `unfold` answer with data, and the CLI builds the text for the terminal. */
+export const PROTOCOL = 4;
 
 /** The number of the stored shape this code reads and writes (`@aperas/core/storedShape`), beside `PROTOCOL`: a client and a service of another shape refuse each other, and a service refuses to start on a mirror of another shape. */
 export { STORED_SHAPE };
@@ -226,15 +226,10 @@ export type ServiceRequest =
   // `viewRef` presence drives unfolded-mode rendering — replaces the old bare `unfoldedMode`
   // boolean (§5): a `--view` flag with no target view still resolves to `"default"`, so this is
   // never actually optional in practice, but stays typed that way to match `unfold`/`fold` above.
-  // `format` (design/webapp.md's render contract): `'render-tree'` returns `buildRenderTree`'s own
-  // structured `RenderNodeItem` instead of joined text lines — a structured (non-CLI) caller reads
-  // this directly rather than parsing the text format back apart. Requires `viewRef` (the
-  // structured render only exists for the view-based renderer, §13); omitted (or `'text'`) keeps
-  // today's string-lines shape, view-based or not.
   // `pathArg` omitted (rather than defaulted to `'.'`) means "resolve from `viewRef`'s own `root`"
   // (design/treeview.md's "root records the current zoom", set by `aperas zoom`) — `runTree` itself
   // falls back to the corpus root if that view has none set.
-  | { op: 'tree'; pathArg?: string; maxDepth?: number; noHolders: boolean; showTombstoned: boolean; viewRef?: string; format?: 'text' | 'render-tree'; reload: boolean }
+  | { op: 'tree'; pathArg?: string; maxDepth?: number; noHolders: boolean; showTombstoned: boolean; viewRef?: string; reload: boolean }
   | { op: 'path'; idArg: string; reload: boolean }
   // `kg:backlinks` (Aperas-apeironngn-design.md §4 Step 13) — read-only reverse lookup, `reload`-
   // capable like `tree`/`path` above.

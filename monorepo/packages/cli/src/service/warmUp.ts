@@ -9,7 +9,7 @@ import { createNode, wrap } from '@aperas/core/shell/node';
 import { startWriteWatch } from '@aperas/core/shell/linkIntegrity';
 import { LiveBlockCounts } from '@aperas/core/shell/liveCounts';
 import { generateNodeId } from '@aperas/core/snowflake';
-import { runInsert } from '../kgInsert';
+import { runInsert, type InsertResult } from '../kgInsert';
 import { runUpdate } from '../kgUpdate';
 
 /** How many times the path is run: the engine of the runtime promotes a function after a few calls, and the first request must find the promoted one. */
@@ -23,13 +23,13 @@ function checked<T extends object>(db: Db, run: () => T): T {
   return value;
 }
 
-const createdIdOf = (line: string): string => line.split('  ')[0]!.replace('aperas://id/', '');
+const createdIdOf = (result: InsertResult): string => result.created[0]!.id;
 
 function warmDocument(db: Db, counts: LiveBlockCounts, graph: string | undefined): void {
   const document = createNode(db, `ArtifactNode:${generateNodeId()}`, graph === undefined ? {} : { graph });
   (document as unknown as { title: string }).title = 'warm-up.md';
   const documentId = (document as unknown as { id: string }).id;
-  const first = createdIdOf(checked(db, () => runInsert(db, { path: documentId, markdown: `# Warm up\n\n- **One**: the first item, citing [the document](aperas://id/${documentId}) and some words after it\n- Two\n  - a child\n` })).lines[0]!);
+  const first = createdIdOf(checked(db, () => runInsert(db, { path: documentId, markdown: `# Warm up\n\n- **One**: the first item, citing [the document](aperas://id/${documentId}) and some words after it\n- Two\n  - a child\n` })));
   const heading = wrap(db, first) as unknown as { children?: Array<{ id: string }> };
   const item = heading.children?.[0]?.id;
   if (item === undefined) return;
@@ -38,7 +38,7 @@ function warmDocument(db: Db, counts: LiveBlockCounts, graph: string | undefined
     counts.count(documentId);
   }
   const subtree = ['- **Bench**: a subtree', ...Array.from({ length: 10 }, (_, k) => `  - child ${k} with [a link](aperas://id/${documentId}) and some words after it`)].join('\n') + '\n';
-  const created = createdIdOf(checked(db, () => runInsert(db, { path: first, markdown: subtree })).lines[0]!);
+  const created = createdIdOf(checked(db, () => runInsert(db, { path: first, markdown: subtree })));
   checked(db, () => runUpdate(db, { path: created, markdown: subtree.replace('a subtree', 'a subtree again'), textOnly: false }));
   counts.count(documentId);
   checked(db, () => runUpdate(db, { path: created, markdown: '- **Bench**: only this remains\n', textOnly: false })); // the removal of blocks, as a reconcile makes it

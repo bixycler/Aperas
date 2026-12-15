@@ -15,6 +15,7 @@ import { request } from '../../service/serviceClient';
 import { getLockPath, isProcessAlive, readLock } from '../../service/serviceLock';
 import { CRASH_POINTS, type CrashPoint } from '@aperas/core/shell/atomicWrite';
 import type { LinkIntegrityReport } from '@aperas/core/shell/linkIntegrity';
+import { treeLines, type TreeResult } from '../../kgTree';
 
 const NEW_LINE = 'A line the killed flush carried.';
 
@@ -82,8 +83,8 @@ describe('a service killed at each point of a flush', () => {
       assert.ok(existsSync(blockFile()));
       const report = await request<LinkIntegrityReport>({ op: 'checkLinks', repair: false, reload: false, flush: false });
       assert.ok(report.totalLiveBlocks > 0, 'the next start loads and answers');
-      const shown = await request<unknown>({ op: 'tree', pathArg: c.dup, noHolders: false, showTombstoned: false, reload: false });
-      assert.equal(JSON.stringify(shown).includes('[paragraph]'), renamed, // the tree names a paragraph by its id: the new one is the only paragraph of the document
+      const shown = treeLines(await request<TreeResult>({ op: 'tree', pathArg: c.dup, noHolders: false, showTombstoned: false, reload: false }));
+      assert.equal(shown.join('\n').includes('[paragraph]'), renamed, // the tree names a paragraph by its id: the new one is the only paragraph of the document
          'the renamed write is in the graph and the unrenamed one is not');
       await stopService(iso);
     });

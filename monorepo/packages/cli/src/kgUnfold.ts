@@ -46,75 +46,98 @@ export function nodeAbstract(node: TreeNode, opts: { full?: boolean } = {}): str
   return truncateForPreviewWithHint(raw, node.id);
 }
 
-/** Title *and* abstract for one previewed node — same combined shape as `node.ts`'s `emitNode`
- *  (Aperas-treeview-design.md's resolved `treeview-render-tiers.md` "Bug A"). This file has its
- *  own, separate preview-printing path (not `emitNode`), so it had its own separate instance of
- *  the same bug — title-only for the unfolded target itself (useless for a `paragraph`/`listItem`
- *  node, whose real content is `.text`, not a bare-id-fallback `.title`), text-only for children
- *  (silently dropping the title whenever text was present). Applied uniformly here: the unfolded
- *  target's own line, each structural child, and each link's target all go through this one
- *  helper, rather than three independently-hand-rolled formats. */
-function previewText(node: TreeNode, opts: { full?: boolean } = {}): string {
-  const abstract = nodeAbstract(node, opts);
-  const title = (node.title as string) ?? '';
-  // `║` rather than plain whitespace, matching `node.ts`'s own title/abstract separator — both
-  // sides are free-form prose, so a script can't otherwise tell where one ends and the other
-  // begins the way it safely can for the `id`/`[kind]` fields.
-  return abstract !== undefined ? `${title}  ║  ${abstract}` : title;
-}
-
-/** Fold-state marker for one child/link-target line in this preview — GUI-icon-equivalent for how
- *  much of *that node's own* real content isn't shown here. Always non-zero for any non-leaf,
- *  since this preview is a flat, one-level listing: unlike `node.ts`'s tiered rendering, nothing
- *  previewed here ever gets its own children/links expanded in the same call. Not applied to the
- *  unfolded target's own top line — those genuinely *are* all listed immediately below, in this
- *  same output, so there's nothing hidden left to flag there. */
-function foldTag(node: TreeNode): string {
-  const count = node.treeChildren.length + ((node.links as unknown as ApeironNode[] | undefined)?.length ?? 0);
-  return count > 0 ? `  [+${count}]` : '';
+/** How much of a node's own real content is not shown in a flat, one-level preview like this one: its children plus its links. Always non-zero for any non-leaf, since nothing previewed here ever gets its own children/links expanded in
+ *  the same call, unlike a tiered render of a tree. Not given for the unfolded target's own top line: those genuinely *are* all listed immediately below, in the same answer, so there is nothing hidden left to count there. */
+function foldCount(node: TreeNode): number {
+  return node.treeChildren.length + ((node.links as unknown as ApeironNode[] | undefined)?.length ?? 0);
 }
 
 function isTombstoned(node: { tombstonedAt?: string } | undefined): boolean {
   return node?.tombstonedAt !== undefined;
 }
 
-/** `(tombstoned)` tag, same wording `node.ts`'s own renderers use — this file has its own,
- *  separate preview-printing path (see `previewText`'s own doc comment), so it needs its own copy
- *  rather than importing a private helper. */
-function tombstoneTag(node: { tombstonedAt?: string } | undefined): string {
-  return isTombstoned(node) ? '  (tombstoned)' : '';
-}
-
-interface UnfoldChildEntry {
+/** One line of an unfold, as data: what the node is (`id`, `label`), its `title` and the stored `text` shown under it (the abstract, in full, or the note of a list that has none; absent when the node has no text), and the three marks the
+ *  line used to carry inside its text as fields: `tombstoned`, `hiddenCount` (the count of the children and links of the node that this one-level preview does not list, absent when it is 0) and, for a `Link`, `targetId`, the node
+ *  it points to (its `title` and `text` are the target's). A node that does not exist is an entry with label `?` and the title `<not found>`, and a `Link` with no target one with the title `<no target>`. `children` lists, one
+ *  level deeper, what the entry reveals: only a `Link`'s target does. */
+export interface UnfoldEntry {
   id: string;
   label: string;
-  text: string;
-  children?: UnfoldChildEntry[];
+  targetId?: string;
+  title: string;
+  text?: string;
+  tombstoned?: boolean;
+  hiddenCount?: number;
+  children?: UnfoldEntry[];
 }
 
-/** One node's own children/links as a flat list of one-line previews — the exact same shape
- *  `runUnfold` builds for the plain-`TreeNode` case, factored out so the `Link` branch below can
- *  reuse it to actually list its target's children (not just a `foldTag` count of them).
+/** What the service's `unfold` answers: the node unfolded (or, for a `Link`, a line `→ <target id>` and the target one level below it), its `path` and `address` (null for a node with no walkable path), and its children and links as entries. */
+export interface UnfoldResult {
+  id: string;
+  label: string;
+  path: string | null;
+  address: string | null;
+  title: string;
+  text?: string;
+  tombstoned?: boolean;
+  children: UnfoldEntry[];
+}
+
+/** The line text of one entry of an unfold (everything after `<id>  [<label>]  `), built from its fields: the `→ <target id>` of a link, the title, `  ║  ` and the text, then `  (tombstoned)` and `  [+<hiddenCount>]`. The separator is
+ *  free-form prose on both sides, so a script cannot otherwise tell where one ends and the other begins, the way it safely can for the `id` and `[kind]` fields. */
+export function unfoldEntryText(e: Pick<UnfoldEntry, 'targetId' | 'title' | 'text' | 'tombstoned' | 'hiddenCount'>): string {
+  const head = e.targetId !== undefined ? `→ ${e.targetId}  ` : '';
+  const body = e.text !== undefined ? `${e.title}  ║  ${e.text}` : e.title;
+  return `${head}${body}${e.tombstoned ? '  (tombstoned)' : ''}${e.hiddenCount ? `  [+${e.hiddenCount}]` : ''}`;
+}
+
+/** The lines of `aperas unfold` for a result of `runUnfold`: the address of the node when it has one, its line, then the entries, one level of `│ ` deeper for each level of `children`. */
+export function unfoldLines(result: UnfoldResult): string[] {
+  const lines: string[] = [];
+  if (result.address !== null) lines.push(result.address);
+  lines.push(`${result.id}  [${result.label}]  ${unfoldEntryText(result)}`);
+  const walk = (entries: UnfoldEntry[], depth: number): void => {
+    for (const entry of entries) {
+      lines.push(`${'│ '.repeat(depth)}${entry.id}  [${entry.label}]  ${unfoldEntryText(entry)}`);
+      if (entry.children) walk(entry.children, depth + 1);
+    }
+  };
+  walk(result.children, 1);
+  return lines;
+}
+
+/** One node's own children/links as a flat list of entries, the same shape for the plain-`TreeNode` case of `runUnfold` and for the `Link` branch, which reuses it to actually list its target's children (not just a count of them).
  *
  *  Tombstoned entries are hidden by default (`showTombstoned` false), matching `kg:tree`'s own
  *  default (issues/treeview.md's "both `unfold` and `tree` should hide them by default") — a
  *  tombstoned child used to render identically to a live sibling here, with no marker at all,
- *  indistinguishable and easy to misread as anomalous. `showTombstoned: true` reveals them, tagged. */
-function previewChildren(store: Db, node: TreeNode, showTombstoned: boolean): UnfoldChildEntry[] {
+ *  indistinguishable and easy to misread as anomalous. `showTombstoned: true` reveals them, marked `tombstoned`. */
+function previewChildren(store: Db, node: TreeNode, showTombstoned: boolean): UnfoldEntry[] {
   const children = node.treeChildren
     .filter((child) => showTombstoned || !isTombstoned(child as unknown as { tombstonedAt?: string }))
-    .map((child) => {
+    .map((child): UnfoldEntry => {
       const childId = child.id;
-      if (!nodeExists(store, childId)) return { id: childId, label: '?', text: '<not found>' };
-      return { id: childId, label: displayLabel(childId, child), text: `${previewText(child, { full: true })}${tombstoneTag(child as unknown as { tombstonedAt?: string })}${foldTag(child)}` };
+      if (!nodeExists(store, childId)) return { id: childId, label: '?', title: '<not found>' };
+      return nodeEntry(childId, child, displayLabel(childId, child), foldCount(child));
     });
   const links = linksInOrder(node as unknown as { links?: ApeironNode[] })
     .filter((link) => showTombstoned || !isTombstoned((link.target as unknown as { tombstonedAt?: string } | undefined)))
-    .map((link) => {
+    .map((link): UnfoldEntry => {
       const target = link.target as unknown as TreeNode | undefined;
-      return { id: link.id, label: 'Link', text: target ? `→ ${target.id}  ${previewText(target, { full: true })}${tombstoneTag(target as unknown as { tombstonedAt?: string })}${foldTag(target)}` : '<no target>' };
+      return target ? { ...nodeEntry(link.id, target, 'Link', foldCount(target)), targetId: target.id } : { id: link.id, label: 'Link', title: '<no target>' };
     });
   return [...children, ...links];
+}
+
+/** The entry of a node that is listed (not found-or-not: the caller has checked): its title and full text and whichever of the marks it carries. */
+function nodeEntry(id: string, node: TreeNode, label: string, hiddenCount: number): UnfoldEntry {
+  const text = nodeAbstract(node, { full: true });
+  return {
+    id, label, title: (node.title as string) ?? '',
+    ...(text !== undefined ? { text } : {}),
+    ...(isTombstoned(node as unknown as { tombstonedAt?: string }) ? { tombstoned: true } : {}),
+    ...(hiddenCount > 0 ? { hiddenCount } : {}),
+  };
 }
 
 /** `view: null` — the `peek` (no `--view` at all) case: resolves and previews `pathArg` without
@@ -131,7 +154,7 @@ export function runUnfoldOp(store: Db, req: { ref: string; viewRef?: string; pee
   return store.write.guard(() => runUnfold(store, req.ref, resolveTreeView(store, req.viewRef), req.showTombstoned));
 }
 
-export function runUnfold(store: Db, pathArg: string, view: TreeView | null, showTombstoned: boolean = false) {
+export function runUnfold(store: Db, pathArg: string, view: TreeView | null, showTombstoned: boolean = false): UnfoldResult {
   // No try/catch around ref resolution here, deliberately — matches `kgCli.ts`'s plain
   // `resolveNodeRef`, which also lets an ambiguous-segment throw propagate uncaught.
   const id = resolveUnfoldRef(store, pathArg);
@@ -160,13 +183,13 @@ export function runUnfold(store: Db, pathArg: string, view: TreeView | null, sho
       // as the plain-`TreeNode` branch below: its own line gets the full/uncapped treatment, and
       // its real children/links get listed one level deeper (not folded away into a bare count).
       children: target
-        ? [{ id: target.id, label: displayLabel(target.id, target), text: `${previewText(target, { full: true })}${tombstoneTag(target as unknown as { tombstonedAt?: string })}`, children: previewChildren(store, target, showTombstoned) }]
+        ? [{ ...nodeEntry(target.id, target, displayLabel(target.id, target), 0), children: previewChildren(store, target, showTombstoned) }]
         : [],
     };
   }
 
   const node = wrap(store, id) as unknown as TreeNode;
-  return { id, label: displayLabel(id, node), path: node.toDisplayPath(), address: node.toPath() === null ? null : treeAddressOf(store, node.toPath()!, id), title: `${previewText(node, { full: true })}${tombstoneTag(node as unknown as { tombstonedAt?: string })}`, children: previewChildren(store, node, showTombstoned) };
+  return { ...nodeEntry(id, node, displayLabel(id, node), 0), path: node.toDisplayPath(), address: node.toPath() === null ? null : treeAddressOf(store, node.toPath()!, id), children: previewChildren(store, node, showTombstoned) };
 }
 
 export async function main(): Promise<void> {
@@ -207,25 +230,12 @@ export async function main(): Promise<void> {
   }
 
   await ensureServiceRunning();
-  const result = await request<ReturnType<typeof runUnfold>>({ op: 'unfold', ref: pathArg, viewRef, peek, showTombstoned, flush, reload });
+  const result = await request<UnfoldResult>({ op: 'unfold', ref: pathArg, viewRef, peek, showTombstoned, flush, reload });
 
   // Same breadcrumb, same `aperas://tree/<path>` format, and the same omit-rather-than-print-broken
   // posture as `kg:tree` (`kgTree.ts`) for whatever `toPath()` can't walk — one line for the node
   // this unfold actually revealed, since everything printed below it is already relative to it.
-  if (result.address !== null) console.log(result.address);
-  console.log(`${result.id}  [${result.label}]  ${result.title}`);
-  printUnfoldChildren(result.children, 1);
-}
-
-/** Recurses one level deeper per nested `children` array — needed for the `Link` case, where the
- *  target's own line sits at depth 1 and *its* real children/links (not just a fold-count) sit at
- *  depth 2. The plain-`TreeNode` case never nests past depth 1, so this degenerates to the old flat
- *  loop for it. */
-function printUnfoldChildren(entries: ReturnType<typeof runUnfold>['children'], depth: number): void {
-  for (const entry of entries) {
-    console.log(`${'│ '.repeat(depth)}${entry.id}  [${entry.label}]  ${entry.text}`);
-    if (entry.children) printUnfoldChildren(entry.children, depth + 1);
-  }
+  for (const line of unfoldLines(result)) console.log(line);
 }
 
 if (process.argv[1]?.endsWith('kgUnfold.ts')) {

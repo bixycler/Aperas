@@ -47,9 +47,33 @@ export function notDesignedYet(db: Db, graph: string, what: string): Error {
   return new Error(notDesignedYetRefusal(db, graph, what));
 }
 
-/** The graph a content mirror of the project besides the default one has the id of, or undefined. */
+/** The graph a content mirror of the project besides the default one has the id of, or undefined. The graph a caller scoped the operation to (`withPathGraph`) is not one: its paths are read. */
 function otherMirror(db: Db, id: string): string | undefined {
+  if (id === db.scope.pathGraph) return undefined;
   return db.mirrors.find((m) => m.graph === id && m.graph !== db.defaultGraph)?.graph;
+}
+
+/** The graph a plain path means: the one the caller scoped the operation to, else the default graph. */
+export function pathScopeGraph(db: Db): GraphName {
+  return db.scope.pathGraph ?? db.defaultGraph;
+}
+
+/**
+ * Makes a plain path (and the address `aperas://<graph id>/<path>` of `graph`) mean a path inside the content mirror `graph` (design/packaging.md, "Graph id and paths": the route of the HTTP API names the graph), and gives back the
+ * function that puts the scope as it was. The paths of a graph are a namespace of their own, so the same path means a node in each graph. The alias `.threads` still means the threads graph, and the address of the default graph
+ * still means the default graph; the address of a third mirror is still refused. The scope is the store's and not the operation's, so the caller restores it when the operation has ended, whatever the way: one operation runs at a time.
+ */
+export function enterPathGraph(db: Db, graph: GraphName): () => void {
+  if (!db.mirrors.some((m) => m.graph === graph)) throw new Error(`The graph ${JSON.stringify(graph)} is not a content mirror of this project, so no path means a node of it.`);
+  const before = db.scope.pathGraph;
+  db.scope.pathGraph = graph === db.defaultGraph ? undefined : graph;
+  return () => { db.scope.pathGraph = before; };
+}
+
+/** `enterPathGraph` around a synchronous `run`. */
+export function withPathGraph<T>(db: Db, graph: GraphName, run: () => T): T {
+  const leave = enterPathGraph(db, graph);
+  try { return run(); } finally { leave(); }
 }
 
 /** The place a path means when it is read from the default graph's address or from no address: the alias `.threads` selects the threads graph with the prefix removed, any other path is the default graph's. */
@@ -81,6 +105,7 @@ export function graphPathOfAddress(db: Db, ref: string): GraphPath | null {
   const other = otherMirror(db, graph);
   if (other !== undefined) throw notDesignedYet(db, other, `the address ${ref}`);
   if (graph === db.threadsGraph) return { graph: db.threadsGraph, path };
+  if (graph === db.scope.pathGraph) return { graph, path };
   if (graph === db.viewsGraph) throw new Error(`The graph ${JSON.stringify(graph)} holds the views and has no paths, so the address ${ref} names nothing. A view is named by its name or its id (aperas://id/<id>). Nothing was changed.`);
   if (graph === db.defaultGraph || graph === 'tree') return graphPathOf(db, path);
   return null;

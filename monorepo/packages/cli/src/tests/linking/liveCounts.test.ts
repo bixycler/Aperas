@@ -2,13 +2,13 @@
 // `countLiveBlocks` counts by walking the lists, and a block moved between two threads changes the two counts. A node that is no document of the threads graph is not counted by it.
 import { describe, test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { runInsert } from '../../kgInsert';
 import { runUpdate } from '../../kgUpdate';
 import { runRemove } from '../../kgRemove';
 import { countLiveBlocks } from '@aperas/core/shell/linkIntegrity';
 import { LiveBlockCounts } from '@aperas/core/shell/liveCounts';
 import { makeFixtureStore, type FixtureStore } from '../support/fixture.ts';
 import { buildCorpus, ingestThreadDocument, idOf } from '../support/commandsCorpus.ts';
+import { runInsertText } from '../support/cliText.ts';
 
 const createdIdOf = (line: string): string => line.split('  ')[0]!.replace('aperas://id/', '');
 
@@ -37,9 +37,9 @@ describe('the count of a thread by delta equals the count by walk', () => {
 
   test('an insert, an update that reconciles, a text-only update and a removal move the count as they move the blocks', () => {
     const root = idOf(fx, '.threads/one.md/One');
-    const added = createdIdOf(runInsert(fx.store, { path: root, markdown: '## New\n\n- x\n  - y\n  - z\n' }).lines[0]!);
+    const added = createdIdOf(runInsertText(fx.store, { path: root, markdown: '## New\n\n- x\n  - y\n  - z\n' }).lines[0]!);
     agree('after an insert of a subtree');
-    runInsert(fx.store, { path: added, markdown: '- more\n' });
+    runInsertText(fx.store, { path: added, markdown: '- more\n' });
     agree('after an insert under it');
     runUpdate(fx.store, { path: added, markdown: '## New\n\n- x\n  - y\n', textOnly: false });
     agree('after an update that removes blocks');
@@ -57,11 +57,11 @@ describe('the count of a thread by delta equals the count by walk', () => {
     const b = idOf(fx, '.threads/one.md/One/B');
     const anchor = idOf(fx, '.threads/two.md/Two/C');
     const size = 3; // the heading, the item and the nested item
-    runInsert(fx.store, { path: b, after: anchor });
+    runInsertText(fx.store, { path: b, after: anchor });
     agree('after the move');
     assert.equal(counts.count(one), before1 - size, 'the thread that gave the block lost it and what is under it');
     assert.equal(counts.count(two), before2 + size, 'the thread that received it gained them');
-    runInsert(fx.store, { path: b, after: idOf(fx, '.threads/one.md/One/A') });
+    runInsertText(fx.store, { path: b, after: idOf(fx, '.threads/one.md/One/A') });
     agree('after the move back');
     assert.equal(counts.count(one), before1);
     assert.equal(counts.count(two), before2);

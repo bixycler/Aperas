@@ -7,19 +7,16 @@
 import { describe, test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { resolveTreeView } from '@aperas/core/shell/node';
-import { runTree, type TreeRenderResult } from '../../kgTree';
+import { runTree, treeLines, type TreeResult } from '../../kgTree';
 import { runShow } from '../../kgShow';
-import { runUnfold } from '../../kgUnfold';
+import { runUnfold, unfoldEntryText } from '../../kgUnfold';
 import { runRemove } from '../../kgRemove';
 import { makeFixtureStore, type FixtureStore } from '../support/fixture.ts';
 import { buildCorpus, idOf, linkIdsOf, parentPairs, parseTree, type Corpus } from '../support/commandsCorpus.ts';
 
 const plain = { noHolders: false, showTombstoned: false };
 const sorted = (xs: readonly string[]): string[] => [...xs].sort();
-const lines = (r: string[] | TreeRenderResult): string[] => {
-  assert.ok(Array.isArray(r), 'the text format returns lines');
-  return r;
-};
+const lines = (r: TreeResult): string[] => treeLines(r);
 /** A refusal is an Error whose message matches; anything else (no throw, another message) fails. */
 const refuses = (fn: () => unknown, message: RegExp): void => assert.throws(fn, (e: unknown) => e instanceof Error && message.test(e.message), `expected a refusal matching ${message}`);
 
@@ -126,7 +123,7 @@ describe('render commands', () => {
     });
 
     test('render-tree returns the structure as data: the path, the node, its children, and a link with its target', () => {
-      const out = runTree(fx.store, { pathArg: 'cmd_demo', viewRef: 'default', format: 'render-tree', ...plain }) as TreeRenderResult;
+      const out = runTree(fx.store, { pathArg: 'cmd_demo', viewRef: 'default', ...plain });
       assert.equal(out.path, 'cmd_demo');
       assert.ok(out.tree);
       type RNode = { kind: string; id: string; children?: RNode[]; targetId?: string; depth: number };
@@ -142,10 +139,9 @@ describe('render commands', () => {
       assert.equal(linkNodes.find((n) => n.id === c.alphaLinkToBeta)!.targetId, c.betaArt);
     });
 
-    test('refused: a path that resolves to nothing, a view that does not exist, and render-tree without a view', () => {
+    test('refused: a path that resolves to nothing, a view that does not exist', () => {
       refuses(() => runTree(fx.store, { pathArg: 'cmd_demo/nothing-here', ...plain }), /isn't a tracked artifact\/folder path/);
       refuses(() => runTree(fx.store, { pathArg: '.', viewRef: 'no-such-view', ...plain }), /TreeView 'no-such-view' not found/);
-      refuses(() => runTree(fx.store, { pathArg: '.', format: 'render-tree', ...plain }), /requires '--view/);
     });
   });
 
@@ -196,12 +192,12 @@ describe('render commands', () => {
       assert.equal(r.id, c.alpha);
       assert.equal(r.label, 'heading');
       assert.equal(r.path, 'cmd_demo/alpha.md/--alpha');
-      assert.ok(r.title.startsWith('# Alpha  ║  To [beta]'), r.title);
-      const kids = r.children as Array<{ id: string; label: string; text: string }>;
+      assert.ok(unfoldEntryText(r).startsWith('# Alpha  ║  To [beta]'), unfoldEntryText(r));
+      const kids = r.children;
       assert.deepEqual(kids.map((k) => k.id), [c.alphaSec, c.alphaLinkToBeta, c.alphaLinkToSec], 'the child, then the two links in the order of the text');
       assert.equal(kids.find((k) => k.id === c.alphaSec)!.label, 'heading');
       assert.equal(kids.find((k) => k.id === c.alphaLinkToBeta)!.label, 'Link');
-      assert.ok(kids.find((k) => k.id === c.alphaLinkToBeta)!.text.startsWith(`→ ${c.betaArt}`));
+      assert.ok(unfoldEntryText(kids.find((k) => k.id === c.alphaLinkToBeta)!).startsWith(`→ ${c.betaArt}`));
     });
 
     test('peeks a link: the target is its one child, with the target\'s own children under it', () => {
@@ -257,7 +253,7 @@ describe('render commands', () => {
     test('unfold refuses a tombstoned node unless showTombstoned, and does not preview a removed child, which has left its container', () => {
       refuses(() => runUnfold(fx.store, c.betaOther, null), /is tombstoned — pass --tombstoned/);
       const direct = runUnfold(fx.store, c.betaOther, null, true);
-      assert.ok(direct.title.endsWith('(tombstoned)'), direct.title);
+      assert.ok(unfoldEntryText(direct).endsWith('(tombstoned)'), unfoldEntryText(direct));
       const live = runUnfold(fx.store, c.beta, null);
       assert.deepEqual((live.children as Array<{ id: string }>).map((k) => k.id), [c.betaSec], 'the removed child is not previewed');
       const all = runUnfold(fx.store, c.beta, null, true);
@@ -269,8 +265,8 @@ describe('render commands', () => {
       const live = runUnfold(fx.store, c.alpha, null).children as Array<{ id: string }>;
       assert.equal(live.some((k) => k.id === c.alphaLinkToSec), false, 'the link to the removed section is not previewed');
       assert.ok(live.some((k) => k.id === c.alphaLinkToBeta), 'the other link is');
-      const all = runUnfold(fx.store, c.alpha, null, true).children as Array<{ id: string; text: string }>;
-      assert.ok(all.find((k) => k.id === c.alphaLinkToSec)!.text.endsWith('(tombstoned)'));
+      const all = runUnfold(fx.store, c.alpha, null, true).children;
+      assert.ok(unfoldEntryText(all.find((k) => k.id === c.alphaLinkToSec)!).endsWith('(tombstoned)'));
       assert.deepEqual(idOf(fx, 'cmd_demo/alpha.md/Alpha'), c.alpha, 'resolution of a live node is unaffected');
     });
   });

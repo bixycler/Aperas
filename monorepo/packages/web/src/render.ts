@@ -5,7 +5,7 @@
  * code into the browser bundle (`discussion/webapp.md`'s "Code inventory" freeflow entry names this
  * exact hazard), and `import type` — while runtime-safe on its own — still couples this bundle's
  * build to core's internal module graph for no benefit, since the wire shape is already just JSON
- * over `/api/tree`. Field-for-field identical to core's own `RenderNodeItem`/`RenderLinkItem`.
+ * over the `tree` route. Field-for-field identical to core's own `RenderNodeItem`/`RenderLinkItem`.
  */
 export interface RenderNodeItemFound {
   kind: 'node';

@@ -7,28 +7,42 @@
 import type { Db } from '@aperas/core/shell/db';
 import { resolveDeepPath } from '@aperas/core/shell/resolve';
 import { resolveDeepPathDetail } from '@aperas/core/shell/resolveCreate';
-import { wrap } from '@aperas/core/shell/node';
+import { wrap, type TreeNode } from '@aperas/core/shell/node';
 import { displayLabel } from '@aperas/core/shell/tree';
 import { ensureServiceRunning, request } from './service/serviceClient';
 import { wantsHelp, printHelp } from './kgHelp';
 
-function resolvePlain(store: Db, paths: string[], base?: string) {
-  const lines: string[] = [];
+/** One path of a plain `resolve`, answered: the node it names, or the refusal that says why it names none. */
+export type ResolvedPath =
+  | { id: string; label: string; title: string; path?: string; created?: boolean }
+  | { input: string; refusal: string };
+
+/** The service's `resolve`: `nodes`, one entry for each path asked (plain mode, where a path that names no node is an entry with its `refusal` and the paths after it are still resolved) or for each hop of the chain (`--create-holder`, where each
+ *  entry says whether the call `created` the holder or found it, and a path that fails is an error of the call, as a write's refusal is). */
+export interface ResolveResult { nodes: ResolvedPath[] }
+
+function resolvePlain(store: Db, paths: string[], base?: string): ResolveResult {
+  const nodes: ResolvedPath[] = [];
   for (const pathArg of paths) {
     let id: string | null;
     try {
       id = resolveDeepPath(store, pathArg, { base });
     } catch (err: any) {
-      throw new Error(`'${pathArg}': ${err.message || err}`);
+      nodes.push({ input: pathArg, refusal: `'${pathArg}': ${err.message || err}` });
+      continue;
     }
-    if (!id) throw new Error(`'${pathArg}' isn't a tracked artifact/folder path, deep path, bare node code, or full node id.`);
-    const node = wrap(store, id);
-    lines.push(`aperas://id/${id}  [${displayLabel(id, node)}]  ${(node.title as string) ?? ''}`);
+    if (!id) {
+      nodes.push({ input: pathArg, refusal: `'${pathArg}' isn't a tracked artifact/folder path, deep path, bare node code, or full node id.` });
+      continue;
+    }
+    const node = wrap(store, id) as unknown as TreeNode;
+    const path = typeof node.toDisplayPath === 'function' ? node.toDisplayPath() : null;
+    nodes.push({ id, label: displayLabel(id, node), title: (node.title as string) ?? '', ...(path !== null ? { path } : {}) });
   }
-  return { lines };
+  return { nodes };
 }
 
-function resolveCreateHolder(store: Db, pathArg: string, base: string | undefined, titles: string[]) {
+function resolveCreateHolder(store: Db, pathArg: string, base: string | undefined, titles: string[]): ResolveResult {
   let detail;
   try {
     detail = resolveDeepPathDetail(store, pathArg, { base, createHolder: true, titles });
@@ -36,13 +50,24 @@ function resolveCreateHolder(store: Db, pathArg: string, base: string | undefine
     throw new Error(`'${pathArg}': ${err.message || err}`);
   }
   if (!detail) throw new Error(`'${pathArg}' isn't a tracked artifact/folder path, deep path, bare node code, or full node id.`);
-  const lines = detail.trace.map((entry) => `aperas://id/${entry.id}  [${entry.kind}]  ${entry.title}  ${entry.created ? '(created holder)' : '(existing)'}`);
-  return { lines };
+  return { nodes: detail.trace.map((entry) => ({ id: entry.id, label: entry.kind, title: entry.title, created: entry.created })) };
 }
 
-export function runResolve(store: Db, req: { paths: string[]; base?: string; createHolder: boolean; titles?: string[] }) {
+export function runResolve(store: Db, req: { paths: string[]; base?: string; createHolder: boolean; titles?: string[] }): ResolveResult {
   if (req.createHolder) return store.write.guard(() => resolveCreateHolder(store, req.paths[0], req.base, req.titles ?? []));
   return resolvePlain(store, req.paths, req.base);
+}
+
+/** The lines of `aperas resolve` for a result of `runResolve`. A path that named no node ends the command with its refusal, the first one, and prints nothing, as a plain resolve always did. */
+export function resolveLines(result: ResolveResult): string[] {
+  const lines: string[] = [];
+  for (const entry of result.nodes) {
+    if ('refusal' in entry) throw new Error(entry.refusal);
+    lines.push(entry.created !== undefined
+      ? `aperas://id/${entry.id}  [${entry.label}]  ${entry.title}  ${entry.created ? '(created holder)' : '(existing)'}`
+      : `aperas://id/${entry.id}  [${entry.label}]  ${entry.title}`);
+  }
+  return lines;
 }
 
 export async function main(): Promise<void> {
@@ -96,8 +121,8 @@ export async function main(): Promise<void> {
   }
 
   await ensureServiceRunning();
-  const result = await request<ReturnType<typeof runResolve>>({ op: 'resolve', paths: rest, base, createHolder, titles, flush, reload });
-  for (const line of result.lines) console.log(line);
+  const result = await request<ResolveResult>({ op: 'resolve', paths: rest, base, createHolder, titles, flush, reload });
+  for (const line of resolveLines(result)) console.log(line);
 }
 
 if (process.argv[1]?.endsWith('kgResolve.ts')) {

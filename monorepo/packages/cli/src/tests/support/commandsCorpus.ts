@@ -10,10 +10,10 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { runIngest } from '../../kgIngest';
 import { runProject } from '../../kgProject';
-import { runResolve } from '../../kgResolve';
 import { runShow } from '../../kgShow';
 import { resolveDeepPathDetail } from '@aperas/core/shell/resolveCreate';
 import type { FixtureStore } from './fixture.ts';
+import { runResolveText } from './cliText.ts';
 
 /** Writes `text` to the artifact file `path` (relative to the artifacts root). */
 export function writeArtifact(fx: FixtureStore, path: string, text: string): void {
@@ -52,7 +52,7 @@ export function projectToDisk(fx: FixtureStore, path: string, force = false): Re
 
 /** The id `runResolve` gives a deep path. */
 export function idOf(fx: FixtureStore, ref: string, base?: string): string {
-  const line = runResolve(fx.store, { paths: [ref], base, createHolder: false }).lines[0];
+  const line = runResolveText(fx.store, { paths: [ref], base, createHolder: false }).lines[0];
   return line.split('  ')[0].replace('aperas://id/', '');
 }
 

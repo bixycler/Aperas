@@ -7,19 +7,17 @@ import { mkdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { newDb } from '@aperas/core/shell/db';
 import type { Db } from '@aperas/core/shell/db';
-import { runInsert } from '../../kgInsert';
 import { runUpdate } from '../../kgUpdate';
 import { runTrack } from '../../kgTrack';
 import { runIngest } from '../../kgIngest';
-import { runResolve } from '../../kgResolve';
 import { runProfileCreate, runProfileCreateView } from '../../kgProfile';
 import { runUnfoldOp } from '../../kgUnfold';
 import { runFoldOp } from '../../kgFold';
 import { runZoomOp } from '../../kgZoom';
-import { runTree } from '../../kgTree';
 import { makeFixtureStore, type FixtureStore } from '../support/fixture.ts';
 import { buildCorpus, writeArtifact, type Corpus } from '../support/commandsCorpus.ts';
 import { assertNoRecordsLeft, assertNothingLeft, mark, parentless } from '../support/leftovers.ts';
+import { runInsertText, runResolveText, runTreeText } from '../support/cliText.ts';
 
 const refuses = (fn: () => unknown, message: RegExp): void => assert.throws(fn, (e: unknown) => e instanceof Error && message.test(e.message), `expected a refusal matching ${message}`);
 
@@ -49,7 +47,7 @@ describe('a refused command leaves nothing behind', () => {
       for (const markdown of ['## Stray\n\nText.\n', '## S1\n\n## S2\n\nText.\n', '## S1\n\n### S1a\n\nText with [beta]([[' + c.betaArt.split(':')[1] + ']]).\n']) {
         for (const side of ['after', 'before'] as const) {
           const before = mark(fx.store);
-          refuses(() => runInsert(fx.store, { path: c.dup, markdown, [side]: c.alphaSec }), /anchor .* is not a child of/);
+          refuses(() => runInsertText(fx.store, { path: c.dup, markdown, [side]: c.alphaSec }), /anchor .* is not a child of/);
           assertNothingLeft(fx.store, before, `insert ${side} an anchor of another parent`);
         }
       }
@@ -64,7 +62,7 @@ describe('a refused command leaves nothing behind', () => {
         return insertItem(...args);
       });
       try {
-        refuses(() => runInsert(fx.store, { path: c.dup, markdown: '## T1\n\n### T1a\n\n## T2\n', after: c.itemOne }), /injected/);
+        refuses(() => runInsertText(fx.store, { path: c.dup, markdown: '## T1\n\n### T1a\n\n## T2\n', after: c.itemOne }), /injected/);
         assert.equal(calls, 2, 'the first block was placed in the parent and the second refused');
       } finally { faulty.mock.restore(); }
       assertNothingLeft(fx.store, before, 'insert refused after the first placement');
@@ -138,7 +136,7 @@ describe('a refused command leaves nothing behind', () => {
   describe('resolve --create-holder', () => {
     test('a chain that meets a refusal midway takes the folder and the artifact it made with it', () => {
       const before = mark(fx.store);
-      refuses(() => runResolve(fx.store, { paths: ['cmd_demo/newdir/h.md/A/B'], createHolder: true, titles: ['### B'] }), /would need to be created, but no title was supplied/);
+      refuses(() => runResolveText(fx.store, { paths: ['cmd_demo/newdir/h.md/A/B'], createHolder: true, titles: ['### B'] }), /would need to be created, but no title was supplied/);
       assertNothingLeft(fx.store, before, 'resolve --create-holder refused for a title');
     });
   });
@@ -167,7 +165,7 @@ describe('a refused command leaves nothing behind', () => {
         ['unfold', (store: Db) => runUnfoldOp(store, { ref: 'cmd_demo/nothing', showTombstoned: false })],
         ['fold', (store: Db) => runFoldOp(store, { ref: 'cmd_demo/nothing' })],
         ['zoom', (store: Db) => runZoomOp(store, { ref: 'cmd_demo/nothing' })],
-        ['tree --view', (store: Db) => runTree(store, { pathArg: 'cmd_demo/nothing', noHolders: false, showTombstoned: false, viewRef: 'default' })],
+        ['tree --view', (store: Db) => runTreeText(store, { pathArg: 'cmd_demo/nothing', noHolders: false, showTombstoned: false, viewRef: 'default' })],
       ] as const) {
         const store = newDb();
         const before = mark(store);

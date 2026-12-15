@@ -2,7 +2,6 @@
 // missing or tombstoned, a reference stored in a form other than the id form, and a placeholder that nothing has replaced. A clean mirror reads clean; repair reports them and changes none.
 import { describe, test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { runInsert } from '../../kgInsert';
 import { runRemove } from '../../kgRemove';
 import { runIngest } from '../../kgIngest';
 import { wrap, type BlockNode } from '@aperas/core/shell/node';
@@ -10,6 +9,7 @@ import { checkLinkIntegrity, checkArtifactLinkIntegrity, owningArtifactId, repai
 import type { ApeironNode } from '@aperas/core/shell/node';
 import { makeFixtureStore, type FixtureStore } from '../support/fixture.ts';
 import { writeArtifact, idOf } from '../support/commandsCorpus.ts';
+import { runInsertText } from '../support/cliText.ts';
 
 const asNodes = (ids: readonly string[]): ApeironNode[] => ids as unknown as ApeironNode[];
 
@@ -23,7 +23,7 @@ describe('check-links: dead ids, non-id forms and placeholders', () => {
   after(() => fx.cleanup());
 
   const host = () => idOf(fx, 'findings_demo/doc.md/Doc/Host');
-  const made = (markdown: string): string => runInsert(fx.store, { path: host(), markdown }).lines[0].split('  ')[0].replace('aperas://id/', '');
+  const made = (markdown: string): string => runInsertText(fx.store, { path: host(), markdown }).lines[0].split('  ')[0].replace('aperas://id/', '');
   const setText = (id: string, text: string): void => { (wrap(fx.store, id) as unknown as BlockNode).text = text; };
   const counts = () => {
     const r = checkLinkIntegrity(fx.store);

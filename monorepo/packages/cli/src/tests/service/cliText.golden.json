@@ -1,0 +1,422 @@
+{
+  "path of a section": {
+    "stdout": "aperas://tree/cmd_demo/beta.md/--beta/---beta-section\n",
+    "stderr": ""
+  },
+  "path of a folder": {
+    "stdout": "aperas://tree/cmd_demo\n",
+    "stderr": ""
+  },
+  "path of an id": {
+    "stdout": "aperas://tree/cmd_demo/beta.md/--beta/---beta-section\n",
+    "stderr": ""
+  },
+  "path of nothing": {
+    "stdout": "",
+    "stderr": "",
+    "error": "'cmd_demo/nowhere.md' isn't a tracked artifact/folder path, deep path, bare node code, or full node id."
+  },
+  "tree of the folder": {
+    "stdout": "aperas://tree/cmd_demo\nFolderNode:<id1>  [FolderNode]  cmd_demo\n│ ArtifactNode:<id2>  [ArtifactNode]  alpha.md\n│ │ BlockNode:<id3>  [heading]  # Alpha\n│ │ │ BlockNode:<id4>  [heading]  ## Alpha Sec\n│ ArtifactNode:<id5>  [ArtifactNode]  beta.md\n│ │ BlockNode:<id6>  [heading]  # Beta\n│ │ │ BlockNode:<id7>  [heading]  ## Beta Section\n│ │ │ BlockNode:<id8>  [heading]  ## Other\n│ ArtifactNode:<id9>  [ArtifactNode]  dup.md\n│ │ BlockNode:<id10>  [heading]  # Dup\n│ │ │ BlockNode:<id11>  [heading]  ## Item One\n│ │ │ BlockNode:<id12>  [heading]  ## Item Two\n│ ArtifactNode:<id13>  [ArtifactNode]  gamma.md\n│ │ BlockNode:<id14>  [heading]  # Gamma\n│ │ BlockNode:<id15>  [heading]  # NotYetWritten  (holder)\n",
+    "stderr": ""
+  },
+  "tree of an artifact, one level": {
+    "stdout": "aperas://tree/cmd_demo/beta.md\nArtifactNode:<id5>  [ArtifactNode]  beta.md\n│ BlockNode:<id6>  [heading]  # Beta\n│ │ …\n",
+    "stderr": ""
+  },
+  "tree of the folder, depth zero": {
+    "stdout": "aperas://tree/cmd_demo\nFolderNode:<id1>  [FolderNode]  cmd_demo\n│ …\n",
+    "stderr": ""
+  },
+  "tree with holders left out": {
+    "stdout": "aperas://tree/cmd_demo\nFolderNode:<id1>  [FolderNode]  cmd_demo\n│ ArtifactNode:<id2>  [ArtifactNode]  alpha.md\n│ │ BlockNode:<id3>  [heading]  # Alpha\n│ │ │ BlockNode:<id4>  [heading]  ## Alpha Sec\n│ ArtifactNode:<id5>  [ArtifactNode]  beta.md\n│ │ BlockNode:<id6>  [heading]  # Beta\n│ │ │ BlockNode:<id7>  [heading]  ## Beta Section\n│ │ │ BlockNode:<id8>  [heading]  ## Other\n│ ArtifactNode:<id9>  [ArtifactNode]  dup.md\n│ │ BlockNode:<id10>  [heading]  # Dup\n│ │ │ BlockNode:<id11>  [heading]  ## Item One\n│ │ │ BlockNode:<id12>  [heading]  ## Item Two\n│ ArtifactNode:<id13>  [ArtifactNode]  gamma.md\n│ │ BlockNode:<id14>  [heading]  # Gamma\n",
+    "stderr": ""
+  },
+  "tree of an artifact that has holders": {
+    "stdout": "aperas://tree/cmd_demo/gamma.md\nArtifactNode:<id13>  [ArtifactNode]  gamma.md\n│ BlockNode:<id14>  [heading]  # Gamma\n│ BlockNode:<id15>  [heading]  # NotYetWritten  (holder)\n",
+    "stderr": ""
+  },
+  "tree of the root": {
+    "stdout": "aperas://tree/.\nFolderNode:<id16>  [FolderNode]  Artifacts\n│ FolderNode:<id1>  [FolderNode]  cmd_demo\n│ │ ArtifactNode:<id2>  [ArtifactNode]  alpha.md\n│ │ │ …\n│ │ ArtifactNode:<id5>  [ArtifactNode]  beta.md\n│ │ │ …\n│ │ ArtifactNode:<id9>  [ArtifactNode]  dup.md\n│ │ │ …\n│ │ ArtifactNode:<id13>  [ArtifactNode]  gamma.md\n│ │ │ …\n",
+    "stderr": ""
+  },
+  "tree of a node by id": {
+    "stdout": "aperas://tree/cmd_demo/alpha.md/--alpha/---alpha-sec\nBlockNode:<id4>  [heading]  ## Alpha Sec\n",
+    "stderr": ""
+  },
+  "tree of nothing": {
+    "stdout": "",
+    "stderr": "",
+    "error": "'cmd_demo/nowhere.md' isn't a tracked artifact/folder path, deep path, bare node code, or full node id."
+  },
+  "profile create": {
+    "stdout": "[aperas profile] Created 'p1' (Profile:<id17>).\n",
+    "stderr": ""
+  },
+  "profile create view": {
+    "stdout": "[aperas profile] Created view 'v1' (TreeView:<id18>) under profile 'p1'.\n",
+    "stderr": ""
+  },
+  "profile list": {
+    "stdout": "p1  [agent]  Profile One  (1 view(s))  Profile:<id17>\n",
+    "stderr": ""
+  },
+  "profile list one": {
+    "stdout": "p1  [agent]  Profile One  Profile:<id17>\n  view: TreeView:<id18>  v1\n",
+    "stderr": ""
+  },
+  "profile list views": {
+    "stdout": "v1  profile: p1  (0 unfold(s))  TreeView:<id18>\n",
+    "stderr": ""
+  },
+  "profile list one view": {
+    "stdout": "v1  profile: p1  TreeView:<id18>\n",
+    "stderr": ""
+  },
+  "unfold peek of a heading with links": {
+    "stdout": "aperas://tree/cmd_demo/alpha.md/--alpha\nBlockNode:<id3>  [heading]  # Alpha  ║  To [beta](aperas://id/ArtifactNode:<id5>) and [section](aperas://id/BlockNode:<id7>).\n│ BlockNode:<id4>  [heading]  ## Alpha Sec  ║  Alpha text.\n│ BlockNode:<id3>:links:Link:<id19>  [Link]  → ArtifactNode:<id5>  beta.md  ║  Beta intro.  [+1]\n│ BlockNode:<id3>:links:Link:<id20>  [Link]  → BlockNode:<id7>  ## Beta Section  ║  Beta section text.\n",
+    "stderr": ""
+  },
+  "unfold peek of an artifact": {
+    "stdout": "aperas://tree/cmd_demo/beta.md\nArtifactNode:<id5>  [ArtifactNode]  beta.md  ║  Beta intro.\n│ BlockNode:<id6>  [heading]  # Beta  ║  Beta intro.  [+2]\n",
+    "stderr": ""
+  },
+  "unfold peek of a folder": {
+    "stdout": "aperas://tree/cmd_demo\nFolderNode:<id1>  [FolderNode]  cmd_demo\n│ ArtifactNode:<id2>  [ArtifactNode]  alpha.md  ║  To [beta](aperas://id/ArtifactNode:<id5>) and [section](aperas://id/BlockNode:<id7>).  [+1]\n│ ArtifactNode:<id5>  [ArtifactNode]  beta.md  ║  Beta intro.  [+1]\n│ ArtifactNode:<id9>  [ArtifactNode]  dup.md  ║  Dup intro.  [+1]\n│ ArtifactNode:<id13>  [ArtifactNode]  gamma.md  ║  Also [section](aperas://id/BlockNode:<id7>) and [later](aperas://id/BlockNode:<id15>).  [+2]\n",
+    "stderr": ""
+  },
+  "unfold peek of a link": {
+    "stdout": "aperas://tree/cmd_demo/beta.md\nBlockNode:<id3>:links:Link:<id19>  [Link]  → ArtifactNode:<id5>\n│ ArtifactNode:<id5>  [ArtifactNode]  beta.md  ║  Beta intro.\n│ │ BlockNode:<id6>  [heading]  # Beta  ║  Beta intro.  [+2]\n",
+    "stderr": ""
+  },
+  "unfold peek of a link to a section": {
+    "stdout": "aperas://tree/cmd_demo/beta.md/--beta/---beta-section\nBlockNode:<id3>:links:Link:<id20>  [Link]  → BlockNode:<id7>\n│ BlockNode:<id7>  [heading]  ## Beta Section  ║  Beta section text.\n",
+    "stderr": ""
+  },
+  "unfold peek of nothing": {
+    "stdout": "",
+    "stderr": "",
+    "error": "'cmd_demo/nowhere.md' isn't a tracked artifact/folder path, deep path, bare node code, or full node id."
+  },
+  "unfold in a view": {
+    "stdout": "aperas://tree/cmd_demo/alpha.md/--alpha\nBlockNode:<id3>  [heading]  # Alpha  ║  To [beta](aperas://id/ArtifactNode:<id5>) and [section](aperas://id/BlockNode:<id7>).\n│ BlockNode:<id4>  [heading]  ## Alpha Sec  ║  Alpha text.\n│ BlockNode:<id3>:links:Link:<id19>  [Link]  → ArtifactNode:<id5>  beta.md  ║  Beta intro.  [+1]\n│ BlockNode:<id3>:links:Link:<id20>  [Link]  → BlockNode:<id7>  ## Beta Section  ║  Beta section text.\n",
+    "stderr": ""
+  },
+  "unfold a link in a view": {
+    "stdout": "aperas://tree/cmd_demo/beta.md\nBlockNode:<id3>:links:Link:<id19>  [Link]  → ArtifactNode:<id5>\n│ ArtifactNode:<id5>  [ArtifactNode]  beta.md  ║  Beta intro.\n│ │ BlockNode:<id6>  [heading]  # Beta  ║  Beta intro.  [+2]\n",
+    "stderr": ""
+  },
+  "unfold the folder in a view": {
+    "stdout": "aperas://tree/cmd_demo\nFolderNode:<id1>  [FolderNode]  cmd_demo\n│ ArtifactNode:<id2>  [ArtifactNode]  alpha.md  ║  To [beta](aperas://id/ArtifactNode:<id5>) and [section](aperas://id/BlockNode:<id7>).  [+1]\n│ ArtifactNode:<id5>  [ArtifactNode]  beta.md  ║  Beta intro.  [+1]\n│ ArtifactNode:<id9>  [ArtifactNode]  dup.md  ║  Dup intro.  [+1]\n│ ArtifactNode:<id13>  [ArtifactNode]  gamma.md  ║  Also [section](aperas://id/BlockNode:<id7>) and [later](aperas://id/BlockNode:<id15>).  [+2]\n",
+    "stderr": ""
+  },
+  "unfold a second artifact in a view": {
+    "stdout": "aperas://tree/cmd_demo/dup.md\nArtifactNode:<id9>  [ArtifactNode]  dup.md  ║  Dup intro.\n│ BlockNode:<id10>  [heading]  # Dup  ║  Dup intro.  [+2]\n",
+    "stderr": ""
+  },
+  "tree in a view": {
+    "stdout": "aperas://tree/cmd_demo\nFolderNode:<id1>  [FolderNode]  cmd_demo\n│ ArtifactNode:<id2>  [ArtifactNode]  alpha.md  ║  To [beta](aperas://id/ArtifactNode:<id5>) and [section](aperas://id/BlockNode:<id7>).\n│ │ BlockNode:<id3>  [heading]  # Alpha  ║  To [beta](aperas://id/ArtifactNode:<id5>) and [section](aperas://id/BlockNode:<id7>).\n│ │ │ BlockNode:<id4>  [heading]  ## Alpha Sec  ║  Alpha text.\n│ │ │ BlockNode:<id3>:links:Link:<id19>  [Link]  → ArtifactNode:<id5>  beta.md  ║  Beta intro.\n│ │ │ │ BlockNode:<id6>  [heading]  # Beta  ║  Beta intro.  [+2]\n│ │ │ BlockNode:<id3>:links:Link:<id20>  [Link]  → BlockNode:<id7>  ## Beta Section  ║  Beta section text.\n│ ArtifactNode:<id5>  [ArtifactNode]  beta.md  ║  Beta intro.  [+1]\n│ ArtifactNode:<id9>  [ArtifactNode]  dup.md  ║  Dup intro.\n│ │ BlockNode:<id10>  [heading]  # Dup  ║  Dup intro.  [+2]\n│ ArtifactNode:<id13>  [ArtifactNode]  gamma.md  ║  Also [section](aperas://id/BlockNode:<id7>) and [later](aperas://id/BlockNode:<id15>).  [+2]\n",
+    "stderr": ""
+  },
+  "tree in a view, one level": {
+    "stdout": "aperas://tree/cmd_demo\nFolderNode:<id1>  [FolderNode]  cmd_demo\n│ ArtifactNode:<id2>  [ArtifactNode]  alpha.md  ║  To [beta](aperas://id/ArtifactNode:<id5>) and [section](aperas://id/BlockNode:<id7>).\n│ │ …\n│ ArtifactNode:<id5>  [ArtifactNode]  beta.md  ║  Beta intro.  [+1]\n│ ArtifactNode:<id9>  [ArtifactNode]  dup.md  ║  Dup intro.\n│ │ …\n│ ArtifactNode:<id13>  [ArtifactNode]  gamma.md  ║  Also [section](aperas://id/BlockNode:<id7>) and [later](aperas://id/BlockNode:<id15>).  [+2]\n",
+    "stderr": ""
+  },
+  "tree in a view with holders left out": {
+    "stdout": "aperas://tree/cmd_demo\nFolderNode:<id1>  [FolderNode]  cmd_demo\n│ ArtifactNode:<id2>  [ArtifactNode]  alpha.md  ║  To [beta](aperas://id/ArtifactNode:<id5>) and [section](aperas://id/BlockNode:<id7>).\n│ │ BlockNode:<id3>  [heading]  # Alpha  ║  To [beta](aperas://id/ArtifactNode:<id5>) and [section](aperas://id/BlockNode:<id7>).\n│ │ │ BlockNode:<id4>  [heading]  ## Alpha Sec  ║  Alpha text.\n│ │ │ BlockNode:<id3>:links:Link:<id19>  [Link]  → ArtifactNode:<id5>  beta.md  ║  Beta intro.\n│ │ │ │ BlockNode:<id6>  [heading]  # Beta  ║  Beta intro.  [+2]\n│ │ │ BlockNode:<id3>:links:Link:<id20>  [Link]  → BlockNode:<id7>  ## Beta Section  ║  Beta section text.\n│ ArtifactNode:<id5>  [ArtifactNode]  beta.md  ║  Beta intro.  [+1]\n│ ArtifactNode:<id9>  [ArtifactNode]  dup.md  ║  Dup intro.\n│ │ BlockNode:<id10>  [heading]  # Dup  ║  Dup intro.  [+2]\n│ ArtifactNode:<id13>  [ArtifactNode]  gamma.md  ║  Also [section](aperas://id/BlockNode:<id7>) and [later](aperas://id/BlockNode:<id15>).  [+2]\n",
+    "stderr": ""
+  },
+  "tree from the root of a view": {
+    "stdout": "aperas://tree/.\nFolderNode:<id16>  [FolderNode]  Artifacts\n│ FolderNode:<id1>  [FolderNode]  cmd_demo\n│ │ ArtifactNode:<id2>  [ArtifactNode]  alpha.md  ║  To [beta](aperas://id/ArtifactNode:<id5>) and [section](aperas://id/BlockNode:<id7>).\n│ │ │ BlockNode:<id3>  [heading]  # Alpha  ║  To [beta](aperas://id/ArtifactNode:<id5>) and [section](aperas://id/BlockNode:<id7>).\n│ │ │ │ BlockNode:<id4>  [heading]  ## Alpha Sec  ║  Alpha text.\n│ │ │ │ BlockNode:<id3>:links:Link:<id19>  [Link]  → ArtifactNode:<id5>  beta.md  ║  Beta intro.\n│ │ │ │ │ BlockNode:<id6>  [heading]  # Beta  ║  Beta intro.  [+2]\n│ │ │ │ BlockNode:<id3>:links:Link:<id20>  [Link]  → BlockNode:<id7>  ## Beta Section  ║  Beta section text.\n│ │ ArtifactNode:<id5>  [ArtifactNode]  beta.md  ║  Beta intro.  [+1]\n│ │ ArtifactNode:<id9>  [ArtifactNode]  dup.md  ║  Dup intro.\n│ │ │ BlockNode:<id10>  [heading]  # Dup  ║  Dup intro.  [+2]\n│ │ ArtifactNode:<id13>  [ArtifactNode]  gamma.md  ║  Also [section](aperas://id/BlockNode:<id7>) and [later](aperas://id/BlockNode:<id15>).  [+2]\n",
+    "stderr": ""
+  },
+  "tree as the structured render": {
+    "stdout": "{\n  \"path\": \"cmd_demo\",\n  \"tree\": {\n    \"kind\": \"node\",\n    \"id\": \"FolderNode:<id1>\",\n    \"depth\": 0,\n    \"found\": true,\n    \"hidden\": false,\n    \"displayLabel\": \"FolderNode\",\n    \"title\": \"cmd_demo\",\n    \"isTextlessList\": false,\n    \"tier\": \"unfolded\",\n    \"holder\": false,\n    \"starred\": false,\n    \"hiddenCount\": 0,\n    \"truncated\": false,\n    \"backlinkCount\": 0,\n    \"children\": [\n      {\n        \"kind\": \"node\",\n        \"id\": \"ArtifactNode:<id2>\",\n        \"depth\": 1,\n        \"found\": true,\n        \"hidden\": false,\n        \"displayLabel\": \"ArtifactNode\",\n        \"title\": \"alpha.md\",\n        \"abstract\": \"To [beta](aperas://id/ArtifactNode:<id5>) and [section](aperas://id/BlockNode:<id7>).\",\n        \"text\": \"To [beta](aperas://id/ArtifactNode:<id5>) and [section](aperas://id/BlockNode:<id7>).\",\n        \"isTextlessList\": false,\n        \"tier\": \"listed\",\n        \"holder\": false,\n        \"starred\": false,\n        \"hiddenCount\": 0,\n        \"truncated\": false,\n        \"backlinkCount\": 0,\n        \"children\": [\n          {\n            \"kind\": \"node\",\n            \"id\": \"BlockNode:<id3>\",\n            \"depth\": 2,\n            \"found\": true,\n            \"hidden\": false,\n            \"displayLabel\": \"heading\",\n            \"title\": \"# Alpha\",\n            \"abstract\": \"To [beta](aperas://id/ArtifactNode:<id5>) and [section](aperas://id/BlockNode:<id7>).\",\n            \"text\": \"To [beta](aperas://id/ArtifactNode:<id5>) and [section](aperas://id/BlockNode:<id7>).\",\n            \"isTextlessList\": false,\n            \"tier\": \"unfolded\",\n            \"holder\": false,\n            \"starred\": false,\n            \"hiddenCount\": 0,\n            \"truncated\": false,\n            \"backlinkCount\": 0,\n            \"children\": [\n              {\n                \"kind\": \"node\",\n                \"id\": \"BlockNode:<id4>\",\n                \"depth\": 3,\n                \"found\": true,\n                \"hidden\": false,\n                \"displayLabel\": \"heading\",\n                \"title\": \"## Alpha Sec\",\n                \"abstract\": \"Alpha text.\",\n                \"text\": \"Alpha text.\",\n                \"isTextlessList\": false,\n                \"tier\": \"listed\",\n                \"holder\": false,\n                \"starred\": false,\n                \"hiddenCount\": 0,\n                \"truncated\": false,\n                \"backlinkCount\": 0,\n                \"children\": []\n              },\n              {\n                \"kind\": \"link\",\n                \"id\": \"BlockNode:<id3>:links:Link:<id19>\",\n                \"depth\": 3,\n                \"targetId\": \"ArtifactNode:<id5>\",\n                \"targetTitle\": \"beta.md\",\n                \"targetDisplayLabel\": \"ArtifactNode\",\n                \"abstract\": \"Beta intro.\",\n                \"text\": \"Beta intro.\",\n                \"mode\": \"expanded\",\n                \"starred\": false,\n                \"children\": [\n                  {\n                    \"kind\": \"node\",\n                    \"id\": \"BlockNode:<id6>\",\n                    \"depth\": 4,\n                    \"found\": true,\n                    \"hidden\": false,\n                    \"displayLabel\": \"heading\",\n                    \"title\": \"# Beta\",\n                    \"abstract\": \"Beta intro.\",\n                    \"text\": \"Beta intro.\",\n                    \"isTextlessList\": false,\n                    \"tier\": \"listed\",\n                    \"holder\": false,\n                    \"starred\": false,\n                    \"hiddenCount\": 2,\n                    \"truncated\": false,\n                    \"backlinkCount\": 0,\n                    \"children\": []\n                  }\n                ]\n              },\n              {\n                \"kind\": \"link\",\n                \"id\": \"BlockNode:<id3>:links:Link:<id20>\",\n                \"depth\": 3,\n                \"targetId\": \"BlockNode:<id7>\",\n                \"targetTitle\": \"## Beta Section\",\n                \"targetDisplayLabel\": \"heading\",\n                \"abstract\": \"Beta section text.\",\n                \"text\": \"Beta section text.\",\n                \"mode\": \"preview\",\n                \"hiddenCount\": 0,\n                \"children\": []\n              }\n            ]\n          }\n        ]\n      },\n      {\n        \"kind\": \"node\",\n        \"id\": \"ArtifactNode:<id5>\",\n        \"depth\": 1,\n        \"found\": true,\n        \"hidden\": false,\n        \"displayLabel\": \"ArtifactNode\",\n        \"title\": \"beta.md\",\n        \"abstract\": \"Beta intro.\",\n        \"text\": \"Beta intro.\",\n        \"isTextlessList\": false,\n        \"tier\": \"listed\",\n        \"holder\": false,\n        \"starred\": false,\n        \"hiddenCount\": 1,\n        \"truncated\": false,\n        \"backlinkCount\": 1,\n        \"children\": []\n      },\n      {\n        \"kind\": \"node\",\n        \"id\": \"ArtifactNode:<id9>\",\n        \"depth\": 1,\n        \"found\": true,\n        \"hidden\": false,\n        \"displayLabel\": \"ArtifactNode\",\n        \"title\": \"dup.md\",\n        \"abstract\": \"Dup intro.\",\n        \"text\": \"Dup intro.\",\n        \"isTextlessList\": false,\n        \"tier\": \"unfolded\",\n        \"holder\": false,\n        \"starred\": false,\n        \"hiddenCount\": 0,\n        \"truncated\": false,\n        \"backlinkCount\": 0,\n        \"children\": [\n          {\n            \"kind\": \"node\",\n            \"id\": \"BlockNode:<id10>\",\n            \"depth\": 2,\n            \"found\": true,\n            \"hidden\": false,\n            \"displayLabel\": \"heading\",\n            \"title\": \"# Dup\",\n            \"abstract\": \"Dup intro.\",\n            \"text\": \"Dup intro.\",\n            \"isTextlessList\": false,\n            \"tier\": \"listed\",\n            \"holder\": false,\n            \"starred\": false,\n            \"hiddenCount\": 2,\n            \"truncated\": false,\n            \"backlinkCount\": 0,\n            \"children\": []\n          }\n        ]\n      },\n      {\n        \"kind\": \"node\",\n        \"id\": \"ArtifactNode:<id13>\",\n        \"depth\": 1,\n        \"found\": true,\n        \"hidden\": false,\n        \"displayLabel\": \"ArtifactNode\",\n        \"title\": \"gamma.md\",\n        \"abstract\": \"Also [section](aperas://id/BlockNode:<id7>) and [later](aperas://id/BlockNode:<id15>).\",\n        \"text\": \"Also [section](aperas://id/BlockNode:<id7>) and [later](aperas://id/BlockNode:<id15>).\",\n        \"isTextlessList\": false,\n        \"tier\": \"listed\",\n        \"holder\": false,\n        \"starred\": false,\n        \"hiddenCount\": 2,\n        \"truncated\": false,\n        \"backlinkCount\": 0,\n        \"children\": []\n      }\n    ]\n  }\n}\n",
+    "stderr": ""
+  },
+  "tree as the structured render without a view": {
+    "stdout": "",
+    "stderr": "",
+    "error": "'--format render-tree' requires '--view <viewRef>' — the structured render only exists for the view-based renderer."
+  },
+  "tree with a bad format": {
+    "stdout": "",
+    "stderr": "",
+    "error": "'--format' must be 'text' or 'render-tree', got 'xml'."
+  },
+  "zoom": {
+    "stdout": "aperas://tree/cmd_demo/alpha.md\nArtifactNode:<id2>  [ArtifactNode]  alpha.md  ║  To [beta](aperas://id/ArtifactNode:<id5>) and [section](aperas://id/BlockNode:<id7>).  (view 'v1' rooted here)\n",
+    "stderr": ""
+  },
+  "tree from the zoomed root": {
+    "stdout": "aperas://tree/cmd_demo/alpha.md\nArtifactNode:<id2>  [ArtifactNode]  alpha.md  ║  To [beta](aperas://id/ArtifactNode:<id5>) and [section](aperas://id/BlockNode:<id7>).\n│ BlockNode:<id3>  [heading]  # Alpha  ║  To [beta](aperas://id/ArtifactNode:<id5>) and [section](aperas://id/BlockNode:<id7>).\n│ │ BlockNode:<id4>  [heading]  ## Alpha Sec  ║  Alpha text.\n│ │ BlockNode:<id3>:links:Link:<id19>  [Link]  → ArtifactNode:<id5>  beta.md  ║  Beta intro.\n│ │ │ aperas://tree/cmd_demo/beta.md\n│ │ │ BlockNode:<id6>  [heading]  # Beta  ║  Beta intro.  [+2]\n│ │ BlockNode:<id3>:links:Link:<id20>  [Link]  → BlockNode:<id7>  ## Beta Section  ║  Beta section text.\n",
+    "stderr": ""
+  },
+  "fold": {
+    "stdout": "[aperas fold] Folded ArtifactNode:<id9>.\n",
+    "stderr": ""
+  },
+  "tree after the fold": {
+    "stdout": "aperas://tree/cmd_demo\nFolderNode:<id1>  [FolderNode]  cmd_demo\n│ ArtifactNode:<id2>  [ArtifactNode]  alpha.md  ║  To [beta](aperas://id/ArtifactNode:<id5>) and [section](aperas://id/BlockNode:<id7>).\n│ │ BlockNode:<id3>  [heading]  # Alpha  ║  To [beta](aperas://id/ArtifactNode:<id5>) and [section](aperas://id/BlockNode:<id7>).\n│ │ │ BlockNode:<id4>  [heading]  ## Alpha Sec  ║  Alpha text.\n│ │ │ BlockNode:<id3>:links:Link:<id19>  [Link]  → ArtifactNode:<id5>  beta.md  ║  Beta intro.\n│ │ │ │ BlockNode:<id6>  [heading]  # Beta  ║  Beta intro.  [+2]\n│ │ │ BlockNode:<id3>:links:Link:<id20>  [Link]  → BlockNode:<id7>  ## Beta Section  ║  Beta section text.\n│ ArtifactNode:<id5>  [ArtifactNode]  beta.md  ║  Beta intro.  [+1]\n│ ArtifactNode:<id9>  [ArtifactNode]  dup.md  ║  Dup intro.  [+1]\n│ ArtifactNode:<id13>  [ArtifactNode]  gamma.md  ║  Also [section](aperas://id/BlockNode:<id7>) and [later](aperas://id/BlockNode:<id15>).  [+2]\n",
+    "stderr": ""
+  },
+  "backlinks": {
+    "stdout": "BlockNode:<id3>:links:Link:<id20>  [heading]  # Alpha\nBlockNode:<id14>:links:Link:<id21>  [heading]  # Gamma\n",
+    "stderr": ""
+  },
+  "backlinks with text": {
+    "stdout": "BlockNode:<id3>:links:Link:<id20>  [heading]  # Alpha  ║  To [beta](aperas://id/ArtifactNode:<id5>) and [section](aperas://id/BlockNode:<id7>).\nBlockNode:<id14>:links:Link:<id21>  [heading]  # Gamma  ║  Also [section](aperas://id/BlockNode:<id7>) and [later](aperas://id/BlockNode:<id15>).\n",
+    "stderr": ""
+  },
+  "backlinks of none": {
+    "stdout": "[aperas backlinks] No backlinks found.\n",
+    "stderr": ""
+  },
+  "show": {
+    "stdout": "{\n  \"@id\": \"BlockNode:<id7>\",\n  \"@type\": \"BlockNode\",\n  \"title\": \"## Beta Section\",\n  \"text\": \"Beta section text.\",\n  \"parent\": \"BlockNode:<id6>\",\n  \"type\": \"heading\",\n  \"children\": []\n}\n",
+    "stderr": ""
+  },
+  "show a heading with links": {
+    "stdout": "{\n  \"@id\": \"BlockNode:<id3>\",\n  \"@type\": \"BlockNode\",\n  \"links\": [\n    {\n      \"@id\": \"BlockNode:<id3>:links:Link:<id19>\",\n      \"@type\": \"Link\",\n      \"target\": \"ArtifactNode:<id5>\",\n      \"props\": [\n        {\n          \"@id\": \"BlockNode:<id3>:links:Link:<id19>:props:StringProp:<id22>\",\n          \"@type\": \"StringProp\",\n          \"key\": \"position\",\n          \"value\": \"3\"\n        }\n      ]\n    },\n    {\n      \"@id\": \"BlockNode:<id3>:links:Link:<id20>\",\n      \"@type\": \"Link\",\n      \"target\": \"BlockNode:<id7>\",\n      \"props\": [\n        {\n          \"@id\": \"BlockNode:<id3>:links:Link:<id20>:props:StringProp:<id23>\",\n          \"@type\": \"StringProp\",\n          \"key\": \"position\",\n          \"value\": \"54\"\n        }\n      ]\n    }\n  ],\n  \"title\": \"# Alpha\",\n  \"text\": \"To [beta](aperas://id/ArtifactNode:<id5>) and [section](aperas://id/BlockNode:<id7>).\",\n  \"parent\": \"ArtifactNode:<id2>\",\n  \"type\": \"heading\",\n  \"children\": [\n    \"BlockNode:<id4>\"\n  ]\n}\n",
+    "stderr": ""
+  },
+  "show the text": {
+    "stdout": "Beta section text.\n",
+    "stderr": ""
+  },
+  "show nothing": {
+    "stdout": "",
+    "stderr": "",
+    "error": "'cmd_demo/nowhere.md' isn't a tracked artifact/folder path, deep path, bare node code, or full node id."
+  },
+  "resolve one": {
+    "stdout": "aperas://id/BlockNode:<id7>  [heading]  ## Beta Section\n",
+    "stderr": ""
+  },
+  "resolve several": {
+    "stdout": "aperas://id/ArtifactNode:<id5>  [ArtifactNode]  beta.md\naperas://id/BlockNode:<id3>  [heading]  # Alpha\naperas://id/BlockNode:<id12>  [heading]  ## Item Two\n",
+    "stderr": ""
+  },
+  "resolve with a base": {
+    "stdout": "aperas://id/BlockNode:<id8>  [heading]  ## Other\n",
+    "stderr": ""
+  },
+  "resolve a miss after a hit": {
+    "stdout": "",
+    "stderr": "",
+    "error": "'cmd_demo/nowhere.md' isn't a tracked artifact/folder path, deep path, bare node code, or full node id."
+  },
+  "resolve an ambiguous prefix": {
+    "stdout": "",
+    "stderr": "",
+    "error": "'cmd_demo/dup.md/Dup/Item': 'Item' is ambiguous among: BlockNode:<id11> (\"## Item One\"), BlockNode:<id12> (\"## Item Two\")"
+  },
+  "resolve and make holders": {
+    "stdout": "aperas://id/FolderNode:<id1>  [FolderNode]  cmd_demo  (existing)\naperas://id/ArtifactNode:<id24>  [ArtifactNode]  new.md  (created holder)\naperas://id/BlockNode:<id25>  [heading]  # Top  (created holder)\naperas://id/BlockNode:<id26>  [heading]  ## Inner  (created holder)\n",
+    "stderr": ""
+  },
+  "resolve holders that exist": {
+    "stdout": "aperas://id/FolderNode:<id1>  [FolderNode]  cmd_demo  (existing)\naperas://id/ArtifactNode:<id24>  [ArtifactNode]  new.md  (existing)\naperas://id/BlockNode:<id25>  [BlockNode]  # Top  (existing)\naperas://id/BlockNode:<id26>  [BlockNode]  ## Inner  (existing)\n",
+    "stderr": ""
+  },
+  "insert creates": {
+    "stdout": "aperas://id/BlockNode:<id27>  [listItem]  <id27>  (created)\naperas://id/BlockNode:<id28>  [listItem]  <id28>  (created)\n",
+    "stderr": ""
+  },
+  "insert creates after a block": {
+    "stdout": "aperas://id/BlockNode:<id29>  [heading]  ## Middle  (created)\n",
+    "stderr": ""
+  },
+  "insert creates before a block": {
+    "stdout": "aperas://id/BlockNode:<id30>  [heading]  ## Early  (created)\n",
+    "stderr": ""
+  },
+  "insert creates with links": {
+    "stdout": "aperas://id/BlockNode:<id31>  [listItem]  <id31>  (created)\n[aperas insert]   Links: 2 resolved, 0 dangling, 1 changed.\n",
+    "stderr": ""
+  },
+  "insert creates with a link to nothing": {
+    "stdout": "aperas://id/BlockNode:<id32>  [listItem]  <id32>  (created)\n[aperas insert]   Links: 1 resolved, 0 dangling, 1 changed.\n",
+    "stderr": ""
+  },
+  "insert moves": {
+    "stdout": "aperas://id/BlockNode:<id12>  [heading]  ## Item Two  (moved before BlockNode:<id11>)\n",
+    "stderr": ""
+  },
+  "insert moves after": {
+    "stdout": "aperas://id/BlockNode:<id12>  [heading]  ## Item Two  (moved after BlockNode:<id11>)\n",
+    "stderr": ""
+  },
+  "insert promotes a block": {
+    "stdout": "aperas://id/BlockNode:<id26>  [heading]  ## Inner  (promoted in place)\n",
+    "stderr": ""
+  },
+  "resolve and make a folder holder": {
+    "stdout": "aperas://id/FolderNode:<id33>  [FolderNode]  cmd_demo2  (created holder)\naperas://id/ArtifactNode:<id34>  [ArtifactNode]  x.md  (created holder)\naperas://id/BlockNode:<id35>  [heading]  # Top  (created holder)\n",
+    "stderr": ""
+  },
+  "insert promotes a folder": {
+    "stdout": "aperas://id/FolderNode:<id33>  [FolderNode]  cmd_demo2  (promoted in place)\n",
+    "stderr": ""
+  },
+  "insert refuses two anchors": {
+    "stdout": "",
+    "stderr": "",
+    "error": "--after and --before are mutually exclusive."
+  },
+  "insert refuses a missing parent": {
+    "stdout": "",
+    "stderr": "",
+    "error": "Parent 'cmd_demo/nowhere.md/X' isn't a tracked artifact/folder path, deep path, bare node code, or full node id."
+  },
+  "update": {
+    "stdout": "[aperas update] Reconciled 'cmd_demo/beta.md/Beta/Other': 0 matched, 0 moved, 0 changed, 0 added, 2 removed.\n",
+    "stderr": ""
+  },
+  "update the text only": {
+    "stdout": "[aperas update] Updated 'cmd_demo/beta.md/Beta/Beta Section' (--text-only: overflow prepended, no reconciliation).\n",
+    "stderr": ""
+  },
+  "update with a link": {
+    "stdout": "[aperas update] Reconciled 'cmd_demo/dup.md/Dup/Item-One': 0 matched, 0 moved, 0 changed, 0 added, 0 removed.\n[aperas update]   Links: 1 resolved, 0 dangling, 1 changed.\n",
+    "stderr": ""
+  },
+  "retype": {
+    "stdout": "[aperas retype] BlockNode:<id12>: heading -> heading\n  was: ## Item Two\n  now: ### Item Two\n",
+    "stderr": ""
+  },
+  "retype to the same": {
+    "stdout": "",
+    "stderr": "",
+    "error": "'cmd_demo/dup.md/Dup/Item-Two' is already h3 — nothing to convert."
+  },
+  "remove": {
+    "stdout": "[aperas remove] Tombstoned 'cmd_demo/dup.md/Dup/Item-Two' (BlockNode:<id12>).\n",
+    "stderr": ""
+  },
+  "tree hides what was removed": {
+    "stdout": "aperas://tree/cmd_demo/dup.md\nArtifactNode:<id9>  [ArtifactNode]  dup.md\n│ BlockNode:<id10>  [heading]  # Dup\n│ │ BlockNode:<id11>  [heading]  ## Item One\n",
+    "stderr": ""
+  },
+  "tree shows what was removed": {
+    "stdout": "aperas://tree/cmd_demo/dup.md\nArtifactNode:<id9>  [ArtifactNode]  dup.md\n│ BlockNode:<id10>  [heading]  # Dup\n│ │ BlockNode:<id11>  [heading]  ## Item One\n",
+    "stderr": ""
+  },
+  "unfold of what was removed": {
+    "stdout": "",
+    "stderr": "",
+    "error": "'BlockNode:<id12>' (BlockNode:<id12>) is tombstoned — pass --tombstoned to reveal it."
+  },
+  "unfold of what was removed, shown": {
+    "stdout": "aperas://tree/cmd_demo/dup.md/--dup/----item-two\nBlockNode:<id12>  [heading]  ### Item Two  ║  Two.  (tombstoned)\n",
+    "stderr": ""
+  },
+  "revive": {
+    "stdout": "[aperas revive] Revived 'BlockNode:<id12>' (BlockNode:<id12>) under BlockNode:<id10>. Its links are made again from its text; its props are not restored (the tombstone released them, so whether it had any cannot be told).\n",
+    "stderr": ""
+  },
+  "tree after the revive": {
+    "stdout": "aperas://tree/cmd_demo/dup.md\nArtifactNode:<id9>  [ArtifactNode]  dup.md\n│ BlockNode:<id10>  [heading]  # Dup\n│ │ BlockNode:<id11>  [heading]  ## Item One\n│ │ BlockNode:<id12>  [heading]  ### Item Two\n",
+    "stderr": ""
+  },
+  "remove with a base": {
+    "stdout": "[aperas remove] Tombstoned 'Dup/Item-One' (BlockNode:<id11>).\n",
+    "stderr": ""
+  },
+  "revive after a sibling": {
+    "stdout": "[aperas revive] Revived 'BlockNode:<id11>' (BlockNode:<id11>) under BlockNode:<id10>. Its links are made again from its text; its props are not restored (the tombstone released them, so whether it had any cannot be told).\n",
+    "stderr": ""
+  },
+  "track": {
+    "stdout": "[aperas track] Tracked 1 artifact(s), skipped 0 unchanged, 0 renamed, 0 removed.\n",
+    "stderr": ""
+  },
+  "track in reverse": {
+    "stdout": "[aperas track --reverse] Never projected (aperas project has never written these):\n  [ArtifactNode] 'cmd_demo/beta.md'\n  [ArtifactNode] 'cmd_demo/dup.md'\n  [ArtifactNode] 'cmd_demo/alpha.md'\n  [ArtifactNode] 'cmd_demo/gamma.md'\n  [ArtifactNode] 'cmd_demo/new.md'\n  [ArtifactNode] 'cmd_demo2/x.md'\n  [FolderNode] '.'\n  [FolderNode] 'cmd_demo'\n  [FolderNode] 'cmd_demo2'\n",
+    "stderr": ""
+  },
+  "ingest": {
+    "stdout": "[aperas ingest] Tracked 0 artifact(s), skipped 1 unchanged, 0 renamed, 0 removed.\n\n[aperas ingest] The following would be permanently removed:\n  'cmd_demo2' (folder)\n[aperas ingest] Skipped — nothing was removed. Re-run with --force, or answer yes, to apply.\n[aperas ingest] Ingested 'cmd_demo/delta.md' fractal tree (2 blocks).\n[aperas ingest] Rebuilt FolderNode structural tree (2 folder(s), 0 renamed, 0 removed).\n",
+    "stderr": ""
+  },
+  "project a dry run": {
+    "stdout": "# Beta <a name='id/BlockNode:<id6>' class='aperas-anchor aperas-id'></a>\n\nBeta intro.\n\n## Early <a name='id/BlockNode:<id30>' class='aperas-anchor aperas-id'></a>\n\n## Beta Section <a name='id/BlockNode:<id7>' class='aperas-anchor aperas-id'></a>\n\nBeta section text, changed.\n\n## Middle <a name='id/BlockNode:<id29>' class='aperas-anchor aperas-id'></a>\n\nMiddle text.\n\n## Other <a name='id/BlockNode:<id8>' class='aperas-anchor aperas-id'></a>\n\nOther text, changed.\n\n",
+    "stderr": ""
+  },
+  "project": {
+    "stdout": "[aperas project] Projected 'cmd_demo/beta.md' to '<root>/artifacts/cmd_demo/beta.md'.\n",
+    "stderr": ""
+  },
+  "check-links": {
+    "stdout": "[ApeironNgn check-links] Scanned 20 live blocks (5 with internal link text).\n",
+    "stderr": "[ApeironNgn check-links] WARNING: Found 6 placeholder(s) that nothing has replaced (--repair leaves these alone):\n  • BlockNode:<id15> [BlockNode] # NotYetWritten (cmd_demo/gamma.md)\n  • BlockNode:<id25> [BlockNode] # Top (cmd_demo/new.md)\n  • BlockNode:<id36> [BlockNode] # NotYetWritten (cmd_demo/alpha.md)\n  • BlockNode:<id35> [BlockNode] # Top (cmd_demo2/x.md)\n  • ArtifactNode:<id24> [ArtifactNode] new.md (cmd_demo/new.md)\n  • ArtifactNode:<id34> [ArtifactNode] x.md (cmd_demo2/x.md)\n"
+  },
+  "check-links verbose": {
+    "stdout": "[ApeironNgn check-links] Scanned 20 live blocks (5 with internal link text).\n",
+    "stderr": "[ApeironNgn check-links] WARNING: Found 6 placeholder(s) that nothing has replaced (--repair leaves these alone):\n  • BlockNode:<id15> [BlockNode] # NotYetWritten (cmd_demo/gamma.md)\n  • BlockNode:<id25> [BlockNode] # Top (cmd_demo/new.md)\n  • BlockNode:<id36> [BlockNode] # NotYetWritten (cmd_demo/alpha.md)\n  • BlockNode:<id35> [BlockNode] # Top (cmd_demo2/x.md)\n  • ArtifactNode:<id24> [ArtifactNode] new.md (cmd_demo/new.md)\n  • ArtifactNode:<id34> [ArtifactNode] x.md (cmd_demo2/x.md)\n"
+  },
+  "check-links as json": {
+    "stdout": "{\n  \"totalLiveBlocks\": 20,\n  \"blocksWithLinkText\": 5,\n  \"discrepancies\": [],\n  \"unresolvedTargets\": [],\n  \"deadIdTargets\": [],\n  \"nonIdForms\": [],\n  \"placeholders\": [\n    {\n      \"id\": \"BlockNode:<id15>\",\n      \"kind\": \"BlockNode\",\n      \"title\": \"# NotYetWritten\",\n      \"artifactPath\": \"cmd_demo/gamma.md\"\n    },\n    {\n      \"id\": \"BlockNode:<id25>\",\n      \"kind\": \"BlockNode\",\n      \"title\": \"# Top\",\n      \"artifactPath\": \"cmd_demo/new.md\"\n    },\n    {\n      \"id\": \"BlockNode:<id36>\",\n      \"kind\": \"BlockNode\",\n      \"title\": \"# NotYetWritten\",\n      \"artifactPath\": \"cmd_demo/alpha.md\"\n    },\n    {\n      \"id\": \"BlockNode:<id35>\",\n      \"kind\": \"BlockNode\",\n      \"title\": \"# Top\",\n      \"artifactPath\": \"cmd_demo2/x.md\"\n    },\n    {\n      \"id\": \"ArtifactNode:<id24>\",\n      \"kind\": \"ArtifactNode\",\n      \"title\": \"new.md\",\n      \"artifactPath\": \"cmd_demo/new.md\"\n    },\n    {\n      \"id\": \"ArtifactNode:<id34>\",\n      \"kind\": \"ArtifactNode\",\n      \"title\": \"x.md\",\n      \"artifactPath\": \"cmd_demo2/x.md\"\n    }\n  ]\n}\n",
+    "stderr": ""
+  },
+  "check-links repair": {
+    "stdout": "[ApeironNgn check-links] Repair sweep completed.\n  Discrepancies before: 0\n  Repaired artifacts: 0\n  Discrepancies after: 0\n  Links whose target names no node (left as they are): 0\n  References to a missing or tombstoned id (left as they are): 0\n  References not in the id form (left as they are): 0\n  Placeholders that nothing has replaced: 6\n",
+    "stderr": ""
+  },
+  "flush": {
+    "stdout": "[aperas flush] Flushed.\n",
+    "stderr": ""
+  },
+  "reload": {
+    "stdout": "[aperas reload] Reloaded 52 record(s), 34 document(s).\n",
+    "stderr": ""
+  },
+  "tree after the reload": {
+    "stdout": "aperas://tree/cmd_demo\nFolderNode:<id1>  [FolderNode]  cmd_demo\n│ ArtifactNode:<id2>  [ArtifactNode]  alpha.md\n│ │ BlockNode:<id3>  [heading]  # Alpha\n│ │ │ BlockNode:<id4>  [heading]  ## Alpha Sec\n│ │ │ │ BlockNode:<id31>  [listItem]  <id31>\n│ │ │ │ BlockNode:<id32>  [listItem]  <id32>\n│ │ BlockNode:<id36>  [heading]  # NotYetWritten  (holder)\n│ ArtifactNode:<id5>  [ArtifactNode]  beta.md\n│ │ BlockNode:<id6>  [heading]  # Beta\n│ │ │ BlockNode:<id30>  [heading]  ## Early\n│ │ │ BlockNode:<id7>  [heading]  ## Beta Section\n│ │ │ BlockNode:<id29>  [heading]  ## Middle\n│ │ │ BlockNode:<id8>  [heading]  ## Other\n│ ArtifactNode:<id37>  [ArtifactNode]  delta.md\n│ │ BlockNode:<id38>  [heading]  # Delta\n│ │ │ BlockNode:<id39>  [heading]  ## Delta Section\n│ ArtifactNode:<id9>  [ArtifactNode]  dup.md\n│ │ BlockNode:<id10>  [heading]  # Dup\n│ │ │ BlockNode:<id12>  [heading]  ### Item Two\n│ │ │ BlockNode:<id11>  [heading]  ## Item One\n│ ArtifactNode:<id13>  [ArtifactNode]  gamma.md\n│ │ BlockNode:<id14>  [heading]  # Gamma\n│ │ BlockNode:<id15>  [heading]  # NotYetWritten  (holder)\n│ ArtifactNode:<id24>  [ArtifactNode]  new.md  (holder)\n│ │ BlockNode:<id25>  [heading]  # Top  (holder)\n│ │ │ BlockNode:<id26>  [heading]  ## Inner\n",
+    "stderr": ""
+  },
+  "remove the target of links": {
+    "stdout": "[aperas remove] Tombstoned 'BlockNode:<id7>' (BlockNode:<id7>).\n",
+    "stderr": "[ApeironNgn service] LINK INTEGRITY: this write resolved 3 link(s) that are still missing from '.links' afterward:\n  • BlockNode:<id3> — 'aperas://id/BlockNode:<id7>' (# Alpha)\n  • BlockNode:<id14> — 'aperas://id/BlockNode:<id7>' (# Gamma)\n  • BlockNode:<id31> — 'aperas://id/BlockNode:<id7>' (<id31>)\n  Re-running the identical write has fixed this before; 'aperas check-links --repair' also re-resolves. See issues/linking.md.\n"
+  },
+  "tree in a view past a removed target": {
+    "stdout": "aperas://tree/cmd_demo/alpha.md\nArtifactNode:<id2>  [ArtifactNode]  alpha.md  ║  To [beta](aperas://id/ArtifactNode:<id5>) and [section](aperas://id/BlockNode:<id7>).\n│ BlockNode:<id3>  [heading]  # Alpha  ║  To [beta](aperas://id/ArtifactNode:<id5>) and [section](aperas://id/BlockNode:<id7>).\n│ │ BlockNode:<id4>  [heading]  ## Alpha Sec  ║  Alpha text.  [+2]\n│ │ BlockNode:<id3>:links:Link:<id19>  [Link]  → ArtifactNode:<id5>  beta.md  ║  Beta intro.\n│ │ │ aperas://tree/cmd_demo/beta.md\n│ │ │ BlockNode:<id6>  [heading]  # Beta  ║  Beta intro.  [+3]\n│ BlockNode:<id36>  [heading]  # NotYetWritten  (holder)\n",
+    "stderr": ""
+  },
+  "tree in a view past a removed target, shown": {
+    "stdout": "aperas://tree/cmd_demo/alpha.md\nArtifactNode:<id2>  [ArtifactNode]  alpha.md  ║  To [beta](aperas://id/ArtifactNode:<id5>) and [section](aperas://id/BlockNode:<id7>).\n│ BlockNode:<id3>  [heading]  # Alpha  ║  To [beta](aperas://id/ArtifactNode:<id5>) and [section](aperas://id/BlockNode:<id7>).\n│ │ BlockNode:<id4>  [heading]  ## Alpha Sec  ║  Alpha text.  [+2]\n│ │ BlockNode:<id3>:links:Link:<id19>  [Link]  → ArtifactNode:<id5>  beta.md  ║  Beta intro.\n│ │ │ aperas://tree/cmd_demo/beta.md\n│ │ │ BlockNode:<id6>  [heading]  # Beta  ║  Beta intro.  [+3]\n│ │ BlockNode:<id3>:links:Link:<id20>  [Link]  → BlockNode:<id7>  ## Beta Section  ║  Beta section text, changed.  (tombstoned)\n│ BlockNode:<id36>  [heading]  # NotYetWritten  (holder)\n",
+    "stderr": ""
+  },
+  "unfold peek of a link to a removed target": {
+    "stdout": "aperas://tree/cmd_demo/beta.md/--beta/---beta-section\nBlockNode:<id3>:links:Link:<id20>  [Link]  → BlockNode:<id7>\n│ BlockNode:<id7>  [heading]  ## Beta Section  ║  Beta section text, changed.  (tombstoned)\n",
+    "stderr": ""
+  },
+  "unfold peek of a link to a removed target, shown": {
+    "stdout": "aperas://tree/cmd_demo/beta.md/--beta/---beta-section\nBlockNode:<id3>:links:Link:<id20>  [Link]  → BlockNode:<id7>\n│ BlockNode:<id7>  [heading]  ## Beta Section  ║  Beta section text, changed.  (tombstoned)\n",
+    "stderr": ""
+  },
+  "unfold peek of a heading that links to a removed target": {
+    "stdout": "aperas://tree/cmd_demo/alpha.md/--alpha\nBlockNode:<id3>  [heading]  # Alpha  ║  To [beta](aperas://id/ArtifactNode:<id5>) and [section](aperas://id/BlockNode:<id7>).\n│ BlockNode:<id4>  [heading]  ## Alpha Sec  ║  Alpha text.  [+2]\n│ BlockNode:<id3>:links:Link:<id19>  [Link]  → ArtifactNode:<id5>  beta.md  ║  Beta intro.  [+1]\n",
+    "stderr": ""
+  },
+  "unfold peek of a heading that links to a removed target, shown": {
+    "stdout": "aperas://tree/cmd_demo/alpha.md/--alpha\nBlockNode:<id3>  [heading]  # Alpha  ║  To [beta](aperas://id/ArtifactNode:<id5>) and [section](aperas://id/BlockNode:<id7>).\n│ BlockNode:<id4>  [heading]  ## Alpha Sec  ║  Alpha text.  [+2]\n│ BlockNode:<id3>:links:Link:<id19>  [Link]  → ArtifactNode:<id5>  beta.md  ║  Beta intro.  [+1]\n│ BlockNode:<id3>:links:Link:<id20>  [Link]  → BlockNode:<id7>  ## Beta Section  ║  Beta section text, changed.  (tombstoned)\n",
+    "stderr": ""
+  },
+  "backlinks of a removed target": {
+    "stdout": "BlockNode:<id3>:links:Link:<id20>  [heading]  # Alpha\nBlockNode:<id14>:links:Link:<id21>  [heading]  # Gamma\nBlockNode:<id31>:links:Link:<id40>  [listItem]  <id31>\n",
+    "stderr": ""
+  },
+  "profile remove view": {
+    "stdout": "[aperas profile] Removed view 'v1'.\n",
+    "stderr": ""
+  },
+  "profile remove": {
+    "stdout": "[aperas profile] Removed 'p1' (and 0 view(s) it owned).\n",
+    "stderr": ""
+  },
+  "profile list after": {
+    "stdout": "[aperas profile] No profiles yet.\n",
+    "stderr": ""
+  }
+}

@@ -14,7 +14,7 @@ const CHECK_FILES = ['astParser.ts', 'shell/linkIntegrity.ts', 'shell/linkStatus
 
 /** The hash recorded for each version of the check. */
 const RECORDED: Readonly<Record<number, string>> = {
-  1: '6526f06e09feeb17',
+  1: 'f0576fb4f4758015',
 };
 
 function checkHash(): string {

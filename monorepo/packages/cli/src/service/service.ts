@@ -64,14 +64,14 @@ import { stampIfUnstamped } from '@aperas/core/storedShape';
 import { skippedDocuments } from '@aperas/core/shell/mirrorLoad';
 import { documentsText } from '@aperas/core/shell/mirrorFiles';
 import type { GraphName } from '@aperas/core/apeironNgn/interface';
-import type { GraphSettings } from '@aperas/core/graphConfig';
+import type { GraphSettings, ProjectConfig } from '@aperas/core/graphConfig';
 import { divergedFiles, stampBytes, stampOfFile, stampOfWrite, type Stamps } from './mirrorStamps';
 import { sweepTombstones, tombstoneVacuousContainers, wrap, type TreeNode } from '@aperas/core/shell/node';
 import { repairLinkIntegrity, startWriteWatch, countLiveBlocks, type WriteCheck } from '@aperas/core/shell/linkIntegrity';
 import { LinkStatus, type StampTable } from '@aperas/core/shell/linkStatus';
 import { graphStampOf, linkStatusPathOf, readLinkStatusFile, writeLinkStatusFile } from './linkStatusFile';
-import { defaultMirrorOf, graphSettingsOf, graphsOfProject, resolveEffectiveThreadSizeCap, resolveProjectConfig, resolveServiceSettings } from '@aperas/core/graphConfig';
-import { getRunDir, ensureRunDir, SOCKET_MODE, getLockPath, getSocketPath, markReady, clearLock, readLock, writeToken, resolveHttpPort, writeMirrorLock, mirrorLockStanding, mirrorLockStaleReason, clearMirrorLock, mirrorLockPath } from './serviceLock';
+import { defaultMirrorOf, graphSettingsOf, graphsOfProject, readProjectConfig, resolveEffectiveThreadSizeCap, resolveProjectConfig, resolveServiceSettings, type SearchMode } from '@aperas/core/graphConfig';
+import { getRunDir, ensureRunDir, SOCKET_MODE, getLockPath, getSocketPath, markReady, updateLockPairs, clearLock, readLock, writeToken, resolveHttpPort, writeMirrorLock, mirrorLockStanding, mirrorLockStaleReason, clearMirrorLock, mirrorLockPath } from './serviceLock';
 import { projectIdentityOf } from './serviceClient';
 import { PerfAccount, perfDirOf } from './perfAccount';
 import { OpTrace, type TraceIds } from './perfTrace';
@@ -79,7 +79,11 @@ import { computeCodeFingerprint } from './codeVersion';
 import { readCliVersion } from '../cliVersion';
 import { searchAnswer } from './searchAnswer';
 import { encodeMessage, decodeMessage, clientRefusal, CONFLICT_RESOLUTION_HINT, START_ANYWAY_ENV, PROTOCOL, STORED_SHAPE, SERVICE_OPS, type PingResult, type ServiceEnvelope, type ServiceIdentity, type ServiceRequest, type ServiceResponse } from './serviceProtocol';
-import { handleApiRoute, readRequestBody } from './apiRoutes';
+import { StringDecoder } from 'node:string_decoder';
+import { enterPathGraph } from '@aperas/core/shell/address';
+import { ApiError, serveApi, type ApiDeps, type ExecuteResult } from './httpApi';
+import { checkCreate, checkDrop, listGraphs, removeFromCatalog, writeNewGraph, type CatalogRequest } from './catalogApi';
+import { settingsRequest } from './settingsApi';
 import { checkAuth, allowedOrigins } from './listenerAuth';
 import { serveStatic } from './staticServe';
 
@@ -157,14 +161,14 @@ export function main(): void {
 
   // The one binding for this process's whole lifetime: the project config found from the caller's directory (for a spawned service, the `APERAS_CWD` the claimer set), read once.
   // Nothing here re-derives the working directory itself.
-  const project = resolveProjectConfig();
+  // It changes only when a graph is made or dropped through the API (`adoptProject`), which reads the config and the catalog again.
+  let project = resolveProjectConfig();
   const mirror = defaultMirrorOf(project);
   const contentDir = mirror.apeiron;
 
   // The account of the operations, the flushes and the passes over the whole graph (`perfAccount.ts`): counters in memory, shown by `aperas service status`, and the two files of the performance log in the cache directory.
-  // The detail file, `perf.jsonl`, is written when the setting `perfLog` of the config says so (`APERAS_PERF_LOG=1` or `0` overrides it); the summary file is always written. The event log below gets no line from it.
-  const perfEnv = process.env.APERAS_PERF_LOG;
-  const perf = new PerfAccount({ dir: perfDirOf(project.projectId), detail: perfEnv === '1' ? true : perfEnv === '0' ? false : project.perfLog === true });
+  // The detail file, `perf.jsonl`, is written when the setting `perfLog` of the config says so (the file of the API, then `APERAS_PERF_LOG=1` or `0`, then the config; `resolveServiceSettings`); the summary file is always written. The event log below gets no line from it.
+  const perf = new PerfAccount({ dir: perfDirOf(project.projectId), detail: resolveServiceSettings().perfLog.value });
   perf.trimSummary();
   /** Runs `fn`, gives its result, and counts the time it took as the pass `name` (also when it throws). */
   function timedPass<T>(name: string, fn: () => T, note?: string): T {
@@ -176,10 +180,12 @@ export function main(): void {
   // "Auth for the in-service listener") — fresh every service start, same as the socket itself.
   const httpToken = writeToken();
   const httpPort = resolveHttpPort();
+  const httpSettings = resolveServiceSettings();
+  const httpBind = httpSettings.httpBind.value;
 
   /** What this service says of itself, in its lock and to every ping: the project id and the real pairs of its mirrors, its version, its protocol and the fingerprint of its code. A client
    *  compares them with what it resolved and refuses another project or older code; this service refuses in turn a request without a matching identity (`handleConnection`). */
-  const identity: ServiceIdentity = { ...projectIdentityOf(project), version: readCliVersion(), protocol: PROTOCOL, storedShape: STORED_SHAPE, ops: [...SERVICE_OPS], codeFingerprint };
+  let identity: ServiceIdentity = { ...projectIdentityOf(project), version: readCliVersion(), protocol: PROTOCOL, storedShape: STORED_SHAPE, ops: [...SERVICE_OPS], codeFingerprint };
 
   /** Ends the start: the lock is cleared so that the client's wait ends at once and `aperas service start` can say why from the log; the mirror lock too, when this process wrote it. */
   const refuseToStart = (why: string): never => {
@@ -201,8 +207,9 @@ export function main(): void {
   // The settings of the graphs (directory and flush interval of each) are made from the records of the project, once, and used for every load of this process.
   // A hook of the tests: `APERAS_TEST_STATE_FLUSH_MS` shortens the interval of the two project graphs, the threads graph and the views graph, so that a case reaches their timer without waiting for 3 s.
   const stateFlushMs = Number(process.env.APERAS_TEST_STATE_FLUSH_MS);
-  const settings: readonly GraphSettings[] = graphSettingsOf(project)
+  const settingsOf = (of: ProjectConfig): readonly GraphSettings[] => graphSettingsOf(of)
     .map((g) => (g.role !== 'default' && g.role !== 'content' && Number.isFinite(stateFlushMs) && stateFlushMs > 0 ? { ...g, flushIntervalMs: stateFlushMs } : g));
+  let settings: readonly GraphSettings[] = settingsOf(project);
   logService(`[ApeironNgn service] Serving ${project.mirrors.length} content mirror(s): ${project.mirrors.map((m) => `${m.graphId}${m.graphId === project.defaultGraph ? ' (default)' : ''}: ${m.apeiron}`).join('; ')}; the project graphs: ${[project.threads, project.views].map((g) => `${g.graphId}${g.implicit ? ' (implicit)' : ''}: ${g.apeiron}`).join('; ')}.`);
   const legacyLeft = legacyWarning(project, legacyScript);
   if (legacyLeft !== null) logService(`[ApeironNgn service] ${legacyLeft}`);
@@ -299,12 +306,21 @@ export function main(): void {
     }
   };
   stampGraphs();
-  const tombstoneGraceSeconds = resolveServiceSettings().tombstoneGraceSeconds.value;
-  logService(`[ApeironNgn service] Tombstone window: ${tombstoneGraceSeconds} s.`);
-  const search = resolveServiceSettings().search.value;
-  logService(`[ApeironNgn service] Search: ${search}.`);
-  // Only a setting other than `off` loads the search module; with `off` nothing of search is evaluated, and no timer, queue or schema field exists for it.
-  if (search !== 'off') import('./searchModule').catch((e: unknown) => logService(`[ApeironNgn service] The search module did not load: ${e instanceof Error ? e.message : String(e)}`));
+  // The three settings the HTTP API may change at run time (`settingsApi.ts`) are read at the start and again at every `reload`, and nowhere between: a value set through the API applies at the next one.
+  let tombstoneGraceSeconds = 0;
+  let search: SearchMode = 'off';
+  const applyRuntimeSettings = (): void => {
+    const settings = resolveServiceSettings();
+    for (const warning of settings.warnings) logService(`[ApeironNgn service] Warning: ${warning}`);
+    tombstoneGraceSeconds = settings.tombstoneGraceSeconds.value;
+    logService(`[ApeironNgn service] Tombstone window: ${tombstoneGraceSeconds} s.`);
+    search = settings.search.value;
+    logService(`[ApeironNgn service] Search: ${search}.`);
+    // Only a setting other than `off` loads the search module; with `off` nothing of search is evaluated, and no timer, queue or schema field exists for it.
+    if (search !== 'off') import('./searchModule').catch((e: unknown) => logService(`[ApeironNgn service] The search module did not load: ${e instanceof Error ? e.message : String(e)}`));
+    if (perf.detailOn !== settings.perfLog.value) { perf.setDetail(settings.perfLog.value); logService(`[ApeironNgn service] Performance log detail: ${settings.perfLog.value ? 'on' : 'off'}.`); }
+  };
+  applyRuntimeSettings();
   const threadSizeCap = resolveEffectiveThreadSizeCap();
   logService(`[ApeironNgn service] Thread size cap: ${threadSizeCap} blocks.`);
 
@@ -560,7 +576,10 @@ export function main(): void {
     return timedPass('reload', () => reloadStoreRun(discard, anyway));
   }
 
-  function reloadStoreRun(discard: boolean, anyway: boolean): {
+  /** A reload that also changes the graphs the service serves: `project` is the config and catalog read again (a graph made or dropped through the API), and `afterFlush` runs once what is pending is written and before the files are read, where a drop asks the engine whether anything points into the graph. */
+  interface Rebuild { project: ProjectConfig; afterFlush?: () => void }
+
+  function reloadStoreRun(discard: boolean, anyway: boolean, next?: Rebuild): {
     recordCount: number;
     documentCount: number;
     prunedTombstones: number;
@@ -569,9 +588,19 @@ export function main(): void {
   } {
     let tombstoned = 0;
     let pruned = 0;
+    const target = next?.project ?? project;
+    const targetSettings = next === undefined ? settings : settingsOf(next.project);
     // A mirror whose stored shape is not this code's (a pull of unmigrated files) is not read, whatever `anyway` says; the graph in memory is kept.
-    const shapeWhy = storedShapeRefusal(graphsOfProject(project));
+    const shapeWhy = storedShapeRefusal(graphsOfProject(target));
     if (shapeWhy !== null) throw new Error(`Refusing to reload, the graph in memory is kept: ${shapeWhy}`);
+    // A graph the rebuild adds is not locked by another service (the lock beside a mirror, as at the start).
+    if (next !== undefined) {
+      for (const added of graphsOfProject(target).filter((g) => !graphsOfProject(project).some((o) => o.graphId === g.graphId))) {
+        const standing = mirrorLockStanding(added.apeiron);
+        if (standing.kind === 'held') throw new Error(`Refusing to rebuild, the graphs are kept: another service (pid ${standing.pid}, run directory ${standing.runDir}) serves the mirror ${added.graphId} (${added.apeiron}).`);
+      }
+    }
+    applyRuntimeSettings();
     if (!discard) {
       // Mark-and-sweep tombstone GC (Aperas-apeironngn-design.md §5) — run here, not discarded:
       // this is exactly the "next service startup/reload" boundary the design settled on, and
@@ -581,8 +610,9 @@ export function main(): void {
       ({ tombstoned, pruned } = sweeps());
       flushAll();
     }
+    next?.afterFlush?.();
     // What is on disk is read after the flush; with `discard` it is read before the pending changes are given up, so that a load that cannot be accepted leaves them.
-    const result = timedPass('load', () => openDb(contentDir, settings, project.configPath), 'reload');
+    const result = timedPass('load', () => openDb(contentDir, targetSettings, target.configPath), next === undefined ? 'reload' : 'rebuild');
     const refusal = loadRefusal(result.load);
     if (refusal !== undefined && !anyway) {
       closeDb(result.db);
@@ -602,6 +632,7 @@ export function main(): void {
     liveCounts = new LiveBlockCounts(store);
     const freed = closeDb(old);
     stampGraphs();
+    if (next !== undefined) adoptProject(next.project, targetSettings);
     acceptLoad(result, false);
     const records = result.load.documents + result.load.embedded;
     const gcParts: string[] = [];
@@ -633,6 +664,73 @@ export function main(): void {
     return { clobbered: true, prunedTombstones: pruned, tombstonedContainers: tombstoned };
   }
 
+  /** Makes `next` the project this service serves, once its store is in place: the settings and the identity (and the pairs of the lock of the run directory, which clients compare), the lock beside each mirror that came and the one beside each that went, the standing
+   *  conflict and stamps of a graph that went, and the flush timers, one for each graph at its interval. */
+  function adoptProject(next: ProjectConfig, nextSettings: readonly GraphSettings[]): void {
+    const before = graphsOfProject(project);
+    const after = graphsOfProject(next);
+    project = next;
+    settings = nextSettings;
+    identity = { ...identity, ...projectIdentityOf(next) };
+    for (const gone of before.filter((g) => !after.some((n) => n.graphId === g.graphId))) clearMirrorLock(gone.apeiron);
+    for (const came of after.filter((g) => !before.some((o) => o.graphId === g.graphId))) writeMirrorLock(came.apeiron);
+    for (const graph of [...stamps.keys()]) if (!store.graphs.includes(graph)) { stamps.delete(graph); conflicts.delete(graph); }
+    for (const timer of flushTimers) clearInterval(timer);
+    flushTimers = startFlushTimers();
+    updateLockPairs(identity.pairs);
+    logService(`[ApeironNgn service] Flush intervals: ${settings.map((g) => `${g.graph} ${g.flushIntervalMs} ms`).join(', ')}.`);
+    logService(`[ApeironNgn service] Serving ${project.mirrors.length} content mirror(s): ${project.mirrors.map((m) => `${m.graphId}${m.graphId === project.defaultGraph ? ' (default)' : ''}: ${m.apeiron}`).join('; ')}.`);
+  }
+
+  /** The graph made through the API, in the queue's slot (`ApiDeps.catalog`): the checks, the mirror and the record of it in the catalog, then the rebuild of the store, identity, timers and locks from the files read again. A refusal at any step puts the files back as they were. */
+  function createGraph(graphId: string): unknown {
+    checkCreate(project, graphId);
+    const undo = writeNewGraph(project, graphId);
+    try {
+      reloadStoreRun(false, false, { project: readProjectConfig(project.configPath) });
+    } catch (err) {
+      undo();
+      throw err;
+    }
+    logService(`[ApeironNgn service] Graph ${graphId} created through the API.`);
+    return listGraphs(project).graphs.find((g) => g.graphId === graphId);
+  }
+
+  /** The graph dropped through the API (the rules are in `catalogApi.ts`): what is pending is flushed, the engine is asked to drop it from the store in memory, which it refuses while any other graph points into it (409 `graph_in_use`, and nothing is changed), the record leaves the catalog, and the store, identity, timers and locks are
+   *  rebuilt without it. No file is deleted. A refusal after the engine dropped the graph reads the store again from the files, which hold it. */
+  function dropGraph(graphId: string): unknown {
+    checkDrop(project, graphId);
+    const undo = removeFromCatalog(project, graphId);
+    let dropped = false;
+    try {
+      reloadStoreRun(false, false, {
+        project: readProjectConfig(project.configPath),
+        afterFlush: () => {
+          settleLinkStatus();
+          try { store.engine.dropGraph(graphId); } catch (err: any) { throw new ApiError(409, 'graph_in_use', `The graph ${JSON.stringify(graphId)} cannot be dropped: ${err?.message ?? err}. Nothing was changed.`); }
+          dropped = true;
+        },
+      });
+    } catch (err) {
+      undo();
+      if (dropped) {
+        try { reloadStoreRun(true, false); } catch (again: any) { logService(`[ApeironNgn service] ERROR: the store could not be read again after a drop of ${graphId} was refused: ${again?.message ?? again}. Restart the service.`); }
+      }
+      throw err;
+    }
+    logService(`[ApeironNgn service] Graph ${graphId} dropped through the API; its files are left where they are.`);
+    return { graphId, dropped: true, filesKept: true };
+  }
+
+  async function catalogRequest(request: CatalogRequest): Promise<unknown> {
+    try {
+      if (request.method === 'list') return listGraphs(project);
+      return request.method === 'create' ? createGraph(request.graphId) : dropGraph(request.graphId);
+    } finally {
+      resetIdleTimer();
+    }
+  }
+
   let idleTimer: NodeJS.Timeout;
   function resetIdleTimer(): void {
     clearTimeout(idleTimer);
@@ -644,11 +742,12 @@ export function main(): void {
   // foreground/debug run at least shows it, instead of a silently-stuck written flag retrying every
   // interval forever. An explicit `--flush`/`--reload`/`--discard` from a CLI command always
   // surfaces the same error normally through the request/response path regardless.
-  const flushTimers = settings.map(({ graph, flushIntervalMs }) =>
+  const startFlushTimers = (): NodeJS.Timeout[] => settings.map(({ graph, flushIntervalMs }) =>
     setInterval(() => {
       enqueue(() => flushGraph(graph)).catch((err) => logService(`[ApeironNgn service] Timed flush of ${graph}: ${err.message}`));
     }, flushIntervalMs)
   );
+  let flushTimers = startFlushTimers();
 
   // The performance log: the lines held in memory are written on the flush interval of the default mirror, and one line of the summary is closed every minute (`APERAS_TEST_PERF_MINUTE_MS` shortens the minute for the tests).
   const perfDrainMs = settings.find((g) => g.role === 'default')?.flushIntervalMs ?? 10_000;
@@ -874,42 +973,97 @@ export function main(): void {
     }
   }
 
-  function handleConnection(socket: Socket): void {
-    // Decoded by the socket, which holds the bytes of a character cut between two chunks until the rest arrives (a request over one chunk, about 64 KiB, would otherwise reach the graph with U+FFFD for each half).
-    socket.setEncoding('utf8');
-    let buffer = '';
-    socket.on('data', (chunk: string) => {
-      buffer += chunk;
-      const idx = buffer.indexOf('\n');
-      if (idx === -1) return;
-      const line = buffer.slice(0, idx);
-      buffer = '';
-      enqueue(async (): Promise<ServiceResponse> => {
-        try {
-          const req = decodeMessage<ServiceEnvelope>(line);
-          // The handshake on the service's side: a request of older code (no identity), of another protocol or of another graph is not run. The answer carries this service's
-          // identity, so that the client can name both graphs. The in-service HTTP listener does not pass here: its token and port bind it to this service already.
-          const why = clientRefusal(req.client, identity);
-          if (why !== null) return { ok: false, error: `protocol error: ${why}`, refused: 'protocol', service: identity };
-          const result = await handle(req);
-          resetIdleTimer();
-          // Attached regardless of `req.op` — see `standingConflict`'s own doc
-          // comment for why this can't wait for a `flush`/`reload` call to surface it.
-          const conflict = standingConflict();
-          return {
-            ok: true,
-            result,
-            ...(conflict ? { conflict } : {}),
-            ...(linkWarning ? { linkWarning } : {}),
-          };
-        } catch (err: any) {
-          resetIdleTimer();
-          return { ok: false, error: err.message || String(err) };
-        }
-      }).then((response) => socket.end(encodeMessage(response))).catch(() => socket.destroy());
+  /** One NDJSON request of the Node CLI, whole: the answer to a line, through the queue. */
+  function answerLine(line: string): Promise<ServiceResponse> {
+    return enqueue(async (): Promise<ServiceResponse> => {
+      try {
+        const req = decodeMessage<ServiceEnvelope>(line);
+        // The handshake on the service's side: a request of older code (no identity), of another protocol or of another graph is not run. The answer carries this service's
+        // identity, so that the client can name both graphs. The in-service HTTP listener does not pass here: its token and port bind it to this service already.
+        const why = clientRefusal(req.client, identity);
+        if (why !== null) return { ok: false, error: `protocol error: ${why}`, refused: 'protocol', service: identity };
+        const result = await handle(req);
+        resetIdleTimer();
+        // Attached regardless of `req.op` — see `standingConflict`'s own doc
+        // comment for why this can't wait for a `flush`/`reload` call to surface it.
+        const conflict = standingConflict();
+        return {
+          ok: true,
+          result,
+          ...(conflict ? { conflict } : {}),
+          ...(linkWarning ? { linkWarning } : {}),
+        };
+      } catch (err: any) {
+        resetIdleTimer();
+        return { ok: false, error: err.message || String(err) };
+      }
     });
-    socket.on('error', () => {});
   }
+
+  /** The socket speaks two protocols, told apart by the first byte of what a connection sends (design/packaging.md, "One handler, two doors"): `{` is the NDJSON of the Node CLI, one request on a line, and anything else
+   *  (the method of an HTTP request) is handed to the HTTP server of the socket, with the bytes already read put back. The permissions of the socket are the guard of both, and both hold the backend scope. */
+  function handleConnection(socket: Socket): void {
+    socket.on('error', () => {});
+    socket.once('data', (first: Buffer) => {
+      if (first[0] !== 0x7b) {
+        socket.pause();
+        socket.unshift(first);
+        socketHttp.emit('connection', socket);
+        socket.resume();
+        return;
+      }
+      // Decoded by a decoder that holds the bytes of a character cut between two chunks until the rest arrives (a request over one chunk, about 64 KiB, would otherwise reach the graph with U+FFFD for each half).
+      const decoder = new StringDecoder('utf8');
+      let buffer = '';
+      let taken = false;
+      const take = (chunk: Buffer): void => {
+        if (taken) return;
+        buffer += decoder.write(chunk);
+        const idx = buffer.indexOf('\n');
+        if (idx === -1) return;
+        taken = true;
+        const line = buffer.slice(0, idx);
+        buffer = '';
+        answerLine(line).then((response) => socket.end(encodeMessage(response))).catch(() => socket.destroy());
+      };
+      socket.on('data', take);
+      take(first);
+    });
+  }
+
+  /** What the HTTP API needs of this service (`httpApi.ts`): the queue, the scope of paths to a graph, the idle timer, and the standing conflict and link warning that ride on every answer. */
+  let serviceReady = false;
+  const apiDeps: ApiDeps = {
+    projectId: identity.projectId,
+    defaultGraph: project.defaultGraph,
+    get graphIds() { return project.mirrors.map((m) => m.graphId); },
+    token: httpToken,
+    secret: httpSettings.httpSecret.value,
+    port: httpPort,
+    bind: httpBind,
+    bodyLimitBytes: Math.floor(httpSettings.httpBodyLimitMb.value * 1024 * 1024),
+    queueWaitMs: Math.round(httpSettings.httpQueueWaitSeconds.value * 1000),
+    bodyWaitMs: Math.round(httpSettings.httpBodyWaitSeconds.value * 1000),
+    ready: () => serviceReady,
+    enqueue,
+    async settings(body: Record<string, unknown>): Promise<unknown> {
+      try { return settingsRequest(project.configPath, body); } finally { resetIdleTimer(); }
+    },
+    catalog: catalogRequest,
+    async execute(req: ServiceRequest, graph: string): Promise<ExecuteResult> {
+      const db = store;
+      const leave = enterPathGraph(db, graph);
+      try {
+        const result = await handle(req);
+        const conflict = standingConflict();
+        return { result, ...(conflict ? { conflict } : {}), ...(linkWarning ? { linkWarning } : {}) };
+      } finally {
+        leave();
+        resetIdleTimer();
+      }
+    },
+  };
+  const socketHttp = createHttpServer((req, res) => { serveApi(req, res, apiDeps, 'socket').catch(() => res.destroy()); });
 
   const server = createServer(handleConnection);
   server.on('error', (err) => {
@@ -919,10 +1073,8 @@ export function main(): void {
 
   // The production HTTP+auth listener (discussion/webapp.md's "Transport"/"Auth for the in-service
   // listener") — an addition beside the unix socket above, never a replacement for it: CLI callers
-  // keep using the socket exactly as they do today. In-process, so `/api/*` calls `handle()`
-  // directly rather than round-tripping through the socket the way a separate process (the old dev
-  // bridge) has to. Reachable, in principle, by any page open in the user's browser the moment it
-  // binds a TCP port — the auth checks below (`listenerAuth.ts`) are what keep that safe, not the
+  // keep using the socket exactly as they do today. The v1 API runs in-process, through the queue.
+  // Reachable, in principle, by any page open in the user's browser the moment it binds a TCP port — the auth checks below (`listenerAuth.ts`) are what keep that safe, not the
   // network.
   const webRoot = resolveWebRoot();
   const httpServer = createHttpServer(async (req, res) => {
@@ -943,11 +1095,16 @@ export function main(): void {
       return;
     }
 
-    const isApi = url.pathname.startsWith('/api/');
+    // The v1 API (`httpApi.ts`) checks the credential and its scope itself, on every call.
+    if (url.pathname === '/v1' || url.pathname.startsWith('/v1/')) {
+      await serveApi(req, res, apiDeps, 'tcp').catch(() => res.destroy());
+      return;
+    }
+
+    // The page and its assets: the `Host` and `Origin` checks apply, and no token (the page is what hands it out).
     const auth = checkAuth(
-      { host: req.headers.host, origin, 'x-aperas-token': req.headers['x-aperas-token'] as string | undefined },
-      { token: httpToken, port: httpPort },
-      isApi,
+      { host: req.headers.host, origin },
+      { port: httpPort, bind: httpBind },
     );
     if (!auth.ok) {
       res.statusCode = auth.status;
@@ -955,21 +1112,8 @@ export function main(): void {
       res.end(JSON.stringify({ error: auth.error }));
       return;
     }
-    if (origin) res.setHeader('access-control-allow-origin', origin); // same-origin calls never need this; kept for symmetry with the preflight above
 
-    if (isApi) {
-      const { status, body } = await handleApiRoute(
-        url.pathname, url.searchParams, req.method ?? 'GET',
-        () => readRequestBody(req),
-        (r) => handle(r),
-      );
-      res.statusCode = status;
-      res.setHeader('content-type', 'application/json');
-      res.end(JSON.stringify(body));
-      return;
-    }
-
-    const asset = await serveStatic(webRoot, url.pathname, httpToken);
+    const asset = await serveStatic(webRoot, url.pathname, { projectId: project.projectId, graphId: project.defaultGraph, name: project.name, token: httpToken });
     if (!asset) {
       res.statusCode = 404;
       res.end('Not found');
@@ -982,7 +1126,7 @@ export function main(): void {
   let httpListening = false;
   httpServer.on('error', (err: NodeJS.ErrnoException) => {
     // A port that cannot be bound ends the start like any other refusal: the reason goes to the log, the lock this start claimed is cleared, and `aperas service start` says why.
-    if (!httpListening) refuseToStart(`the HTTP port ${httpPort} (127.0.0.1) could not be bound: ${err.code ?? 'error'} ${err.message}`);
+    if (!httpListening) refuseToStart(`the HTTP port ${httpPort} (${httpBind}) could not be bound: ${err.code ?? 'error'} ${err.message}`);
     logService(`[ApeironNgn service] HTTP listener error: ${err.message}`);
     process.exit(1);
   });
@@ -996,7 +1140,7 @@ export function main(): void {
   // The lock is the claim (made by the starting CLI before this process exists). The sweep comes before the socket because it holds the event loop for seconds on a large mirror: a socket bound
   // before it would accept a ping that is answered only when the sweep ends, and a lock marked `ready` before it would say `ready` while the service does not answer. So the lock says `starting`
   // during the sweep (a client waits, with "Still starting"), and `ready` only when the socket is bound and a request is answered at once; the lock is truthful. All the other binds take milliseconds.
-  httpServer.listen(httpPort, '127.0.0.1', () => {
+  httpServer.listen(httpPort, httpBind, () => {
     httpListening = true;
     try {
       startupSweep();
@@ -1040,6 +1184,7 @@ export function main(): void {
 
   function onReady(): void {
     perf.pass('start', process.uptime() * 1000, 'from the start of the process to ready');
+    serviceReady = true;
     markReady(identity.projectId, identity.pairs, httpPort);
     resetIdleTimer();
   }

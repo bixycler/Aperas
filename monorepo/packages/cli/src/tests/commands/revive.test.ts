@@ -5,7 +5,6 @@ import { describe, test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { runRemove } from '../../kgRemove';
 import { runRevive } from '../../kgRevive';
-import { runInsert } from '../../kgInsert';
 import { runShow } from '../../kgShow';
 import { dumpMirror } from '@aperas/core/shell/mirrorDump';
 import { loadMirror } from '@aperas/core/shell/mirrorLoad';
@@ -14,6 +13,7 @@ import { wrap, type BlockNode } from '@aperas/core/shell/node';
 import { makeFixtureStore, type FixtureStore } from '../support/fixture.ts';
 import { buildCorpus, idOf, type Corpus } from '../support/commandsCorpus.ts';
 import { newEngine } from '../support/mirrorFixture.ts';
+import { runInsertText } from '../support/cliText.ts';
 
 const refuses = (fn: () => unknown, message: RegExp): void => assert.throws(fn, (e: unknown) => e instanceof Error && message.test(e.message), `expected a refusal matching ${message}`);
 
@@ -44,7 +44,7 @@ describe('revive', () => {
   });
 
   test('only the block returns: the blocks it held stay tombstones, and each is revived on its own once its container is live', () => {
-    runInsert(fx.store, { path: c.betaOther, markdown: '### Deep\n\nDeep text.\n' });
+    runInsertText(fx.store, { path: c.betaOther, markdown: '### Deep\n\nDeep text.\n' });
     const deep = idOf(fx, 'cmd_demo/beta.md/Beta/Other/Deep');
     assert.deepEqual(liveKids(c.betaOther), [deep]);
     runRemove(fx.store, { path: c.betaOther });
@@ -118,7 +118,7 @@ describe('revive', () => {
 
     test('a block that would take the path of a live block', () => {
       runRemove(fx.store, { path: c.itemOne });
-      runInsert(fx.store, { path: c.dup, markdown: '## Item One\n\nA new one.\n' });
+      runInsertText(fx.store, { path: c.dup, markdown: '## Item One\n\nA new one.\n' });
       refuses(() => runRevive(fx.store, { path: c.itemOne }), /path|slug|collid|already/i);
       assert.ok(!isLive(c.itemOne), 'a refusal changes nothing');
       assert.equal(typeof runShow(fx.store, c.itemOne).formerParent, 'string');

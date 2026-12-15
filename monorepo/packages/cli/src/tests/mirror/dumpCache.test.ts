@@ -10,12 +10,12 @@ import { createEngine } from '@aperas/core/apeironNgn/engine';
 import { APERAS_SCHEMA } from '@aperas/core/shell/aperasSchema';
 import { DEFAULT_GRAPH } from '@aperas/core/apeironNgn/interface';
 import { sweepTombstones, tombstoneVacuousContainers } from '@aperas/core/shell/node';
-import { runInsert } from '../../kgInsert';
 import { runUpdate } from '../../kgUpdate';
 import { runRemove } from '../../kgRemove';
 import { runUnfoldOp } from '../../kgUnfold';
 import { makeFixtureStore, type FixtureStore } from '../support/fixture.ts';
 import { buildCorpus, ingestThreadDocument, type Corpus } from '../support/commandsCorpus.ts';
+import { runInsertText } from '../support/cliText.ts';
 
 describe('the cache of serialized documents gives the bytes of the full dump', () => {
   let fx: FixtureStore;
@@ -50,10 +50,10 @@ describe('the cache of serialized documents gives the bytes of the full dump', (
   });
 
   test('after an insert of a subtree, a move and the removal of a subtree, and after the sweeps', () => {
-    runInsert(fx.store, { path: c.alpha, markdown: `- **Cached**: x\n  - a [b](aperas://id/${c.betaArt})\n  - c\n`, after: c.alphaSec });
+    runInsertText(fx.store, { path: c.alpha, markdown: `- **Cached**: x\n  - a [b](aperas://id/${c.betaArt})\n  - c\n`, after: c.alphaSec });
     sameAsDump('insert');
     const inserted = children(c.alpha).at(-1)!;
-    runInsert(fx.store, { path: inserted, before: c.alphaSec });
+    runInsertText(fx.store, { path: inserted, before: c.alphaSec });
     sameAsDump('move');
     runRemove(fx.store, { path: inserted });
     sameAsDump('remove');
@@ -63,7 +63,7 @@ describe('the cache of serialized documents gives the bytes of the full dump', (
   });
 
   test('after writes of the threads graph and of the views graph', () => {
-    runInsert(fx.store, { path: thread, markdown: '## Cached Heading\n' });
+    runInsertText(fx.store, { path: thread, markdown: '## Cached Heading\n' });
     sameAsDump('thread insert');
     runUnfoldOp(fx.store, { op: 'unfold', ref: c.alphaArt, showTombstoned: false, flush: false, reload: false } as never);
     sameAsDump('unfold into a view');
@@ -89,7 +89,7 @@ describe('the cache of serialized documents gives the bytes of the full dump', (
 
   test('two writes between reads, and a read of one graph that leaves the changes of another for later', () => {
     runUpdate(fx.store, { path: 'Item One', base: c.dup, markdown: 'One, again.', textOnly: true });
-    runInsert(fx.store, { path: thread, markdown: '## Later Heading\n' });
+    runInsertText(fx.store, { path: thread, markdown: '## Later Heading\n' });
     const main = fx.store.mapping.find((m) => m.graph === fx.store.defaultGraph && m.kind === 'BlockNode')!;
     assert.equal(cache.text(main.graph, main.kind), dumpText(fx.store.engine, main.graph, main.kind));
     runUpdate(fx.store, { path: 'Item One', base: c.dup, markdown: 'One, a third time.', textOnly: true });

@@ -7,16 +7,14 @@
 // `moveIntoOwnSubtree.repro.ts`. The cases share one store and run in order. The store is reached through `fx.store`, `wrap` and the `runX` functions only.
 import { describe, test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { runInsert } from '../../kgInsert';
 import { runUpdate } from '../../kgUpdate';
 import { runRetype } from '../../kgRetype';
-import { runResolve } from '../../kgResolve';
 import { runIngest } from '../../kgIngest';
 import { runRemove } from '../../kgRemove';
 import { runShow } from '../../kgShow';
-import { runTree } from '../../kgTree';
 import { makeFixtureStore, type FixtureStore } from '../support/fixture.ts';
 import { buildCorpus, idOf, linkIdsOf, linkTargetOf, parseTree, writeArtifact, type Corpus } from '../support/commandsCorpus.ts';
+import { runInsertText, runResolveText, runTreeText } from '../support/cliText.ts';
 
 const sorted = (xs: readonly string[]): string[] => [...xs].sort();
 const refuses = (fn: () => unknown, message: RegExp): void => assert.throws(fn, (e: unknown) => e instanceof Error && message.test(e.message), `expected a refusal matching ${message}`);
@@ -41,10 +39,10 @@ describe('insert, update and retype', () => {
   after(() => fx.cleanup());
 
   /** The ids of the children of a node in the rendered tree, in order. */
-  const kids = (ref: string): string[] => parseTree(runTree(fx.store, { pathArg: ref, noHolders: false, showTombstoned: false }) as string[]).filter((e) => e.depth === 1).map((e) => e.id);
+  const kids = (ref: string): string[] => parseTree(runTreeText(fx.store, { pathArg: ref, noHolders: false, showTombstoned: false }) as string[]).filter((e) => e.depth === 1).map((e) => e.id);
   /** The whole rendered tree, to see that a refused call changed nothing. */
-  const snapshot = (): string[] => runTree(fx.store, { pathArg: '.', noHolders: false, showTombstoned: false }) as string[];
-  const entry = (ref: string, id: string) => parseTree(runTree(fx.store, { pathArg: ref, noHolders: false, showTombstoned: false }) as string[]).find((e) => e.id === id);
+  const snapshot = (): string[] => runTreeText(fx.store, { pathArg: '.', noHolders: false, showTombstoned: false }) as string[];
+  const entry = (ref: string, id: string) => parseTree(runTreeText(fx.store, { pathArg: ref, noHolders: false, showTombstoned: false }) as string[]).find((e) => e.id === id);
   const stored = (id: string) => runShow(fx.store, id) as { title?: string; text?: string; type?: string; parent?: string; children?: string[]; props?: Array<{ key: string; value: string }>; tombstonedAt?: string };
   const propOf = (id: string, key: string): string | undefined => stored(id).props?.find((p) => p.key === key)?.value;
   const refusedLeavesTree = (fn: () => unknown, message: RegExp): void => {
@@ -59,7 +57,7 @@ describe('insert, update and retype', () => {
     let half = '';
 
     test('a piped block is appended as the last child of the parent', () => {
-      const r = runInsert(fx.store, { path: 'cmd_demo/dup.md/Dup', markdown: '## Item Three\n\nThree.\n' });
+      const r = runInsertText(fx.store, { path: 'cmd_demo/dup.md/Dup', markdown: '## Item Three\n\nThree.\n' });
       assert.equal(r.lines.length, 1);
       three = createdIdOf(r.lines[0]);
       assert.ok(three.startsWith('BlockNode:'), three);
@@ -71,21 +69,21 @@ describe('insert, update and retype', () => {
     });
 
     test('--before and --after an anchor place the block next to it', () => {
-      zero = createdIdOf(runInsert(fx.store, { path: 'cmd_demo/dup.md/Dup', markdown: '## Item Zero\n\nZero.\n', before: c.itemOne }).lines[0]);
-      half = createdIdOf(runInsert(fx.store, { path: 'cmd_demo/dup.md/Dup', markdown: '## Item Half\n\nHalf.\n', after: c.itemOne }).lines[0]);
+      zero = createdIdOf(runInsertText(fx.store, { path: 'cmd_demo/dup.md/Dup', markdown: '## Item Zero\n\nZero.\n', before: c.itemOne }).lines[0]);
+      half = createdIdOf(runInsertText(fx.store, { path: 'cmd_demo/dup.md/Dup', markdown: '## Item Half\n\nHalf.\n', after: c.itemOne }).lines[0]);
       assert.deepEqual(kids('cmd_demo/dup.md/Dup'), [zero, c.itemOne, half, c.itemTwo, three]);
     });
 
     test('a path, a bare code or a full id names the parent and the anchor alike', () => {
-      const viaCode = createdIdOf(runInsert(fx.store, { path: bare(c.dup), markdown: '## Via Code\n', after: bare(c.itemTwo) }).lines[0]);
-      const viaPath = createdIdOf(runInsert(fx.store, { path: `aperas://id/${c.dup}`, markdown: '## Via Path\n', after: 'cmd_demo/dup.md/Dup/Via-Code' }).lines[0]);
+      const viaCode = createdIdOf(runInsertText(fx.store, { path: bare(c.dup), markdown: '## Via Code\n', after: bare(c.itemTwo) }).lines[0]);
+      const viaPath = createdIdOf(runInsertText(fx.store, { path: `aperas://id/${c.dup}`, markdown: '## Via Path\n', after: 'cmd_demo/dup.md/Dup/Via-Code' }).lines[0]);
       assert.deepEqual(kids('cmd_demo/dup.md/Dup'), [zero, c.itemOne, half, c.itemTwo, viaCode, viaPath, three]);
     });
 
     test('several blocks in one piped document are all created, in order, after or before the anchor', () => {
-      const after = runInsert(fx.store, { path: 'cmd_demo/mv.md/Mv', markdown: '## M1\n\n## M2\n', after: idOf(fx, 'cmd_demo/mv.md/Mv/A') }).lines.map(createdIdOf);
+      const after = runInsertText(fx.store, { path: 'cmd_demo/mv.md/Mv', markdown: '## M1\n\n## M2\n', after: idOf(fx, 'cmd_demo/mv.md/Mv/A') }).lines.map(createdIdOf);
       assert.equal(after.length, 2);
-      const before = runInsert(fx.store, { path: 'cmd_demo/mv.md/Mv', markdown: '## N1\n\n## N2\n', before: idOf(fx, 'cmd_demo/mv.md/Mv/B') }).lines.map(createdIdOf);
+      const before = runInsertText(fx.store, { path: 'cmd_demo/mv.md/Mv', markdown: '## N1\n\n## N2\n', before: idOf(fx, 'cmd_demo/mv.md/Mv/B') }).lines.map(createdIdOf);
       const a = idOf(fx, 'cmd_demo/mv.md/Mv/A');
       const b = idOf(fx, 'cmd_demo/mv.md/Mv/B');
       const cc = idOf(fx, 'cmd_demo/mv.md/Mv/C');
@@ -97,20 +95,20 @@ describe('insert, update and retype', () => {
     });
 
     test('a block can be created under an artifact, as its last child', () => {
-      const id = createdIdOf(runInsert(fx.store, { path: 'cmd_demo/fm.md', markdown: '# Second Top\n\nBody.\n' }).lines[0]);
+      const id = createdIdOf(runInsertText(fx.store, { path: 'cmd_demo/fm.md', markdown: '# Second Top\n\nBody.\n' }).lines[0]);
       const k = kids('cmd_demo/fm.md');
       assert.equal(k[k.length - 1], id);
       assert.equal(k.length, 2);
     });
 
     test('a nested piped document brings its children with it', () => {
-      const id = createdIdOf(runInsert(fx.store, { path: 'cmd_demo/fm.md/Fm', markdown: '## Parent\n\n### Child\n\nChild text.\n' }).lines[0]);
+      const id = createdIdOf(runInsertText(fx.store, { path: 'cmd_demo/fm.md/Fm', markdown: '## Parent\n\n### Child\n\nChild text.\n' }).lines[0]);
       assert.equal(kids(id).length, 1);
       assert.equal(stored(kids(id)[0]).text, 'Child text.');
     });
 
     test('links in the piped text are resolved, and a link to a title with no node makes a placeholder', () => {
-      const r = runInsert(fx.store, { path: 'cmd_demo/fm.md/Fm', markdown: `## Linked\n\nSee [section]([[${bare(c.betaSec)}]]) and [later]([[NotYetThere]]).\n` });
+      const r = runInsertText(fx.store, { path: 'cmd_demo/fm.md/Fm', markdown: `## Linked\n\nSee [section]([[${bare(c.betaSec)}]]) and [later]([[NotYetThere]]).\n` });
       const id = createdIdOf(r.lines[0]);
       assert.equal(r.linkResolution!.resolved, 2);
       assert.equal(r.linkResolution!.dangling, 0);
@@ -125,31 +123,31 @@ describe('insert, update and retype', () => {
 
     test('a lone list item landing after a run continues it; a wrong number in an ordered run is refused', () => {
       const bullets = idOf(fx, 'cmd_demo/lists.md/Lists/Bullets');
-      const three = createdIdOf(runInsert(fx.store, { path: bullets, markdown: '- three\n' }).lines[0]);
+      const three = createdIdOf(runInsertText(fx.store, { path: bullets, markdown: '- three\n' }).lines[0]);
       assert.equal(propOf(three, 'orderedList'), undefined, 'a continuation carries no run props of its own');
       assert.equal(propOf(kids(bullets)[0], 'orderedList'), 'false', 'the leader of the run has them');
       assert.equal(kids(bullets).length, 3);
 
       const numbered = idOf(fx, 'cmd_demo/lists.md/Lists/Numbered');
-      refusedLeavesTree(() => runInsert(fx.store, { path: numbered, markdown: '5. five\n' }), /expected item number 3 \(continuing the existing run\) — got 5/);
-      const third = createdIdOf(runInsert(fx.store, { path: numbered, markdown: '3. third\n' }).lines[0]);
+      refusedLeavesTree(() => runInsertText(fx.store, { path: numbered, markdown: '5. five\n' }), /expected item number 3 \(continuing the existing run\) — got 5/);
+      const third = createdIdOf(runInsertText(fx.store, { path: numbered, markdown: '3. third\n' }).lines[0]);
       assert.equal(propOf(third, 'orderedList'), undefined);
       assert.equal(stored(third).text, 'third');
       assert.equal(kids(numbered).length, 3);
     });
 
     test('refused: a second anchor flag, an anchor that is not a child of the parent, an anchor that resolves to nothing, nothing piped, a parent that is not a block', () => {
-      refusedLeavesTree(() => runInsert(fx.store, { path: 'cmd_demo/dup.md/Dup', markdown: '## X\n', after: c.itemOne, before: c.itemTwo }), /--after and --before are mutually exclusive/);
-      refusedLeavesTree(() => runInsert(fx.store, { path: 'cmd_demo/dup.md/Dup', markdown: '## X\n', after: 'cmd_demo/nothing' }), /Anchor 'cmd_demo\/nothing' isn't a tracked/);
-      refusedLeavesTree(() => runInsert(fx.store, { path: 'cmd_demo/dup.md/Dup', markdown: '## X\n', after: c.alphaSec }), /is not a child of/);
-      refusedLeavesTree(() => runInsert(fx.store, { path: 'cmd_demo/dup.md/Dup', markdown: '\n' }), /Piped markdown produced no content to insert/);
-      refusedLeavesTree(() => runInsert(fx.store, { path: 'cmd_demo/nothing', markdown: '## X\n' }), NOT_TRACKED);
-      refusedLeavesTree(() => runInsert(fx.store, { path: c.alphaLinkToBeta, markdown: '## X\n' }), /isn't a valid parent to create under/);
+      refusedLeavesTree(() => runInsertText(fx.store, { path: 'cmd_demo/dup.md/Dup', markdown: '## X\n', after: c.itemOne, before: c.itemTwo }), /--after and --before are mutually exclusive/);
+      refusedLeavesTree(() => runInsertText(fx.store, { path: 'cmd_demo/dup.md/Dup', markdown: '## X\n', after: 'cmd_demo/nothing' }), /Anchor 'cmd_demo\/nothing' isn't a tracked/);
+      refusedLeavesTree(() => runInsertText(fx.store, { path: 'cmd_demo/dup.md/Dup', markdown: '## X\n', after: c.alphaSec }), /is not a child of/);
+      refusedLeavesTree(() => runInsertText(fx.store, { path: 'cmd_demo/dup.md/Dup', markdown: '\n' }), /Piped markdown produced no content to insert/);
+      refusedLeavesTree(() => runInsertText(fx.store, { path: 'cmd_demo/nothing', markdown: '## X\n' }), NOT_TRACKED);
+      refusedLeavesTree(() => runInsertText(fx.store, { path: c.alphaLinkToBeta, markdown: '## X\n' }), /isn't a valid parent to create under/);
     });
 
     test('refused: a title that another live block already has under the same path, and a link to an id that names no node', () => {
-      refusedLeavesTree(() => runInsert(fx.store, { path: 'cmd_demo/dup.md/Dup', markdown: '## Item One\n\nAgain.\n' }), /Full-slug-path collision/);
-      refusedLeavesTree(() => runInsert(fx.store, { path: 'cmd_demo/dup.md/Dup', markdown: '## Bad\n\nSee [x]([[BlockNode:0000000000000]]).\n' }), /Refusing to store 1 link\(s\) that cannot point anywhere/);
+      refusedLeavesTree(() => runInsertText(fx.store, { path: 'cmd_demo/dup.md/Dup', markdown: '## Item One\n\nAgain.\n' }), /Full-slug-path collision/);
+      refusedLeavesTree(() => runInsertText(fx.store, { path: 'cmd_demo/dup.md/Dup', markdown: '## Bad\n\nSee [x]([[BlockNode:0000000000000]]).\n' }), /Refusing to store 1 link\(s\) that cannot point anywhere/);
     });
   });
 
@@ -161,64 +159,64 @@ describe('insert, update and retype', () => {
     });
 
     test('a node moves before an anchor in its own parent, keeping its id', () => {
-      const r = runInsert(fx.store, { path: d, before: b });
+      const r = runInsertText(fx.store, { path: d, before: b });
       assert.deepEqual(r.lines, [`aperas://id/${d}  [heading]  ## D  (moved before ${b})`]);
       assert.deepEqual(kids('cmd_demo/mv.md/Mv'), [a, d, b, cc]);
       assert.equal(stored(d).text, 'D text.');
     });
 
     test('a node moves after an anchor in its own parent', () => {
-      const r = runInsert(fx.store, { path: a, after: cc });
+      const r = runInsertText(fx.store, { path: a, after: cc });
       assert.deepEqual(r.lines, [`aperas://id/${a}  [heading]  ## A  (moved after ${cc})`]);
       assert.deepEqual(kids('cmd_demo/mv.md/Mv'), [d, b, cc, a]);
     });
 
     test('a node moves into another parent, the anchor\'s: it leaves the old one, and a path names it by its new place', () => {
-      runInsert(fx.store, { path: 'cmd_demo/mv.md/Mv/C', markdown: '### C1\n\nC1 text.\n' });
+      runInsertText(fx.store, { path: 'cmd_demo/mv.md/Mv/C', markdown: '### C1\n\nC1 text.\n' });
       const c1 = idOf(fx, 'cmd_demo/mv.md/Mv/C/C1');
-      runInsert(fx.store, { path: b, after: x });
+      runInsertText(fx.store, { path: b, after: x });
       assert.deepEqual(kids('cmd_demo/mv.md/Mv'), [d, cc, a]);
       assert.deepEqual(kids('cmd_demo/other.md/Other'), [x, b]);
       assert.equal(stored(b).parent, idOf(fx, 'cmd_demo/other.md/Other'));
       assert.equal(idOf(fx, 'cmd_demo/other.md/Other/B'), b);
       // a node with a subtree takes it along
-      runInsert(fx.store, { path: cc, before: x });
+      runInsertText(fx.store, { path: cc, before: x });
       assert.deepEqual(kids('cmd_demo/other.md/Other'), [cc, x, b]);
       assert.deepEqual(kids(cc), [c1]);
       assert.equal(idOf(fx, 'cmd_demo/other.md/Other/C/C1'), c1);
     });
 
     test('an anchor that is a top-level heading makes the node a child of the artifact', () => {
-      runInsert(fx.store, { path: d, after: idOf(fx, 'cmd_demo/other.md/Other') });
+      runInsertText(fx.store, { path: d, after: idOf(fx, 'cmd_demo/other.md/Other') });
       assert.equal(stored(d).parent, idOf(fx, 'cmd_demo/other.md'));
     });
 
     test('a placeholder is promoted in place by an insert with no anchor, and a real node answers the same', () => {
-      runResolve(fx.store, { paths: ['cmd_demo/mv.md/Mv/Ghost'], createHolder: true, titles: ['Ghost'] });
+      runResolveText(fx.store, { paths: ['cmd_demo/mv.md/Mv/Ghost'], createHolder: true, titles: ['Ghost'] });
       const ghost = idOf(fx, 'cmd_demo/mv.md/Mv/Ghost');
       assert.ok(entry('cmd_demo/mv.md', ghost)!.rest.endsWith('(holder)'));
-      const r = runInsert(fx.store, { path: ghost });
+      const r = runInsertText(fx.store, { path: ghost });
       assert.deepEqual(r.lines, [`aperas://id/${ghost}  [heading]  ## Ghost  (promoted in place)`]);
       assert.equal(entry('cmd_demo/mv.md', ghost)!.rest.endsWith('(holder)'), false);
-      assert.ok(runInsert(fx.store, { path: ghost }).lines[0].endsWith('(promoted in place)'));
+      assert.ok(runInsertText(fx.store, { path: ghost }).lines[0].endsWith('(promoted in place)'));
     });
 
     test('a placeholder folder is promoted in place, and a folder with an anchor is refused', () => {
-      runResolve(fx.store, { paths: ['cmd_demo/sub/x.md/X'], createHolder: true, titles: ['sub', 'x.md', 'X'] });
-      assert.ok(parseTree(runTree(fx.store, { pathArg: 'cmd_demo/sub', noHolders: false, showTombstoned: false }) as string[])[0].rest.endsWith('(holder)'));
-      refusedLeavesTree(() => runInsert(fx.store, { path: 'cmd_demo/sub', after: c.itemOne }), /can only bare-promote a folder holder/);
-      const r = runInsert(fx.store, { path: 'cmd_demo/sub' });
+      runResolveText(fx.store, { paths: ['cmd_demo/sub/x.md/X'], createHolder: true, titles: ['sub', 'x.md', 'X'] });
+      assert.ok(parseTree(runTreeText(fx.store, { pathArg: 'cmd_demo/sub', noHolders: false, showTombstoned: false }) as string[])[0].rest.endsWith('(holder)'));
+      refusedLeavesTree(() => runInsertText(fx.store, { path: 'cmd_demo/sub', after: c.itemOne }), /can only bare-promote a folder holder/);
+      const r = runInsertText(fx.store, { path: 'cmd_demo/sub' });
       assert.ok(r.lines[0].endsWith('  [FolderNode]  sub  (promoted in place)'), r.lines[0]);
-      assert.equal(parseTree(runTree(fx.store, { pathArg: 'cmd_demo/sub', noHolders: false, showTombstoned: false }) as string[])[0].rest.endsWith('(holder)'), false);
+      assert.equal(parseTree(runTreeText(fx.store, { pathArg: 'cmd_demo/sub', noHolders: false, showTombstoned: false }) as string[])[0].rest.endsWith('(holder)'), false);
     });
 
     test('refused: the node as its own anchor, the root folder as an anchor, a target that is not a block, an anchor or a target that does not exist', () => {
-      refusedLeavesTree(() => runInsert(fx.store, { path: cc, after: cc }), /The anchor cannot be the same node as the target/);
-      refusedLeavesTree(() => runInsert(fx.store, { path: cc, after: '.' }), /Anchor '.' resolves to a FolderNode — --after\/--before need a Block node/);
-      refusedLeavesTree(() => runInsert(fx.store, { path: c.dupArt, after: x }), /resolves to a ArtifactNode — kg:insert only positions Block-level nodes/);
-      refusedLeavesTree(() => runInsert(fx.store, { path: c.alphaLinkToBeta, after: x }), /resolves to a Link — kg:insert only positions Block-level nodes/);
-      refusedLeavesTree(() => runInsert(fx.store, { path: cc, after: 'cmd_demo/nothing' }), /Anchor 'cmd_demo\/nothing' isn't a tracked/);
-      refusedLeavesTree(() => runInsert(fx.store, { path: 'cmd_demo/nothing', after: x }), /Target 'cmd_demo\/nothing' isn't a tracked/);
+      refusedLeavesTree(() => runInsertText(fx.store, { path: cc, after: cc }), /The anchor cannot be the same node as the target/);
+      refusedLeavesTree(() => runInsertText(fx.store, { path: cc, after: '.' }), /Anchor '.' resolves to a FolderNode — --after\/--before need a Block node/);
+      refusedLeavesTree(() => runInsertText(fx.store, { path: c.dupArt, after: x }), /resolves to a ArtifactNode — kg:insert only positions Block-level nodes/);
+      refusedLeavesTree(() => runInsertText(fx.store, { path: c.alphaLinkToBeta, after: x }), /resolves to a Link — kg:insert only positions Block-level nodes/);
+      refusedLeavesTree(() => runInsertText(fx.store, { path: cc, after: 'cmd_demo/nothing' }), /Anchor 'cmd_demo\/nothing' isn't a tracked/);
+      refusedLeavesTree(() => runInsertText(fx.store, { path: 'cmd_demo/nothing', after: x }), /Target 'cmd_demo\/nothing' isn't a tracked/);
     });
   });
 
@@ -278,7 +276,7 @@ describe('insert, update and retype', () => {
     });
 
     test('piping content onto a placeholder makes it real', () => {
-      runResolve(fx.store, { paths: ['cmd_demo/upd.md/Upd/Later'], createHolder: true, titles: ['Later'] });
+      runResolveText(fx.store, { paths: ['cmd_demo/upd.md/Upd/Later'], createHolder: true, titles: ['Later'] });
       const later = idOf(fx, 'cmd_demo/upd.md/Upd/Later');
       assert.ok(entry('cmd_demo/upd.md', later)!.rest.endsWith('(holder)'));
       runUpdate(fx.store, { path: later, markdown: 'Now real.\n', textOnly: false });
@@ -287,7 +285,7 @@ describe('insert, update and retype', () => {
     });
 
     test('piping content onto a placeholder with --text-only makes it real as well', () => {
-      runResolve(fx.store, { paths: ['cmd_demo/upd.md/Upd/Sooner'], createHolder: true, titles: ['Sooner'] });
+      runResolveText(fx.store, { paths: ['cmd_demo/upd.md/Upd/Sooner'], createHolder: true, titles: ['Sooner'] });
       const sooner = idOf(fx, 'cmd_demo/upd.md/Upd/Sooner');
       assert.ok(entry('cmd_demo/upd.md', sooner)!.rest.endsWith('(holder)'));
       runUpdate(fx.store, { path: sooner, markdown: 'Sooner text.\n', textOnly: true });

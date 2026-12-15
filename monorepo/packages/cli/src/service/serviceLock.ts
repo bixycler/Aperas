@@ -159,6 +159,13 @@ export function markReady(projectId: string, pairs: readonly GraphPair[], httpPo
   writeFileSync(getLockPath(), JSON.stringify(info));
 }
 
+/** Rewrites the pairs of the lock of this service when its graphs change at run time (a graph made or dropped through the API): the lock keeps its pid, its start time and its status, and only says the new pairs, as real paths. A lock that is not this process's is left as it is. */
+export function updateLockPairs(pairs: readonly GraphPair[]): void {
+  const lock = readLock();
+  if (lock === null || lock.pid !== process.pid) return;
+  writeFileSync(getLockPath(), JSON.stringify({ ...lock, pairs: realPairs(pairs) }));
+}
+
 /** Generates a fresh per-run token and writes it to the run directory at mode 0600 — the trust
  *  anchor for the production HTTP+auth listener (discussion/webapp.md's "Auth for the in-service
  *  listener"). Called once, at service startup, alongside `claimLock`/`markReady`; the returned

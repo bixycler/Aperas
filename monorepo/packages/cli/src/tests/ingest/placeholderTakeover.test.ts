@@ -7,12 +7,12 @@ import { describe, test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { wrap, type BlockNode } from '@aperas/core/shell/node';
 import { runIngest } from '../../kgIngest';
-import { runResolve } from '../../kgResolve';
 import { runRemove } from '../../kgRemove';
 import { runShow } from '../../kgShow';
 import { runUpdate } from '../../kgUpdate';
 import { makeFixtureStore, type FixtureStore } from '../support/fixture.ts';
 import { writeArtifact } from '../support/commandsCorpus.ts';
+import { runResolveText } from '../support/cliText.ts';
 
 describe('the takeover of a placeholder keeps its id', () => {
   let fx: FixtureStore;
@@ -50,9 +50,9 @@ describe('the takeover of a placeholder keeps its id', () => {
     assert.deepEqual(placeholders.map((h) => [h.title, h.holder]), [['# target', true], ['## section', true], ['### deeper', true], ['## extra', true]]);
     assert.equal(node(artifactAt('tk/target.md')!).holder, true, 'the document is a placeholder too');
     // the same path again finds the same placeholders, and a heading of the path with a bare name gets the depth that its place gives
-    const again = runResolve(fx.store, { paths: ['tk/target.md/--target/---section'], createHolder: true });
+    const again = runResolveText(fx.store, { paths: ['tk/target.md/--target/---section'], createHolder: true });
     assert.equal(again.lines[again.lines.length - 1]!.split('  ')[0], `aperas://id/${placeholders[1]!.id}`);
-    runResolve(fx.store, { paths: ['tk/target.md/--target/Bare'], createHolder: true, titles: ['Bare'] });
+    runResolveText(fx.store, { paths: ['tk/target.md/--target/Bare'], createHolder: true, titles: ['Bare'] });
     assert.deepEqual(headings('tk/target.md').map((h) => h.title), ['# target', '## section', '### deeper', '## extra', '## Bare']);
     // (taken out again: it is no part of the cases below)
     runRemove(fx.store, { path: headings('tk/target.md').find((h) => h.title === '## Bare')!.id });

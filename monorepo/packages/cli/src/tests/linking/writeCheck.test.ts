@@ -2,7 +2,6 @@
 // and every finding it holds is a finding of the full check. The full check is the oracle: `checkLinkIntegrity` before and after, the keys of the discrepancies and dead ids that were not there before. Tiny store, no service.
 import { describe, test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { runInsert } from '../../kgInsert';
 import { runUpdate } from '../../kgUpdate';
 import { runRemove } from '../../kgRemove';
 import { runRetype } from '../../kgRetype';
@@ -10,6 +9,7 @@ import { wrap, type BlockNode } from '@aperas/core/shell/node';
 import { checkLinkIntegrity, checkArtifactLinkIntegrity, countLiveBlocks, startWriteWatch, owningArtifactId, type LinkIntegrityReport, type WriteCheck } from '@aperas/core/shell/linkIntegrity';
 import { makeFixtureStore, type FixtureStore } from '../support/fixture.ts';
 import { buildCorpus, ingestThreadDocument, idOf, type Corpus } from '../support/commandsCorpus.ts';
+import { runInsertText } from '../support/cliText.ts';
 
 const DEAD = 'BlockNode:00ZZZZZZZZZZZ';
 
@@ -48,10 +48,10 @@ describe('the check of a write equals the full check on the same write', () => {
   }
   const same = (r: { oracle: string[]; got: string[] }, label: string): void => assert.deepEqual(r.got, r.oracle, label);
   const setText = (id: string, text: string): void => { (wrap(fx.store, id) as unknown as BlockNode).text = text; };
-  const made = (path: string, markdown: string): string => runInsert(fx.store, { path, markdown }).lines[0].split('  ')[0].replace('aperas://id/', '');
+  const made = (path: string, markdown: string): string => runInsertText(fx.store, { path, markdown }).lines[0].split('  ')[0].replace('aperas://id/', '');
 
   test('a create with a link that resolves, and a write that sets a reference to a dead id', () => {
-    const ok = checked(() => runInsert(fx.store, { path: c.alphaSec, markdown: `Cites [section](aperas://id/${c.betaSec}).\n` }));
+    const ok = checked(() => runInsertText(fx.store, { path: c.alphaSec, markdown: `Cites [section](aperas://id/${c.betaSec}).\n` }));
     same(ok, 'a live citation introduces nothing');
     assert.deepEqual(ok.got, []);
     const id = made(c.dup, 'A line.\n');
@@ -93,23 +93,23 @@ describe('the check of a write equals the full check on the same write', () => {
   });
 
   test('moves: inside an artifact, and to another artifact, are checked where the block stands', () => {
-    const inside = checked(() => runInsert(fx.store, { path: c.itemTwo, after: c.itemOne }));
+    const inside = checked(() => runInsertText(fx.store, { path: c.itemTwo, after: c.itemOne }));
     same(inside, 'a move inside the artifact');
-    const across = checked(() => runInsert(fx.store, { path: c.itemTwo, after: c.alphaSec }));
+    const across = checked(() => runInsertText(fx.store, { path: c.itemTwo, after: c.alphaSec }));
     same(across, 'a move to another artifact');
     assert.ok(across.check.owners.includes(owningArtifactId(fx.store, c.itemTwo)!), 'the destination is checked');
     assert.equal(owningArtifactId(fx.store, c.itemTwo), c.alphaArt);
     // a move of a block that holds a dead reference into another artifact: the block's finding is read where it stands
     const holder = made(c.dup, 'Holds a dead reference.\n');
     setText(holder, `Holds [gone](aperas://id/${DEAD}).`);
-    const moved = checked(() => runInsert(fx.store, { path: holder, after: c.betaOther }));
+    const moved = checked(() => runInsertText(fx.store, { path: holder, after: c.betaOther }));
     same(moved, 'a move of a block with an old dead reference');
     assert.deepEqual(moved.got, []);
     assert.equal(moved.check.report.deadIdTargets.filter((d) => d.blockId === holder).length, 1);
   });
 
   test('a placeholder made by a write, and one a write takes over, are findings of the check as the full check has them', () => {
-    const created = checked(() => runInsert(fx.store, { path: c.alphaSec, markdown: 'Needs [a name](<[[Brand New Target]]>).\n' }));
+    const created = checked(() => runInsertText(fx.store, { path: c.alphaSec, markdown: 'Needs [a name](<[[Brand New Target]]>).\n' }));
     same(created, 'a placeholder made');
     assert.equal(created.check.report.placeholders.length, 1);
     assert.match(created.check.report.placeholders[0].title, /Brand New Target/);
@@ -159,7 +159,7 @@ describe('the check of a write in a thread costs what a write elsewhere costs', 
     const watch = startWriteWatch(fx.store);
     const t0 = performance.now();
     const { touched } = fx.store.write.record(() => {
-      const id = runInsert(fx.store, { path: root, markdown: 'New text.\n' }).lines[0].split('  ')[0].replace('aperas://id/', '');
+      const id = runInsertText(fx.store, { path: root, markdown: 'New text.\n' }).lines[0].split('  ')[0].replace('aperas://id/', '');
       (wrap(fx.store, id) as unknown as BlockNode).text = 'New [dead](aperas://id/BlockNode:00YYYYYYYYYYY).';
     }, watch.before);
     const check = watch.finish(touched);

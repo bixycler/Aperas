@@ -64,7 +64,17 @@ function refuseNonBlockAnchor(anchorRef: string, anchorId: string): void {
   }
 }
 
-export function runInsert(store: Db, req: InsertReq): { lines: string[]; linkResolution?: LinkResolutionStats } {
+/** A node an insert acted on, as its line names it: its id, its label and its title. */
+export interface InsertedNode { id: string; label: string; title: string }
+
+/** What the service's `insert` answers, by `mode`: `created` (piped markdown became blocks: `created` lists them in the order they were placed, and `linkResolution` counts the links made of their text), `promoted` (a holder was
+ *  made a real node in place: `node` is it) or `moved` (a block was placed `side` of `anchor`, the id of the node it was placed next to: `node` is the block). The write-side checks add `linkBreakage` and `threadSize` to the object. */
+export type InsertResult =
+  | { mode: 'created'; created: InsertedNode[]; linkResolution?: LinkResolutionStats }
+  | { mode: 'promoted'; created: []; node: InsertedNode }
+  | { mode: 'moved'; created: []; node: InsertedNode; side: 'before' | 'after'; anchor: string };
+
+export function runInsert(store: Db, req: InsertReq): InsertResult {
   if (req.after !== undefined && req.before !== undefined) {
     throw new Error('--after and --before are mutually exclusive.');
   }
@@ -90,7 +100,7 @@ export function runInsert(store: Db, req: InsertReq): { lines: string[]; linkRes
       }
       (wrap(store, targetId) as unknown as { holder?: boolean }).holder = undefined;
       const folder = wrap(store, targetId) as unknown as { title?: string };
-      return { lines: [`aperas://id/${targetId}  [FolderNode]  ${folder.title}  (promoted in place)`] };
+      return { mode: 'promoted', created: [], node: { id: targetId, label: 'FolderNode', title: folder.title as string } };
     }
     if (targetKind !== 'BlockNode') {
       throw new Error(`'${req.path}' resolves to a ${targetKind} — kg:insert only positions Block-level nodes, or bare-promotes a FolderNode holder (Aperas-crud-design.md §4.1/§6).`);
@@ -99,7 +109,7 @@ export function runInsert(store: Db, req: InsertReq): { lines: string[]; linkRes
 
     if (anchorRef === undefined) {
       (target as unknown as { holder?: boolean }).holder = undefined;
-      return { lines: [`aperas://id/${targetId}  [${displayLabel(targetId, target)}]  ${target.title}  (promoted in place)`] };
+      return { mode: 'promoted', created: [], node: { id: targetId, label: displayLabel(targetId, target), title: target.title as string } };
     }
 
     const anchorId = resolveOne(store, anchorRef, req.base, 'Anchor');
@@ -113,7 +123,7 @@ export function runInsert(store: Db, req: InsertReq): { lines: string[]; linkRes
       if (parentPath) rejectSlugPathCollisions(store, parentPath, [liveShapeOf(store, targetId)], graphOfId(store, (anchorParent as unknown as BlockNode).id));
     }
     (anchorParent as unknown as BlockNode).insertChild(targetId, anchorId, side!);
-    return { lines: [`aperas://id/${targetId}  [${displayLabel(targetId, target)}]  ${target.title}  (moved ${side} ${anchorId})`] };
+    return { mode: 'moved', created: [], node: { id: targetId, label: displayLabel(targetId, target), title: target.title as string }, side: side!, anchor: anchorId };
   }
 
   // Create mode: `path` names the parent.
@@ -257,11 +267,27 @@ export function runInsert(store: Db, req: InsertReq): { lines: string[]; linkRes
     return { newIds, linkResolution };
   });
 
-  const lines = newIds.map((id) => {
+  const created = newIds.map((id): InsertedNode => {
     const node = wrap(store, id) as unknown as BlockNode;
-    return `aperas://id/${id}  [${displayLabel(id, node)}]  ${node.title}  (created)`;
+    return { id, label: displayLabel(id, node), title: node.title as string };
   });
-  return { lines, linkResolution };
+  return { mode: 'created', created, linkResolution };
+}
+
+/** The lines of `aperas insert` for a result of `runInsert`: one for each node it created, or the one for the node it promoted or moved. */
+export function insertLines(result: InsertResult): string[] {
+  const line = (n: InsertedNode, what: string): string => `aperas://id/${n.id}  [${n.label}]  ${n.title}  (${what})`;
+  switch (result.mode) {
+    case 'created': return result.created.map((n) => line(n, 'created'));
+    case 'promoted': return [line(result.node, 'promoted in place')];
+    case 'moved': return [line(result.node, `moved ${result.side} ${result.anchor}`)];
+  }
+}
+
+/** The line that counts the links of what an insert created, or null when it made none. */
+export function insertLinksLine(result: InsertResult): string | null {
+  const links = result.mode === 'created' ? result.linkResolution : undefined;
+  return links && links.resolved + links.dangling > 0 ? `[aperas insert]   Links: ${links.resolved} resolved, ${links.dangling} dangling, ${links.changed} changed.` : null;
 }
 
 /** `isTTY` alone isn't reliable — confirmed live: a non-interactive harness (no controlling
@@ -325,12 +351,10 @@ export async function main(): Promise<void> {
   const markdown = await readStdinIfPiped();
 
   await ensureServiceRunning();
-  const result = await request<ReturnType<typeof runInsert>>({ op: 'insert', path, base, markdown, after, before, flush, reload });
-  for (const line of result.lines) console.log(line);
-  const links = result.linkResolution;
-  if (links && links.resolved + links.dangling > 0) {
-    console.log(`[aperas insert]   Links: ${links.resolved} resolved, ${links.dangling} dangling, ${links.changed} changed.`);
-  }
+  const result = await request<InsertResult>({ op: 'insert', path, base, markdown, after, before, flush, reload });
+  for (const line of insertLines(result)) console.log(line);
+  const linksLine = insertLinksLine(result);
+  if (linksLine !== null) console.log(linksLine);
 }
 
 if (process.argv[1]?.endsWith('kgInsert.ts')) {

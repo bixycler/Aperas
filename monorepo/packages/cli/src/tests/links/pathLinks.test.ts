@@ -4,7 +4,6 @@
 // and the link was left out of `.links`). A link that cannot point anywhere is still refused, and the refusal leaves nothing behind.
 import { describe, test, before, after, mock } from 'node:test';
 import assert from 'node:assert/strict';
-import { runInsert } from '../../kgInsert';
 import { runUpdate } from '../../kgUpdate';
 import { runShow } from '../../kgShow';
 import { checkLinkIntegrity } from '@aperas/core/shell/linkIntegrity';
@@ -12,6 +11,7 @@ import { makeFixtureStore, type FixtureStore } from '../support/fixture.ts';
 import { buildCorpus, idOf, linkIdsOf, linkTargetOf, writeArtifact, type Corpus } from '../support/commandsCorpus.ts';
 import { mark, assertNothingLeft } from '../support/leftovers.ts';
 import { runIngest } from '../../kgIngest';
+import { runInsertText } from '../support/cliText.ts';
 
 const createdIdOf = (line: string): string => line.split('  ')[0].replace('aperas://id/', '');
 
@@ -30,7 +30,7 @@ describe('path links in a body written by insert and update', () => {
   const discrepancies = (): number => checkLinkIntegrity(fx.store).discrepancies.length;
 
   test('a path link in a body inserted at the end of a parent is stored, and check-links is clean', () => {
-    const r = runInsert(fx.store, { path: 'cmd_demo/dup.md/Dup', markdown: '## Cites\n\nSee [beta](./beta.md) and [alpha](./alpha.md).\n' });
+    const r = runInsertText(fx.store, { path: 'cmd_demo/dup.md/Dup', markdown: '## Cites\n\nSee [beta](./beta.md) and [alpha](./alpha.md).\n' });
     const id = createdIdOf(r.lines[0]);
     assert.deepEqual(r.linkResolution, { resolved: 2, dangling: 0, changed: 1, skipped: [] });
     assert.deepEqual(targets(id), [c.alphaArt, c.betaArt].sort());
@@ -38,34 +38,34 @@ describe('path links in a body written by insert and update', () => {
   });
 
   test('a path link that climbs a directory, in a body inserted from a nested artifact, is stored', () => {
-    const id = createdIdOf(runInsert(fx.store, { path: 'cmd_demo/sub/deep.md/Deep', markdown: 'Up to [beta](../beta.md).\n' }).lines[0]);
+    const id = createdIdOf(runInsertText(fx.store, { path: 'cmd_demo/sub/deep.md/Deep', markdown: 'Up to [beta](../beta.md).\n' }).lines[0]);
     assert.deepEqual(targets(id), [c.betaArt]);
     assert.equal(discrepancies(), 0);
   });
 
   test('a path link in a body inserted --after and --before an anchor is stored', () => {
     for (const side of ['after', 'before'] as const) {
-      const id = createdIdOf(runInsert(fx.store, { path: 'cmd_demo/dup.md/Dup', markdown: `## ${side} anchor\n\nTo [beta](./beta.md).\n`, [side]: c.itemOne }).lines[0]);
+      const id = createdIdOf(runInsertText(fx.store, { path: 'cmd_demo/dup.md/Dup', markdown: `## ${side} anchor\n\nTo [beta](./beta.md).\n`, [side]: c.itemOne }).lines[0]);
       assert.deepEqual(targets(id), [c.betaArt], side);
     }
     assert.equal(discrepancies(), 0);
   });
 
   test('a path link in a nested body is stored on the block that holds it, not on the top of the body', () => {
-    const top = createdIdOf(runInsert(fx.store, { path: 'cmd_demo/dup.md/Dup', markdown: '## Nest\n\n### Inner\n\nTo [beta](./beta.md).\n' }).lines[0]);
+    const top = createdIdOf(runInsertText(fx.store, { path: 'cmd_demo/dup.md/Dup', markdown: '## Nest\n\n### Inner\n\nTo [beta](./beta.md).\n' }).lines[0]);
     const inner = (runShow(fx.store, top).children as string[])[0];
     assert.deepEqual(targets(inner), [c.betaArt]);
     assert.equal(discrepancies(), 0);
   });
 
   test('several blocks in one body each keep their path link', () => {
-    const lines = runInsert(fx.store, { path: 'cmd_demo/dup.md/Dup', markdown: '## One P\n\nTo [beta](./beta.md).\n\n## Two P\n\nTo [alpha](./alpha.md).\n', after: c.itemTwo }).lines;
+    const lines = runInsertText(fx.store, { path: 'cmd_demo/dup.md/Dup', markdown: '## One P\n\nTo [beta](./beta.md).\n\n## Two P\n\nTo [alpha](./alpha.md).\n', after: c.itemTwo }).lines;
     assert.deepEqual(lines.map((l) => targets(createdIdOf(l))), [[c.betaArt], [c.alphaArt]]);
     assert.equal(discrepancies(), 0);
   });
 
   test('a path link under an artifact itself (a top-level block) is stored', () => {
-    const id = createdIdOf(runInsert(fx.store, { path: 'cmd_demo/dup.md', markdown: '# Second\n\nTo [beta](./beta.md).\n' }).lines[0]);
+    const id = createdIdOf(runInsertText(fx.store, { path: 'cmd_demo/dup.md', markdown: '# Second\n\nTo [beta](./beta.md).\n' }).lines[0]);
     assert.deepEqual(targets(id), [c.betaArt]);
     assert.equal(discrepancies(), 0);
   });
@@ -95,7 +95,7 @@ describe('path links in a body written by insert and update', () => {
   test('refused: a path link to an artifact that is not tracked leaves nothing behind (it is dangling, not refused), and a link to an id that names no node is refused and leaves nothing', () => {
     const before = mark(fx.store);
     assert.throws(
-      () => runInsert(fx.store, { path: 'cmd_demo/dup.md/Dup', markdown: '## Bad\n\nTo [ok](./beta.md) and [bad]([[BlockNode:0000000000000]]).\n' }),
+      () => runInsertText(fx.store, { path: 'cmd_demo/dup.md/Dup', markdown: '## Bad\n\nTo [ok](./beta.md) and [bad]([[BlockNode:0000000000000]]).\n' }),
       /Refusing to store 1 link\(s\) that cannot point anywhere/,
     );
     assertNothingLeft(fx.store, before, 'insert refused for a link to an id that names no node');
@@ -119,7 +119,7 @@ describe('path links in a body written by insert and update', () => {
       return addPair(...args);
     });
     try {
-      assert.throws(() => runInsert(fx.store, { path: 'cmd_demo/dup.md/Dup', markdown: '## Fault\n\nTo [beta](./beta.md).\n', after: c.itemOne }), /injected/);
+      assert.throws(() => runInsertText(fx.store, { path: 'cmd_demo/dup.md/Dup', markdown: '## Fault\n\nTo [beta](./beta.md).\n', after: c.itemOne }), /injected/);
     } finally { faulty.mock.restore(); }
     assertNothingLeft(fx.store, before, 'insert refused while its links are resolved');
   });

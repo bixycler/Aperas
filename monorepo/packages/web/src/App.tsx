@@ -2,19 +2,16 @@ import { createSignal, createResource, createEffect, onCleanup, For, Show, creat
 import { createStore, reconcile } from 'solid-js/store';
 import FolderDiv from './FolderDiv';
 import type { GraphInfo, TreeResponse, ViewInfo } from './render';
-import { apiFetch } from './apiFetch';
+import { callApi, pageInfo } from './apiFetch';
 import './App.css';
 
 async function fetchViews(): Promise<ViewInfo[]> {
-  const res = await apiFetch('/api/views');
-  if (!res.ok) throw new Error(`/api/views: ${res.status}`);
-  return res.json();
+  const result = await callApi<{ views: Array<{ name: string; profileHandle?: string }> }>('views/list', {}, 'project');
+  return result.views.map((v) => ({ name: v.name, profile: v.profileHandle ?? '?' }));
 }
 
-async function fetchGraphInfo(): Promise<GraphInfo> {
-  const res = await apiFetch('/api/graph');
-  if (!res.ok) throw new Error(`/api/graph: ${res.status}`);
-  return res.json();
+function fetchGraphInfo(): GraphInfo {
+  return { name: pageInfo().name };
 }
 
 let lastTreeKey = '';
@@ -25,16 +22,13 @@ async function fetchTree(params: { apex?: string; view: string }): Promise<TreeR
   // `apex` omitted (not defaulted to `.`) means "let the server decide" — it falls back to the
   // view's own recorded `root` (design/treeview.md), which is what makes a bare `?view=<name>` deep
   // link land somewhere other than the corpus root when a prior zoom set one.
-  const path = params.apex !== undefined ? `path=${encodeURIComponent(params.apex)}&` : '';
-  const url = `/api/tree?${path}view=${encodeURIComponent(params.view)}`;
   const key = `${params.apex ?? ''}::${params.view}`;
-  const res = await apiFetch(url);
-  const text = await res.text();
-  if (!res.ok) {
-    let msg = `/api/tree: ${res.status}`;
-    try { msg = JSON.parse(text).error ?? msg; } catch {}
-    throw new Error(msg);
-  }
+  const result = await callApi<{ path: string | null; tree: TreeResponse['tree'] }>('tree', {
+    view: params.view,
+    ...(params.apex !== undefined ? { pathArg: params.apex } : {}),
+  });
+  // The page's tree is the render alone, `{path, tree}`: the address of the node, which the answer also holds for the terminal's text, is left out.
+  const text = JSON.stringify({ path: result.path, tree: result.tree });
   if (key === lastTreeKey && text === lastTreeJson && cachedTreeResponse !== null) {
     return cachedTreeResponse;
   }
@@ -46,10 +40,7 @@ async function fetchTree(params: { apex?: string; view: string }): Promise<TreeR
 }
 
 async function postFold(ref: string, view: string, action: 'unfold' | 'fold'): Promise<void> {
-  const url = `/api/fold?ref=${encodeURIComponent(ref)}&view=${encodeURIComponent(view)}&action=${action}`;
-  const res = await apiFetch(url, { method: 'POST' });
-  const body = await res.json();
-  if (!res.ok) throw new Error(body.error ?? `/api/fold: ${res.status}`);
+  await callApi(action, { ref, view });
 }
 
 /** Persists a webapp zoom as the view's `root` (design/treeview.md's "root records the current
@@ -57,17 +48,13 @@ async function postFold(ref: string, view: string, action: 'unfold' | 'fold'): P
  *  of it: the local signal is what makes the click feel instant, this is what makes it survive past
  *  this tab. */
 async function postZoom(ref: string, view: string): Promise<void> {
-  const url = `/api/zoom?ref=${encodeURIComponent(ref)}&view=${encodeURIComponent(view)}`;
-  const res = await apiFetch(url, { method: 'POST' });
-  const body = await res.json();
-  if (!res.ok) throw new Error(body.error ?? `/api/zoom: ${res.status}`);
+  await callApi('zoom', { ref, view });
 }
 
-/** Slice 8's shallow write — the one edit Phase 1 supports: a node's own text, nothing else. */
+/** Slice 8's shallow write — the one edit Phase 1 supports: a node's own text, nothing else. The
+ *  browser scope fixes `textOnly` to true, so the body carries no such field. */
 async function postUpdate(id: string, text: string): Promise<void> {
-  const res = await apiFetch(`/api/update?id=${encodeURIComponent(id)}`, { method: 'POST', body: text });
-  const body = await res.json();
-  if (!res.ok) throw new Error(body.error ?? `/api/update: ${res.status}`);
+  await callApi('update', { path: id, markdown: text });
 }
 
 // `?view=<name>&path=<ref>` is a real two-way deep link: read once here to seed the initial
@@ -87,7 +74,7 @@ export default function App() {
   const [refreshTick, setRefreshTick] = createSignal(0);
 
   const [views] = createResource(fetchViews);
-  const [graphInfo] = createResource(fetchGraphInfo);
+  const graphInfo = fetchGraphInfo;
   createEffect(() => {
     const name = graphInfo()?.name;
     document.title = name ? `${name} | Aperas` : 'Aperas';

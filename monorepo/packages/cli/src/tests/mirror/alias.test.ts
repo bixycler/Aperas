@@ -20,9 +20,9 @@ import { runPath, runPathAddress } from '../../kgPath';
 import { runProject } from '../../kgProject';
 import { runShow } from '../../kgShow';
 import { runTrack, runReverseTrack } from '../../kgTrack';
-import { runTree } from '../../kgTree';
 import { makeFixtureStore, type FixtureStore } from '../support/fixture.ts';
 import { ingestThreadDocument, projectToDisk, writeArtifact } from '../support/commandsCorpus.ts';
+import { runTreeText } from '../support/cliText.ts';
 
 describe('the alias .threads on input', () => {
   test('is `.threads` or a path under `.threads/`, from the root of the tree, with the prefix removed', () => {
@@ -82,11 +82,11 @@ describe('one thread document and one document of the default graph, both at the
   test('the printed address has the prefix, and what is printed is read back: the breadcrumbs, the path op, and the address of a node of the default graph is as it was', () => {
     const turn = turnOf();
     const inside = runPath(db(), turn);
-    assert.equal(runPathAddress(db(), thread), 'aperas://tree/.threads/coder.md');
-    assert.equal(runPathAddress(db(), turn), `aperas://tree/.threads/${inside}`);
-    assert.equal(runPathAddress(db(), plain), 'aperas://tree/coder.md');
-    for (const id of [thread, turn, plain]) assert.equal(resolveDeepPath(db(), runPathAddress(db(), id)), id, `${id} is found again by the address printed for it`);
-    const lines = runTree(db(), { pathArg: '.threads/coder.md', noHolders: false, showTombstoned: false }) as string[];
+    assert.equal(runPathAddress(db(), thread).address, 'aperas://tree/.threads/coder.md');
+    assert.equal(runPathAddress(db(), turn).address, `aperas://tree/.threads/${inside}`);
+    assert.equal(runPathAddress(db(), plain).address, 'aperas://tree/coder.md');
+    for (const id of [thread, turn, plain]) assert.equal(resolveDeepPath(db(), runPathAddress(db(), id).address), id, `${id} is found again by the address printed for it`);
+    const lines = runTreeText(db(), { pathArg: '.threads/coder.md', noHolders: false, showTombstoned: false });
     assert.equal(lines[0], 'aperas://tree/.threads/coder.md');
     assert.equal(treeAddressOf(db(), '.', fx.store.maps.liveAtPath('.', { graph: THREADS() })), 'aperas://tree/.threads');
     assert.equal((wrap(db(), turn) as unknown as TreeNode).toDisplayPath(), `.threads/${inside}`);

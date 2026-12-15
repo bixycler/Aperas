@@ -12,11 +12,11 @@ import { nodeExists } from '@aperas/core/shell/db';
 import { wrap, type BlockNode } from '@aperas/core/shell/node';
 import { generateNodeId } from '@aperas/core/snowflake';
 import { runIngest } from '../../kgIngest';
-import { runInsert } from '../../kgInsert';
 import { runShow } from '../../kgShow';
 import { runUpdate } from '../../kgUpdate';
 import { makeFixtureStore, type FixtureStore } from '../support/fixture.ts';
 import { projectToDisk, writeArtifact } from '../support/commandsCorpus.ts';
+import { runInsertText } from '../support/cliText.ts';
 
 const newId = (): string => `BlockNode:${generateNodeId()}`;
 const anchor = (id: string): string => `<a name='id/${id}' class='aperas-anchor aperas-id'></a>`;
@@ -286,7 +286,7 @@ describe('ingest keeps the ids it is given', () => {
     writeArtifact(fx, 'ids/piped.md', `# Piped ${anchor(h)}\n\n- Live: ${anchor(live)} original text.\n`);
     ingest(['ids/piped.md']);
     const before = blocksOf('ids/piped.md').map((b) => ({ ...b }));
-    runInsert(fx.store, { path: h, markdown: `- Copy: ${anchor(live)} a copy.\n`, after: live });
+    runInsertText(fx.store, { path: h, markdown: `- Copy: ${anchor(live)} a copy.\n`, after: live });
     const afterInsert = blocksOf('ids/piped.md');
     const copy = afterInsert.find((b) => b.text?.startsWith('Copy'))!;
     assert.notEqual(copy.id, live);
@@ -298,13 +298,13 @@ describe('ingest keeps the ids it is given', () => {
     assert.deepEqual(edited.find((b) => b.id === live), before.find((b) => b.id === live));
     // and an anchor that names no node: piped text does not give it either
     const free = newId();
-    runInsert(fx.store, { path: h, markdown: `- Free: ${anchor(free)} text.\n`, after: live });
+    runInsertText(fx.store, { path: h, markdown: `- Free: ${anchor(free)} text.\n`, after: live });
     assert.equal(nodeExists(fx.store, free), false, 'no node has the id that piped text named');
     assert.notEqual(blocksOf('ids/piped.md').find((b) => b.text?.startsWith('Free'))!.id, free);
     // a link in piped text to an id that only the text itself names is refused, and nothing is written
     const ghost = newId();
     const count = blocksOf('ids/piped.md').length;
-    assert.throws(() => runInsert(fx.store, { path: h, markdown: `- Ghost: ${anchor(ghost)} here, see [me](aperas://id/${ghost}).\n`, after: live }), /names no node/);
+    assert.throws(() => runInsertText(fx.store, { path: h, markdown: `- Ghost: ${anchor(ghost)} here, see [me](aperas://id/${ghost}).\n`, after: live }), /names no node/);
     assert.equal(blocksOf('ids/piped.md').length, count);
     assert.equal(nodeExists(fx.store, ghost), false);
   });

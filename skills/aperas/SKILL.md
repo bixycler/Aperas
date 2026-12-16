@@ -7,7 +7,7 @@ description: >-
 
 # aperas
 
-Status: **v4.12.0** — Base skill for all Aperas roles.
+Status: **v4.13.0** — Base skill for all Aperas roles.
 
 Aperas is an evidence-based knowledge-graph documentation system. This skill establishes the common mental model, traversal discipline, multi-agent protocol, and CLI mechanics used across all roles (`aperas-orchestrator`, `aperas-grapher`, `aperas-coder`).
 
@@ -146,7 +146,7 @@ Every graph traversal moves along three distinct axes:
 6. **Coder Change**: Coder applies fix and runs tests, reporting diff and results.
 7. **Orchestrator Verification**: Orchestrator checks the diff and test output directly, reading source, diffs and tests as needed to assess the result (`npm run verify` for code/engine changes, which runs the `commit` suite; for skill-only tasks, strictly run `python3 <skills-dir>/aperas/scripts/skill_drift.py` and `aperas check-links` (no finding reported is the pass) as two separate commands, expecting drift to fail here naming the edited units until the Grapher records the delta at Step 8 — never run `npm run verify` on skill tasks).
 8. **Grapher Files Result**: Grapher records the result, promotes defects and gaps to `issues/`, marks issues resolved.
-9. **Finishing Turn**: Repeat steps 6–8 as needed, then Grapher executes the finishing turn (recurring patterns to `concepts.md`, settled outcomes to design and history).
+9. **Finishing Turn**: Repeat steps 6–8 as needed, then Grapher executes the finishing turn (recurring patterns to `concepts.md`, settled outcomes to design and history, then the fold of the task's two threads into the graph, which replaces the prune as the way a thread shrinks).
 
 ### Thread Structure (`.threads/{grapher,coder}.md`)
 
@@ -255,6 +255,7 @@ threads (least abstract — Git-ignored)
 - Citations may point **UP** or **SIDEWAYS**.
 - Citations must **NEVER point DOWN** (except normative singular references, such as a doc's `# Context` section).
 - Nothing above the thread tier may link into `.threads/`. Content reaches the graph from threads by the Grapher copying it up, never by citation.
+- **The fold keeps the gradient**: When a task's threads are folded at its finishing turn, every link into the task from the content graph is repointed to the extracted destination before the blocks go, and the origin gets an up link in place of the old one. The stub left in the thread links up to the destinations and the stub unfolds into them.
 
 ### Stage Each Verified Step
 - After each verified mutation, stage changes immediately with `git add`:

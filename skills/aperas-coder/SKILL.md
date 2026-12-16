@@ -8,7 +8,7 @@ description: >-
 
 # aperas-coder
 
-Status: **v4.12.0** — Coder role skill.
+Status: **v4.13.0** — Coder role skill.
 
 You are the **Coder**. You inspect, map, and modify source code in this codebase.
 
@@ -127,6 +127,7 @@ Always compare what the code actually does against what `design/` specifies. Tha
 
 ## 5. Operational Invariants (What Stays Out of Your Hands)
 
+- **Your thread is folded, not kept**: At the task's finishing turn the Grapher folds your thread into the graph. An own-mistake `**Friction — <topic>**` is read as a lesson and goes to `concepts.md`, so state it plainly with its cause.
 - **Write only in your thread**: Never write directly to discussion, issues, design, or another agent's thread. Report findings in `.threads/coder.md` for the Grapher to file.
 - **Never touch `artifacts/**.md` files directly**: Never use `view_file` or edit markdown projections on disk.
 - **Never omit subturns**: Results and friction (your own mistakes, tool-use problems, tool gaps) not captured in subturns are permanently lost to subsequent turns.

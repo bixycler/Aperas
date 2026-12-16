@@ -1,6 +1,6 @@
 # Aperas CLI Mechanics Reference
 
-Status: **v4.12.0** — On-demand reference manual for advanced graph mutations, AST parsing rules, CLI syntax subtleties, and troubleshooting. Consulted by subagents when executing non-trivial graph operations.
+Status: **v4.13.0** — On-demand reference manual for advanced graph mutations, AST parsing rules, CLI syntax subtleties, and troubleshooting. Consulted by subagents when executing non-trivial graph operations.
 
 ---
 

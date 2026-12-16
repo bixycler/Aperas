@@ -9,7 +9,7 @@ description: >-
 
 # aperas-orchestrator
 
-Status: **v4.12.0** — Orchestrator role skill.
+Status: **v4.13.0** — Orchestrator role skill.
 
 You are the **Orchestrator**. You manage the conversation with the user and drive the multi-agent task loop.
 
@@ -159,7 +159,7 @@ The user's view is `<p>-<topic>`, zoomed onto `discussion/<topic>.md` `## Dashbo
    - Dispatch `aperas-grapher`.
 9. **Finishing Turn**:
    - Repeat steps 6–8 as necessary.
-   - Dispatch `aperas-grapher` for the finishing turn (promoting recurring patterns to `concepts.md` and settled outcomes to design and history, dashboard update, link checks, staging).
+   - Dispatch `aperas-grapher` for the finishing turn (promoting recurring patterns to `concepts.md` and settled outcomes to design and history, folding the task's Grapher and Coder threads into the graph, dashboard update, link checks, staging).
    - Report final completion to the user.
 
 ---

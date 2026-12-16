@@ -98,7 +98,7 @@ export const ROUTES: readonly RouteSpec[] = [
   { op: 'revive', level: 'graph', route: 'revive', fields: { path: str(true), base: str(), after: str(), ...FLUSH_RELOAD, ...RENDER } },
   { op: 'retype', level: 'graph', route: 'retype', fields: { path: str(true), base: str(), to: str(true), ...FLUSH_RELOAD, ...RENDER } },
   { op: 'project', level: 'graph', route: 'project', files: true, fields: { path: str(true), dryRun: flag(), force: flag(), ...FLUSH_RELOAD, ...RENDER } },
-  { op: 'tree', level: 'graph', route: 'tree', fields: { pathArg: str(), maxDepth: num, noHolders: flag(), showTombstoned: flag(), view, ...RELOAD, format: { type: { enum: ['text', 'render-tree'] } }, ...RENDER } },
+  { op: 'tree', level: 'graph', route: 'tree', fields: { pathArg: str(), maxDepth: num, noHolders: flag(), showTombstoned: flag(), view, detail: { type: { enum: ['long', 'short'] } }, ...RELOAD, format: { type: { enum: ['text', 'render-tree'] } }, ...RENDER } },
   { op: 'path', level: 'graph', route: 'path', fields: { idArg: str(true), ...RELOAD, ...RENDER } },
   { op: 'backlinks', level: 'graph', route: 'backlinks', fields: { pathArg: str(true), includeText: flag(), ...RELOAD, ...RENDER } },
   { op: 'show', level: 'graph', route: 'show', fields: { pathArg: str(true), ...RELOAD, text: optFlag, ...RENDER } },

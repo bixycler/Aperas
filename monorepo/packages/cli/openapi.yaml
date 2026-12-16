@@ -700,6 +700,10 @@ paths:
                   default: false
                 view:
                   type: string
+                detail:
+                  type: string
+                  enum: [long, short]
+                  description: "`long` prints the full text of every node the render shows, after its title, with or without `view`, and changes no choice of which nodes or links are shown or folded; `short` (the default) prints the title alone and the text only of the nodes a view lists or unfolds."
                 reload:
                   type: boolean
                   default: false
@@ -1673,6 +1677,10 @@ paths:
                   default: false
                 view:
                   type: string
+                detail:
+                  type: string
+                  enum: [long, short]
+                  description: "`long` prints the full text of every node the render shows, after its title, with or without `view`, and changes no choice of which nodes or links are shown or folded; `short` (the default) prints the title alone and the text only of the nodes a view lists or unfolds."
                 reload:
                   type: boolean
                   default: false

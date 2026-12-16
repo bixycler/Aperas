@@ -7,7 +7,7 @@ description: >-
 
 # aperas
 
-Status: **v4.13.0** — Base skill for all Aperas roles.
+Status: **v4.14.1** — Base skill for all Aperas roles.
 
 Aperas is an evidence-based knowledge-graph documentation system. This skill establishes the common mental model, traversal discipline, multi-agent protocol, and CLI mechanics used across all roles (`aperas-orchestrator`, `aperas-grapher`, `aperas-coder`).
 
@@ -255,7 +255,7 @@ threads (least abstract — Git-ignored)
 - Citations may point **UP** or **SIDEWAYS**.
 - Citations must **NEVER point DOWN** (except normative singular references, such as a doc's `# Context` section).
 - Nothing above the thread tier may link into `.threads/`. Content reaches the graph from threads by the Grapher copying it up, never by citation.
-- **The fold keeps the gradient**: When a task's threads are folded at its finishing turn, every link into the task from the content graph is repointed to the extracted destination before the blocks go, and the origin gets an up link in place of the old one. The stub left in the thread links up to the destinations and the stub unfolds into them.
+- **The fold keeps the gradient**: When a task's threads are folded at its finishing turn, every link into the task from the content graph is repointed to the extracted destination before the blocks go, and the origin gets an up link in place of the old one. Links between tasks folded in the same pass need no repointing, and a link from a task that stays into a folded one is repointed to the stub or its destination. The stub left in the thread keeps the task heading with one list item under it (what was extracted, links to the destinations, the `Transcript` paths), and a turn that yielded a lesson keeps its Turn heading as a sub-stub linked to the lesson; the stub unfolds into the destinations.
 
 ### Stage Each Verified Step
 - After each verified mutation, stage changes immediately with `git add`:
@@ -280,6 +280,7 @@ High-level cheatsheet for daily CLI use. For the exhaustive reference manual —
 | Operation | Command Pattern | Key Rule / Note |
 |---|---|---|
 | **Peek / View** | `aperas unfold <ref> [--view <n>]` / `tree` | Peek node or render structured view lens |
+| **Read a Subtree** | `aperas tree <ref> --detail long [--depth <n>]` | Full text of every node of the subtree in one call, against `unfold` (one level) and `show --text` (one node); `--detail short` is the default; a link prints as title and id and is not followed |
 | **Inspect State** | `aperas show <ref> [--text]` / `backlinks` | Exact stored text, full record, or dependents |
 | **Insert Turn** | `cat turn.md \| aperas insert <id> --after <a>`| Pipes markdown AST subtree after anchor child |
 | **Zoom View** | `aperas zoom <id> --view <name>` | Re-roots view onto current Ask or Report |
@@ -294,6 +295,7 @@ High-level cheatsheet for daily CLI use. For the exhaustive reference manual —
 ```bash
 aperas unfold <ref> [--view <name>]                          # Peek node or unfold into view
 aperas tree --view <name>                                    # Render structured lens of view
+aperas tree <ref> --detail long [--depth <n>]                # Full text of a whole subtree in one call
 cat turn.md | aperas insert <turn-id> --after <ask>  # Insert Work + Report tree
 aperas zoom <id> --view <name>                       # Re-root view onto Ask/Report
 echo "text" | aperas update <id> --text-only         # Update node (preserves kids)

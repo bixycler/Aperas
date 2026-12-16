@@ -49,6 +49,14 @@
     "stderr": "",
     "error": "'cmd_demo/nowhere.md' isn't a tracked artifact/folder path, deep path, bare node code, or full node id."
   },
+  "tree, long": {
+    "stdout": "aperas://tree/cmd_demo/beta.md\nArtifactNode:<id5>  [ArtifactNode]  beta.md  ║  Beta intro.\n│ BlockNode:<id6>  [heading]  # Beta  ║  Beta intro.\n│ │ BlockNode:<id7>  [heading]  ## Beta Section  ║  Beta section text.\n│ │ BlockNode:<id8>  [heading]  ## Other  ║  Other text.\n",
+    "stderr": ""
+  },
+  "tree, short": {
+    "stdout": "aperas://tree/cmd_demo/beta.md\nArtifactNode:<id5>  [ArtifactNode]  beta.md\n│ BlockNode:<id6>  [heading]  # Beta\n│ │ BlockNode:<id7>  [heading]  ## Beta Section\n│ │ BlockNode:<id8>  [heading]  ## Other\n",
+    "stderr": ""
+  },
   "profile create": {
     "stdout": "[aperas profile] Created 'p1' (Profile:<id17>).\n",
     "stderr": ""
@@ -115,6 +123,10 @@
     "stderr": ""
   },
   "tree in a view": {
+    "stdout": "aperas://tree/cmd_demo\nFolderNode:<id1>  [FolderNode]  cmd_demo\n│ ArtifactNode:<id2>  [ArtifactNode]  alpha.md  ║  To [beta](aperas://id/ArtifactNode:<id5>) and [section](aperas://id/BlockNode:<id7>).\n│ │ BlockNode:<id3>  [heading]  # Alpha  ║  To [beta](aperas://id/ArtifactNode:<id5>) and [section](aperas://id/BlockNode:<id7>).\n│ │ │ BlockNode:<id4>  [heading]  ## Alpha Sec  ║  Alpha text.\n│ │ │ BlockNode:<id3>:links:Link:<id19>  [Link]  → ArtifactNode:<id5>  beta.md  ║  Beta intro.\n│ │ │ │ BlockNode:<id6>  [heading]  # Beta  ║  Beta intro.  [+2]\n│ │ │ BlockNode:<id3>:links:Link:<id20>  [Link]  → BlockNode:<id7>  ## Beta Section  ║  Beta section text.\n│ ArtifactNode:<id5>  [ArtifactNode]  beta.md  ║  Beta intro.  [+1]\n│ ArtifactNode:<id9>  [ArtifactNode]  dup.md  ║  Dup intro.\n│ │ BlockNode:<id10>  [heading]  # Dup  ║  Dup intro.  [+2]\n│ ArtifactNode:<id13>  [ArtifactNode]  gamma.md  ║  Also [section](aperas://id/BlockNode:<id7>) and [later](aperas://id/BlockNode:<id15>).  [+2]\n",
+    "stderr": ""
+  },
+  "tree in a view, long": {
     "stdout": "aperas://tree/cmd_demo\nFolderNode:<id1>  [FolderNode]  cmd_demo\n│ ArtifactNode:<id2>  [ArtifactNode]  alpha.md  ║  To [beta](aperas://id/ArtifactNode:<id5>) and [section](aperas://id/BlockNode:<id7>).\n│ │ BlockNode:<id3>  [heading]  # Alpha  ║  To [beta](aperas://id/ArtifactNode:<id5>) and [section](aperas://id/BlockNode:<id7>).\n│ │ │ BlockNode:<id4>  [heading]  ## Alpha Sec  ║  Alpha text.\n│ │ │ BlockNode:<id3>:links:Link:<id19>  [Link]  → ArtifactNode:<id5>  beta.md  ║  Beta intro.\n│ │ │ │ BlockNode:<id6>  [heading]  # Beta  ║  Beta intro.  [+2]\n│ │ │ BlockNode:<id3>:links:Link:<id20>  [Link]  → BlockNode:<id7>  ## Beta Section  ║  Beta section text.\n│ ArtifactNode:<id5>  [ArtifactNode]  beta.md  ║  Beta intro.  [+1]\n│ ArtifactNode:<id9>  [ArtifactNode]  dup.md  ║  Dup intro.\n│ │ BlockNode:<id10>  [heading]  # Dup  ║  Dup intro.  [+2]\n│ ArtifactNode:<id13>  [ArtifactNode]  gamma.md  ║  Also [section](aperas://id/BlockNode:<id7>) and [later](aperas://id/BlockNode:<id15>).  [+2]\n",
     "stderr": ""
   },

@@ -105,6 +105,12 @@ export function checkTreeFormat(format: string | undefined, viewRef: string | un
   if (format === 'render-tree' && !hasView) throw new Error("'--format render-tree' requires '--view <viewRef>' — the structured render only exists for the view-based renderer.");
 }
 
+/** `--detail` is `long` or `short`; a value after the flag that is anything else, or missing, is refused. `given` tells a flag with no value from no flag at all. */
+export function checkTreeDetail(detail: string | undefined, given: boolean = detail !== undefined): void {
+  if (!given) return;
+  if (detail !== 'long' && detail !== 'short') throw new Error(`'--detail' must be 'long' or 'short', got '${detail ?? ''}'.`);
+}
+
 /** What `aperas tree` prints: the lines of the render, or with `--format render-tree` the structured render, `{ path, tree }`, as JSON text. A result with no address and no render prints one empty line, as `console.log` of the joined lines always did. */
 export function treeOutput(result: TreeResult, format: string | undefined): string[] {
   if (format === 'render-tree') return JSON.stringify({ path: result.path, tree: result.tree }, null, 2).split('\n');

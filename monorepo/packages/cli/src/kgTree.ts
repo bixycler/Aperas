@@ -12,7 +12,7 @@ import { wrap, resolveTreeView, buildRenderTree, buildPlainRenderTree, type Tree
 import { ensureServiceRunning, request } from './service/serviceClient';
 import { wantsHelp, printHelp } from './kgHelp';
 import { takeGraphFlag } from './graphFlag';
-import { checkTreeFormat, treeOutput } from './service/cliLines';
+import { checkTreeDetail, checkTreeFormat, treeOutput } from './service/cliLines';
 
 export { treeLines } from './service/cliLines';
 
@@ -20,7 +20,7 @@ export { treeLines } from './service/cliLines';
  *  `path` is the display path of the node (null for a node with no walkable path) and `address` the address `aperas://<graph id>/<path>` that names it, which the text of the CLI prints as its first line. */
 export interface TreeResult { path: string | null; address: string | null; tree: RenderNodeItem | null }
 
-type TreeReq = { pathArg?: string; maxDepth?: number; noHolders: boolean; showTombstoned: boolean; viewRef?: string; reload?: boolean };
+type TreeReq = { pathArg?: string; maxDepth?: number; noHolders: boolean; showTombstoned: boolean; viewRef?: string; detail?: string; reload?: boolean };
 
 /** A `--view` that names the default view mints it on first use; a refusal after that takes what it minted with it. */
 export function runTree(store: Db, req: TreeReq): TreeResult {
@@ -33,6 +33,7 @@ function renderTree(store: Db, req: TreeReq): TreeResult {
   // `view` stays `undefined` rather than falling back to `resolveTreeView`'s own default-view
   // behavior. `viewRef: 'default'` (typed explicitly) still resolves through `resolveTreeView`,
   // same as every other `--view` value.
+  checkTreeDetail(req.detail);
   const view: TreeView | undefined = req.viewRef !== undefined ? resolveTreeView(store, req.viewRef) : undefined;
   let id: string | null;
   if (req.pathArg !== undefined) {
@@ -48,7 +49,7 @@ function renderTree(store: Db, req: TreeReq): TreeResult {
   }
   const node = wrap(store, id) as unknown as TreeNode;
   const path = node.toPath();
-  const opts = { maxDepth: req.maxDepth, noHolders: req.noHolders, showTombstoned: req.showTombstoned };
+  const opts = { maxDepth: req.maxDepth, noHolders: req.noHolders, showTombstoned: req.showTombstoned, detail: req.detail as 'long' | 'short' | undefined };
   const tree = view ? buildRenderTree(store, id, view, opts) : buildPlainRenderTree(store, id, opts);
   // The address names the node this render actually started from — every line below it is already relative to this point (that's what a tree render *is*), so repeating the full path on each of them would say the same prefix over and over
   // for no reason. It is `aperas path`'s own format (`aperas://<graph id>/<path>`), so it is directly reusable as a `<ref>` elsewhere without a second command. Null (not printed as broken) for whatever `toPath()` itself can't walk: a
@@ -62,7 +63,7 @@ export async function main(): Promise<void> {
     printHelp({
       graph: true,
       description: 'Render the fractal tree from a resolved node.',
-      usage: 'aperas tree [<path>] [--depth <n>] [--view <viewRef>] [--no-holders] [--tombstoned] [--reload] [--graph <id>]',
+      usage: 'aperas tree [<path>] [--depth <n>] [--view <viewRef>] [--no-holders] [--tombstoned] [--detail <long|short>] [--reload] [--graph <id>]',
       args: [
         { name: '<path>', description: "Tracked artifact/folder path, deep path, bare node code, or full node id to render from. Defaults to '.', the artifacts root." },
       ],
@@ -72,6 +73,7 @@ export async function main(): Promise<void> {
         { name: '--no-holders', description: 'Omit placeholder holder nodes from the output.' },
         { name: '--tombstoned', description: 'Reveal tombstoned nodes (tagged (tombstoned)) — hidden entirely by default.' },
         { name: '--format <text|render-tree>', description: "'render-tree' prints buildRenderTree's own structured JSON instead of joined text lines — requires --view. Omitted (or 'text') keeps the default." },
+        { name: '--detail <long|short>', description: "'long' prints the full text of every node shown, after its title (`title  ║  text`), in the plain render and under a view alike; no node or link is shown or folded differently. 'short' (the default) prints the title alone, and the text only of the nodes a view lists or unfolds." },
         { name: '--reload', description: 'Reload the store from disk first, in case something else (e.g. a git pull) changed it since the service started.' },
       ],
     });
@@ -90,9 +92,15 @@ export async function main(): Promise<void> {
   const formatFlagIdx = withoutView.indexOf('--format');
   const format = formatFlagIdx !== -1 ? withoutView[formatFlagIdx + 1] : undefined;
   checkTreeFormat(format, undefined, true);
-  const withoutFlag = formatFlagIdx !== -1
+  const withoutFormat = formatFlagIdx !== -1
     ? withoutView.filter((_, i) => i !== formatFlagIdx && i !== formatFlagIdx + 1)
     : withoutView;
+  const detailFlagIdx = withoutFormat.indexOf('--detail');
+  const detail = detailFlagIdx !== -1 ? withoutFormat[detailFlagIdx + 1] : undefined;
+  checkTreeDetail(detail, detailFlagIdx !== -1);
+  const withoutFlag = detailFlagIdx !== -1
+    ? withoutFormat.filter((_, i) => i !== detailFlagIdx && i !== detailFlagIdx + 1)
+    : withoutFormat;
   const depthFlagIdx = withoutFlag.indexOf('--depth');
   let maxDepth: number | undefined;
   let pathArg: string | undefined;
@@ -112,7 +120,7 @@ export async function main(): Promise<void> {
   // `--format` is the CLI's own choice of what to print, not a field of the request: the service answers the same structure either way, and a structured render needs a view.
   checkTreeFormat(format, viewRef);
   await ensureServiceRunning();
-  const result = await request<TreeResult>({ op: 'tree', graph, pathArg, maxDepth, noHolders, showTombstoned, viewRef, reload });
+  const result = await request<TreeResult>({ op: 'tree', graph, pathArg, maxDepth, noHolders, showTombstoned, viewRef, detail: detail as 'long' | 'short' | undefined, reload });
   for (const line of treeOutput(result, format)) console.log(line);
 }
 

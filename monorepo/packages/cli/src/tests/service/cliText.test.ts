@@ -147,6 +147,8 @@ describe('the text of the Node CLI, recorded byte for byte', () => {
   check('tree of the root', 'tree', ['.', '--depth', '2']);
   check('tree of a node by id', 'tree', ['$alphaSec']);
   check('tree of nothing', 'tree', ['cmd_demo/nowhere.md']);
+  check('tree, long', 'tree', ['cmd_demo/beta.md', '--detail', 'long']);
+  check('tree, short', 'tree', ['cmd_demo/beta.md', '--detail', 'short']);
 
   // profile and views
   check('profile create', 'profile', ['create', 'p1', '--name', 'Profile One', '--kind', 'agent']);
@@ -170,6 +172,7 @@ describe('the text of the Node CLI, recorded byte for byte', () => {
 
   // tree, in a view
   check('tree in a view', 'tree', ['cmd_demo', '--view', 'v1']);
+  check('tree in a view, long', 'tree', ['cmd_demo', '--view', 'v1', '--detail', 'long']);
   check('tree in a view, one level', 'tree', ['cmd_demo', '--view', 'v1', '--depth', '1']);
   check('tree in a view with holders left out', 'tree', ['cmd_demo', '--view', 'v1', '--no-holders']);
   check('tree from the root of a view', 'tree', ['--view', 'v1']);

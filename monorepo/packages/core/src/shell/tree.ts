@@ -24,4 +24,6 @@ export interface TreeOptions {
    *  entirely — issues/treeview.md's "both `unfold` and `tree` should hide them by default". */
   showTombstoned?: boolean;
   view?: TreeView;
+  /** `'long'` prints the full stored text of every node the render shows (a tier-3 breadcrumb and a plain-render node included), where the default `'short'` prints it only for the nodes a view lists or unfolds. It changes no choice of which nodes or links are shown or folded. */
+  detail?: 'long' | 'short';
 }

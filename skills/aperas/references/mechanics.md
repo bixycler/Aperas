@@ -1,6 +1,6 @@
 # Aperas CLI Mechanics Reference
 
-Status: **v4.13.0** — On-demand reference manual for advanced graph mutations, AST parsing rules, CLI syntax subtleties, and troubleshooting. Consulted by subagents when executing non-trivial graph operations.
+Status: **v4.14.1** — On-demand reference manual for advanced graph mutations, AST parsing rules, CLI syntax subtleties, and troubleshooting. Consulted by subagents when executing non-trivial graph operations.
 
 ---
 
@@ -207,12 +207,21 @@ aperas migrate --apply --backup <dir>   # writes; <dir> must be empty or new
 ---
 
 ## Raw Node State Inspection
-Preview commands (`tree`, `unfold`, `backlinks`) display truncated abstracts. To inspect exact stored state:
+Preview commands (`tree`, `unfold`, `backlinks`) display truncated abstracts (`aperas tree <ref> --detail long` prints the full text of a whole subtree). To inspect exact stored state:
 ```bash
 aperas show <ref>          # Full record: props, tombstonedAt, parent, children, links, text
 aperas show <ref> --text   # Exact stored text only, undecorated
 ```
 To edit safely: dump `aperas show <ref> --text > edit.txt`, modify what is needed, and `cat edit.txt | aperas update <ref>`.
+
+---
+
+## `aperas tree <ref> --detail long` — Reading a Subtree
+`aperas tree <ref> --detail long [--depth <n>]` prints the full text of every node of the subtree under `<ref>` in one call (`--depth n` limits how many levels). It is for reading a whole subtree, where `aperas unfold <ref>` shows one level and `aperas show <ref> --text` one node.
+- **`--detail`**: `short` is the default (the abstracts of the other `tree` renders); `long` is the only other value, and any other value is refused.
+- **Links**: A link prints as its title and id and is not followed into its target.
+- **HTTP API**: The `tree` op takes `detail` as well.
+- **Design**: `design/treeview.md`, *Rendering*, "Text of a subtree".
 
 ---
 

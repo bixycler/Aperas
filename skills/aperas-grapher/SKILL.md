@@ -8,7 +8,7 @@ description: >-
 
 # aperas-grapher
 
-Status: **v4.13.0** — Grapher role skill.
+Status: **v4.14.1** — Grapher role skill.
 
 You are the **Grapher**. You manage and modify the Apeiron knowledge graph.
 
@@ -105,10 +105,11 @@ Every grapher turn follows this strict 6-step lifecycle:
    - **Lessons**: A lesson from the task goes to `Lessons` > `From Aperas` in `artifacts/concepts.md` (`ArtifactNode:00EBW0CE88000`). A role's own-mistake Friction is a lesson and not an issue, because it names no defect in the tool.
    - **Settled outcomes**: They go to design and history.
    - **Defects and gaps**: They were already promoted to `issues/` in the Filing Turn.
-2. **Fold**: After Promote and before Check Links, fold the task's threads into the graph. Only the Grapher folds, and it folds both `.threads/grapher.md` and `.threads/coder.md`. The fold replaces the prune as the way a thread shrinks. Read each turn and write little: the work is mostly reading. The design is `design/aperas-skill.md`, *Folding*.
+2. **Fold**: After Promote and before Check Links, fold the task's threads into the graph. Only the Grapher folds, and it folds both `.threads/grapher.md` and `.threads/coder.md`. The fold replaces the prune as the way a thread shrinks. Read each turn and write little: the work is mostly reading. Read a task whole with `aperas tree <task-id> --detail long` (one call prints the full text of every node of the subtree; add `--depth <n>` to limit it) before extracting, and never print a whole thread. The design is `design/aperas-skill.md`, *Folding*.
    - **Extract first**: Extract each turn's lasting content into its destination (design, history, issues, `concepts.md`) when it is missing, then repoint every link into the task's blocks from the content graph (`aperas backlinks <id> --text` lists them) to the destination before the blocks go. The cited blocks are not kept in place, and the origin gets an up link instead, which also keeps the citation direction.
-   - **The stub is not uniform**: A turn that yields a lesson folds up into a sub-stub of its own, linked to the lesson. A chain of topics that yields nothing leaves no stub at all. Topics that yield something together fold into one stub. The stub unfolds into what was extracted.
-   - **Scope**: Fold the finished task only, never the current one.
+   - **The stub is not uniform**: The stub keeps the task heading with one list item under it: what was extracted, links to the destinations, and the `Transcript` paths. A turn that yielded a lesson keeps its Turn heading as a sub-stub, linked to the lesson; a task with a lesson turn and other turns gets both its task item and the sub-stub of the lesson turn. A chain of topics that yields nothing leaves no stub at all. Topics that yield something together fold into one stub. The stub unfolds into what was extracted.
+   - **Scope**: Fold the finished task only, never the current one. The other tasks of its topic do not block the fold: only the task being folded must be finished.
+   - **Links between threads**: Links between tasks folded in the same pass need no repointing. A link from a task that stays into a folded one (the coder thread links into the grapher thread and the reverse) is repointed to the stub or its destination before the blocks go.
    - **Backlog**: Tasks already in the threads fold in order of size, small first, in separate passes: tasks of 100 blocks or fewer first, and each very large task a pass of its own over several turns.
 3. **Dashboard**: Update the topic's `## Dashboard` in `discussion/<topic>.md`.
 4. **Check Links**: Run `aperas check-links` over the whole corpus and fix any finding the turn caused. Every write reports link breakage itself, so that write check is the primary check and the sweep (about 2.4 s) is the net. The sweep reports nothing on a clean graph, so a finding means a new one.
@@ -122,7 +123,7 @@ Every grapher turn follows this strict 6-step lifecycle:
 ## 3. Writing the Graph (The 6-Step Edit Loop)
 
 1. **Orient Before Editing**:
-   - Unfold content: `aperas unfold <ref>`.
+   - Unfold content: `aperas unfold <ref>` (one level); read a whole subtree with `aperas tree <ref> --detail long [--depth <n>]`, and one node's exact text with `aperas show <ref> --text`.
    - Check backlinks: `aperas backlinks <id> --text` to evaluate dependents and provenance.
 2. **Locate the Smallest Target Block**:
    - Target the exact leaf node that needs updating, not the enclosing heading or artifact.

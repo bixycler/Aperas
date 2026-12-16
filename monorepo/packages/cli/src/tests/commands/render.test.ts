@@ -11,6 +11,7 @@ import { runTree, treeLines, type TreeResult } from '../../kgTree';
 import { runShow } from '../../kgShow';
 import { runUnfold, unfoldEntryText } from '../../kgUnfold';
 import { runRemove } from '../../kgRemove';
+import { runFold } from '../../kgFold';
 import { makeFixtureStore, type FixtureStore } from '../support/fixture.ts';
 import { buildCorpus, idOf, linkIdsOf, parentPairs, parseTree, type Corpus } from '../support/commandsCorpus.ts';
 
@@ -46,6 +47,35 @@ describe('render commands', () => {
       assert.equal(pairs.get(c.itemTwo), c.dup);
       assert.ok(entries.every((e) => e.id !== ''), 'every line carries an id and a label');
       assert.ok(entries.every((e) => !e.line.includes('║')), 'a plain render shows titles only, no abstract');
+    });
+
+    test('detail long prints the stored text of every node after its title, and short is the default render', () => {
+      const long = parseTree(lines(runTree(fx.store, { pathArg: 'cmd_demo/beta.md', detail: 'long', ...plain })));
+      const bare = lines(runTree(fx.store, { pathArg: 'cmd_demo/beta.md', ...plain }));
+      assert.deepEqual(lines(runTree(fx.store, { pathArg: 'cmd_demo/beta.md', detail: 'short', ...plain })), bare, 'short is the default');
+      assert.deepEqual(long.map((e) => e.id), parseTree(bare).map((e) => e.id), 'the same nodes are shown');
+      const text = runShow(fx.store, c.betaSec).text;
+      const sec = long.find((e) => e.id === c.betaSec)!;
+      assert.ok(sec.rest.endsWith(`║  ${text}`), `the text of a node is the one \`show --text\` prints: ${sec.line}`);
+      assert.ok(long.filter((e) => e.label === 'heading' || e.label === 'paragraph').every((e) => e.rest.includes('║')), 'every block that has text prints it');
+    });
+
+    test('detail long keeps maxDepth, and with a view it adds the text of the title-only nodes and changes nothing of what is shown or folded', () => {
+      const cut = lines(runTree(fx.store, { pathArg: 'cmd_demo/beta.md', maxDepth: 1, detail: 'long', ...plain }));
+      assert.ok(cut.some((l) => l.trim() === '│ │ …'), 'the cut is marked');
+      const view = resolveTreeView(fx.store, 'default');
+      runUnfold(fx.store, c.betaSec, view); // the artifact and the heading above it are breadcrumbs
+      const short = lines(runTree(fx.store, { pathArg: 'cmd_demo/beta.md', viewRef: 'default', ...plain }));
+      const long = lines(runTree(fx.store, { pathArg: 'cmd_demo/beta.md', viewRef: 'default', detail: 'long', ...plain }));
+      assert.deepEqual(parseTree(long).map((e) => e.id), parseTree(short).map((e) => e.id), 'the same nodes');
+      const tags = (ls: string[]): string[] => ls.map((l) => /\[\+\d+\]\s*$/.exec(l)?.[0] ?? '');
+      assert.deepEqual(tags(long), tags(short), 'the folds are the same');
+      const titleOnly = parseTree(short).filter((e) => !e.line.includes('║') && e.label !== 'Link');
+      assert.ok(titleOnly.length > 0, 'the view leaves nodes of the title only');
+      assert.ok(long.filter((l) => !l.includes('→')).length > 0);
+      const longById = new Map(parseTree(long).map((e) => [e.id, e]));
+      assert.ok(titleOnly.some((e) => longById.get(e.id)!.line.includes('║')), 'a node that was title-only has its text under long');
+      runFold(fx.store, c.betaSec, view); // the cases after this one share the default view
     });
 
     test('the same node is reached by a deep path, a bare code, a full id and the aperas:// forms, and the breadcrumb is its path', () => {

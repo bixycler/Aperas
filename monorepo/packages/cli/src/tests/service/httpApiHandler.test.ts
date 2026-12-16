@@ -286,6 +286,7 @@ describe('the HTTP API handler: the credentials and their scopes', () => {
       ['tree', { format: 'text' }],
       ['tree', { showTombstoned: true }],
       ['tree', { noHolders: true }],
+      ['tree', { detail: 'long' }],
       ['unfold', { ref: 'x', peek: true }],
       ['unfold', { ref: 'x', showTombstoned: true }],
       ['backlinks', { pathArg: 'x', includeText: false }],
@@ -816,6 +817,17 @@ describe('the HTTP API handler: ready-made lines', () => {
       assert.deepEqual([a.status, errorOf(a).code], [400, 'bad_request'], op);
       assert.match(errorOf(a).message, /goes with "render": true/, op);
     }
+  });
+
+  test('the field detail of tree reaches the request, and a value other than long or short is a bad request', async () => {
+    const { deps, runs } = makeDeps({ answer: { result: { path: 'design/x.md', address: 'aperas://main.kg/design/x.md', tree: null } } });
+    const ok = await call(deps, { path: onGraph('main.kg', 'tree'), body: { pathArg: 'design/x.md', detail: 'long' } });
+    assert.equal(ok.status, 200);
+    assert.deepEqual(runs[0]!.req, { op: 'tree', pathArg: 'design/x.md', noHolders: false, showTombstoned: false, detail: 'long', reload: false });
+    const bad = await call(deps, { path: onGraph('main.kg', 'tree'), body: { pathArg: 'design/x.md', detail: 'full' } });
+    assert.equal(bad.status, 400);
+    assert.equal(errorOf(bad).code, 'bad_request');
+    assert.equal(runs.length, 1, 'the refused one did not run');
   });
 
   test('a refusal in the lines is an error answer as the operation\'s own is: resolve of a path that names no node ends in its first refusal', async () => {

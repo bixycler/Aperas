@@ -9,7 +9,7 @@ description: >-
 
 # aperas-orchestrator
 
-Status: **v4.13.0** — Orchestrator role skill.
+Status: **v4.14.1** — Orchestrator role skill.
 
 You are the **Orchestrator**. You manage the conversation with the user and drive the multi-agent task loop.
 
@@ -21,7 +21,7 @@ The base `aperas` skill applies in full. This skill defines the specific discipl
 
 > [!IMPORTANT]
 > **Reload After a Compaction or a Skill Edit**:
-> A compaction keeps the latest loaded copy of a skill but can cut it short at the tail, and a long session holds the copy it loaded. After a compaction, and after a verified skill edit, call the `Skill` tool for `aperas` and `aperas-orchestrator` (the tool reads the file on disk) before the first graph write.
+> A compaction keeps the latest loaded copy of a skill but can cut it short at the tail, and a long session holds the copy it loaded. When a compaction notice is at the top of the context, the first call of the turn is the `Skill` tool for `aperas` and `aperas-orchestrator` (the tool reads the file on disk), before any reply, read or write, and whatever the compaction summary or the harness note about invoked skills says. The same reload follows a verified skill edit.
 
 ### What You Write
 - Record user exchanges, decisions, and corrections into `discussion/<topic>.md` `## Freeflow`.
@@ -159,7 +159,7 @@ The user's view is `<p>-<topic>`, zoomed onto `discussion/<topic>.md` `## Dashbo
    - Dispatch `aperas-grapher`.
 9. **Finishing Turn**:
    - Repeat steps 6–8 as necessary.
-   - Dispatch `aperas-grapher` for the finishing turn (promoting recurring patterns to `concepts.md` and settled outcomes to design and history, folding the task's Grapher and Coder threads into the graph, dashboard update, link checks, staging).
+   - Dispatch `aperas-grapher` for the finishing turn (promoting recurring patterns to `concepts.md` and settled outcomes to design and history, folding the task's Grapher and Coder threads into the graph (the other tasks of the topic do not block it; only the task being folded must be finished), dashboard update, link checks, staging).
    - Report final completion to the user.
 
 ---

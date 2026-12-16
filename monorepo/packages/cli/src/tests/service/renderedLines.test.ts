@@ -115,6 +115,8 @@ describe('the lines the service returns are the text the Node CLI prints', () =>
   same('tree of the root', 'tree', { pathArg: '.', maxDepth: 2 });
   same('tree of a node by id', 'tree', { pathArg: '$alphaSec' });
   same('tree of nothing', 'tree', { pathArg: 'cmd_demo/nowhere.md' });
+  same('tree, long', 'tree', { pathArg: 'cmd_demo/beta.md', detail: 'long' });
+  same('tree, short', 'tree', { pathArg: 'cmd_demo/beta.md', detail: 'short' });
 
   same('profile create', 'profiles/create', { handle: 'p1', name: 'Profile One', kind: 'agent' });
   same('profile create view', 'views/create', { name: 'v1', profileHandle: 'p1' });
@@ -138,6 +140,7 @@ describe('the lines the service returns are the text the Node CLI prints', () =>
   same('tree in a view, one level', 'tree', { pathArg: 'cmd_demo', view: 'v1', maxDepth: 1 });
   same('tree in a view with holders left out', 'tree', { pathArg: 'cmd_demo', view: 'v1', noHolders: true });
   same('tree from the root of a view', 'tree', { view: 'v1' });
+  same('tree in a view, long', 'tree', { pathArg: 'cmd_demo', view: 'v1', detail: 'long' });
   same('tree as the structured render', 'tree', { pathArg: 'cmd_demo', view: 'v1', format: 'render-tree' });
   same('tree as the structured render without a view', 'tree', { pathArg: 'cmd_demo', format: 'render-tree' });
 

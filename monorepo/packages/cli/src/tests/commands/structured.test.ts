@@ -32,6 +32,20 @@ describe('the structured results of tree, resolve, insert, path and unfold', () 
       assert.equal(treeLines(r).length, 5, 'the address, the artifact, its heading and the two sections below it');
     });
 
+    test('detail long fills the text of the items of the plain render, and short leaves them without', () => {
+      const walk = (n: { children?: unknown[] } & Record<string, unknown>, out: Array<Record<string, unknown>> = []): Array<Record<string, unknown>> => { out.push(n); for (const k of n.children ?? []) walk(k as never, out); return out; };
+      const long = walk(runTree(fx.store, { pathArg: 'cmd_demo/beta.md', detail: 'long', ...plain }).tree as never);
+      const short = walk(runTree(fx.store, { pathArg: 'cmd_demo/beta.md', detail: 'short', ...plain }).tree as never);
+      assert.ok(short.every((n) => n.text === undefined && n.abstract === undefined));
+      const heading = long.find((n) => n.id === c.betaSec)!;
+      assert.equal(typeof heading.text, 'string');
+      assert.equal(heading.abstract !== undefined, true);
+    });
+
+    test('a detail other than long or short is refused', () => {
+      assert.throws(() => runTree(fx.store, { pathArg: 'cmd_demo/beta.md', detail: 'full', ...plain }), /'--detail' must be 'long' or 'short', got 'full'/);
+    });
+
     test('a depth cuts a node that has children (truncated), and not one that has none', () => {
       const r = runTree(fx.store, { pathArg: 'cmd_demo/beta.md', maxDepth: 1, ...plain });
       const heading = (r.tree as unknown as { children: Array<{ id: string; truncated: boolean; children: unknown[] }> }).children[0]!;

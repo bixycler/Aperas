@@ -250,7 +250,7 @@ export type ServiceRequest =
   // `pathArg` omitted (rather than defaulted to `'.'`) means "resolve from `viewRef`'s own `root`"
   // (design/treeview.md's "root records the current zoom", set by `aperas zoom`) — `runTree` itself
   // falls back to the corpus root if that view has none set.
-  | { op: 'tree'; graph?: string; pathArg?: string; maxDepth?: number; noHolders: boolean; showTombstoned: boolean; viewRef?: string; reload: boolean }
+  | { op: 'tree'; graph?: string; pathArg?: string; maxDepth?: number; noHolders: boolean; showTombstoned: boolean; viewRef?: string; detail?: 'long' | 'short'; reload: boolean }
   | { op: 'path'; graph?: string; idArg: string; reload: boolean }
   // `kg:backlinks` (Aperas-apeironngn-design.md §4 Step 13) — read-only reverse lookup, `reload`-
   // capable like `tree`/`path` above.

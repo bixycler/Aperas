@@ -179,12 +179,13 @@ fn tree(mut args: Args) -> Res {
     let has_view = args.0.iter().any(|a| a == "--view");
     let view = args.option("--view");
     let format = args.option("--format");
+    let detail = args.option("--detail");
     let depth = args.option("--depth").and_then(|d| d.trim().parse::<f64>().ok()).filter(|d| d.is_finite());
     // No path and no `--view` at all means the root; a view with no path means the view's own root.
     let path = args.first().map(str::to_string).or_else(|| (!has_view).then(|| ".".to_string()));
     let project = start()?;
     let mut body = Body::default();
-    body.opt("pathArg", path).opt("graph", graph).opt("view", view).opt("format", format).when("noHolders", no_holders).when("showTombstoned", tombstoned).when("reload", reload);
+    body.opt("pathArg", path).opt("graph", graph).opt("view", view).opt("format", format).opt("detail", detail).when("noHolders", no_holders).when("showTombstoned", tombstoned).when("reload", reload);
     if let Some(d) = depth {
         body.set("maxDepth", d);
     }
@@ -566,6 +567,9 @@ mod tests {
         assert_eq!(last.option("--view"), None);
         assert_eq!(last.0, words(&["x"]));
         assert_eq!(args(&["", "x"]).first(), None);
+        let mut d = args(&["x", "--detail", "long", "--view", "v"]);
+        assert_eq!(d.option("--detail"), Some("long".to_string()));
+        assert_eq!(d.0, words(&["x", "--view", "v"]));
     }
 
     #[test]

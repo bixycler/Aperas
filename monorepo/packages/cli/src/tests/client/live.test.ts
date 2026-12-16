@@ -94,6 +94,7 @@ describe('the client and the Node CLI, run live on a scratch service', { skip: !
   same('tree of a folder, one level deep', 'tree', ['cmd_demo', '--depth', '1'], { stdout: /alpha\.md/ });
   same('tree of an artifact without holders', 'tree', ['cmd_demo/alpha.md', '--no-holders']);
   same('tree of a node by its id', 'tree', ['$beta']);
+  same('tree, long', 'tree', ['cmd_demo/beta.md', '--detail', 'long'], { stdout: /║/ });
   same('tree in a graph named by the flag', 'tree', ['cmd_demo', '--graph', 'tree']);
   same('show', 'show', ['cmd_demo/alpha.md/Alpha'], { stdout: /"text"/ });
   same('show --text', 'show', ['$beta', '--text'], { stdout: /Beta intro|Beta/ });
@@ -110,6 +111,13 @@ describe('the client and the Node CLI, run live on a scratch service', { skip: !
   same('show of a node that is not there is refused', 'show', ['cmd_demo/nowhere.md'], { status: 1, stderr: /^\[aperas\] Failed: / });
   same('show with no argument prints the usage', 'show', [], { status: 1, stderr: /^Usage: aperas show / });
   same('profile with no subcommand prints the usage', 'profile', [], { status: 1, stderr: /^Usage: aperas profile \{create/ });
+
+  test('a bad detail is refused by both', async () => {
+    const node = await runNode('tree', ['cmd_demo', '--detail', 'full']);
+    const binary = runBinary(['tree', 'cmd_demo', '--detail', 'full']);
+    assert.deepEqual([node.status, binary.status, binary.stdout], [1, 1, '']);
+    assert.match(binary.stderr, /^\[aperas\] Failed: .*detail/);
+  });
 
   test('a bad format is refused by both, in the words of each', async () => {
     const node = await runNode('tree', ['cmd_demo', '--format', 'xml']);

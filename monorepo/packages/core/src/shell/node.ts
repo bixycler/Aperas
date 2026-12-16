@@ -1768,6 +1768,15 @@ export interface RenderLinkItem {
   children: RenderItem[];
 }
 
+/** The full stored text a node shows: an `ArtifactNode`/`FolderNode` reads its frontmatter `description` and falls back to `.text` while it has none (every already-tracked artifact/folder gets one on its next ingest — `ingestFromDisk`/`buildFolderTree`
+ *  both seed it from the old `extractAbstract` value when no explicit `description:` exists — so this keeps a not-yet-reingested or migration-failed node showing something); any other node reads its `.text`. */
+function fullTextOf(node: TreeNode, id: string): string | undefined {
+  const kind = nodeKindFromId(id);
+  return kind === 'ArtifactNode' || kind === 'FolderNode'
+    ? (getProp(node as unknown as HasProps, 'description') ?? (node.text as unknown as string | undefined))
+    : (node.text as unknown as string | undefined);
+}
+
 /** One `TreeNode`'s line plus whatever it reveals beneath it — the three own-line tiers plus
  *  breadcrumb-passthrough child pruning (§5). `parentQualifiesForPreview` is true for the starting
  *  node and for any node reached as the plain listed child of a genuinely-unfolded parent; false
@@ -1792,7 +1801,7 @@ function buildNodeItem(
   // tier 1 (genuinely unfolded, regardless of parent) or tier 2 (parent qualifies) -> title+abstract;
   // tier 3 (bare breadcrumb) -> title alone. Previously just `parentQualifiesForPreview`, which
   // wrongly demoted a genuinely-unfolded node reached through a non-qualifying parent to tier 3.
-  const showAbstract = parentQualifiesForPreview || isGenuinelyUnfolded;
+  const showAbstract = parentQualifiesForPreview || isGenuinelyUnfolded || opts.detail === 'long';
 
   const childDepth = hidden ? depth : depth + 1;
   // Tombstoned entries aren't filtered out of these two arrays — each still routes through
@@ -1830,15 +1839,8 @@ function buildNodeItem(
     // instead reads its own frontmatter `description` (discussion/core.md's 2026-09-20 redesign) —
     // `.text` there is retired to a private rename-detection fingerprint, never shown to a reader.
     if (showAbstract) {
-      const kind = nodeKindFromId(id);
-      // Falls back to `.text` when `description` isn't set yet — every already-tracked artifact/
-      // folder gets one on its next ingest (`ingestFromDisk`/`buildFolderTree` both seed it from the
-      // old `extractAbstract` value when no explicit frontmatter `description:` exists), but this
-      // keeps a not-yet-reingested or migration-failed node showing *something* rather than nothing
-      // in the meantime.
-      const abstractSource = kind === 'ArtifactNode' || kind === 'FolderNode'
-        ? (getProp(node as unknown as HasProps, 'description') ?? (node.text as unknown as string | undefined))
-        : (node.text as unknown as string | undefined);
+      // Falls back to `.text` when `description` isn't set yet — see `fullTextOf`.
+      const abstractSource = fullTextOf(node, id);
       if (abstractSource !== undefined) {
         fullText = abstractSource;
       }
@@ -2081,10 +2083,18 @@ function plainRenderItem(store: Db, node: TreeNode, depth: number, opts: TreeOpt
       if (item) children.push(item);
     }
   }
+  const isTextlessList = !hidden && nodeKindFromId(id) === 'BlockNode' && (node as unknown as BlockNode).type === 'list';
+  // `--detail long`: the same text and preview a view-listed node gets (`buildNodeItem`), so one `toText` prints `title  ║  text`; the plain render's default is the title alone.
+  let text: string | undefined;
+  let abstract: string | undefined;
+  if (!hidden && opts.detail === 'long') {
+    text = fullTextOf(node, id);
+    abstract = isTextlessList ? `(no text of its own — see kg:unfold ${id})` : text !== undefined ? truncateForPreviewWithHint(text, id) : undefined;
+  }
   return {
     kind: 'node', id, depth, found: true, hidden,
     displayLabel: hidden ? '' : displayLabel(id, node), title: hidden ? '' : node.title as string,
-    isTextlessList: !hidden && nodeKindFromId(id) === 'BlockNode' && (node as unknown as BlockNode).type === 'list',
+    abstract, text, isTextlessList,
     tier: 'title-only', holder: hidden ? false : holder, starred: false,
     tombstonedAt: hidden ? undefined : (node as unknown as { tombstonedAt?: string }).tombstonedAt,
     hiddenCount: 0, truncated, backlinkCount: hidden ? 0 : backlinks(store, id, 'target').length, children,

@@ -8,7 +8,7 @@ description: >-
 
 # aperas-coder
 
-Status: **v4.13.0** — Coder role skill.
+Status: **v4.14.1** — Coder role skill.
 
 You are the **Coder**. You inspect, map, and modify source code in this codebase.
 
@@ -27,7 +27,7 @@ Every coder turn follows this strict 6-step lifecycle:
      ```
    - Review any specific nodes named in the dispatch message or Ask.
    - Start from the Grapher's survey cited in the Ask; do not duplicate graph exploration.
-   - Recover context from earlier turns in `.threads/coder.md` if continuing an active task.
+   - Recover context from earlier turns in `.threads/coder.md` if continuing an active task; read a turn or a task whole with `aperas tree <id> --detail long [--depth <n>]` (full text of every node of the subtree in one call), never a whole thread.
 
 2. **Execute Work**:
    - Perform code inspection or edits according to the turn's scope (survey vs implementation).

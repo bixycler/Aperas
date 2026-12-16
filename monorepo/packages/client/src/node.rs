@@ -1,5 +1,5 @@
 //! The verbs that run on Node: `init`, `identity`, `skill`, `service`, `serve` and `migrate`, and everything else this client does not do (`--help` of a verb, the top-level help, a verb it does not know).
-//! The client runs `node <the directory of this binary>/aperas.js <args>` with the environment, standard input, output and error it was given, and exits with the status Node ended with.
+//! The client runs `node aperas.js <args>` with the environment, standard input, output and error it was given, and exits with the status Node ended with; `aperas.js` is the one beside this binary, else the one in `../dist/` of its directory (the npm package).
 
 use std::io::ErrorKind;
 use std::os::unix::process::ExitStatusExt;
@@ -8,9 +8,27 @@ use std::process::{Command, Stdio};
 
 pub const NODE_MISSING: &str = "[aperas] This command runs on Node.js, which was not found on the PATH. Install Node.js to use it.";
 
-/// The bundle of the Node CLI, which sits beside this binary.
+/// Where the bundle of the Node CLI is looked for, given the resolved path of this binary: beside it (the built copy of the service, and a copy of the binary installed with the bundle), then in `../dist/` of the directory
+/// it is in (the npm package: the binary replaces `bin/aperas` and the bundle is `dist/aperas.js` of the package). The first that exists; when none does, the one beside the binary, which the message of a missing bundle names.
+pub fn bundle_for(exe: &Path) -> PathBuf {
+    let dir = match exe.parent() {
+        Some(dir) => dir,
+        None => return PathBuf::from("aperas.js"),
+    };
+    let beside = dir.join("aperas.js");
+    let package = dir.join("..").join("dist").join("aperas.js");
+    if beside.exists() {
+        beside
+    } else if package.exists() {
+        package
+    } else {
+        beside
+    }
+}
+
+/// The bundle of the Node CLI, found from the path this binary runs from (`current_exe` gives it with symbolic links followed).
 pub fn bundle() -> PathBuf {
-    std::env::current_exe().ok().and_then(|exe| exe.parent().map(|d| d.join("aperas.js"))).unwrap_or_else(|| PathBuf::from("aperas.js"))
+    std::env::current_exe().map(|exe| bundle_for(&exe)).unwrap_or_else(|_| PathBuf::from("aperas.js"))
 }
 
 /// Runs `program script args...` and gives the exit status: Node's own, or 128 plus the signal that ended it. `Err` is the message to print when the program or the script is missing.
@@ -97,6 +115,35 @@ mod tests {
     fn a_missing_node_is_one_fixed_message() {
         let file = script("missing", "exit 0");
         assert_eq!(run_child("aperas-no-such-node-program", &file, &[]), Err(NODE_MISSING.to_string()));
+    }
+
+    fn tree(name: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!("aperas-client-node-tree-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("bin")).unwrap();
+        fs::create_dir_all(root.join("dist")).unwrap();
+        root
+    }
+
+    #[test]
+    fn the_bundle_is_looked_for_beside_the_binary_then_in_dist_of_the_directory_above() {
+        let root = tree("lookup");
+        let exe = root.join("bin").join("aperas");
+        assert_eq!(bundle_for(&exe), root.join("bin").join("aperas.js"), "none there: the one beside the binary is named");
+        fs::write(root.join("dist").join("aperas.js"), "").unwrap();
+        assert_eq!(bundle_for(&exe), root.join("bin").join("..").join("dist").join("aperas.js"), "the package layout");
+        fs::write(root.join("bin").join("aperas.js"), "").unwrap();
+        assert_eq!(bundle_for(&exe), root.join("bin").join("aperas.js"), "beside the binary comes first");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_bundle_found_in_dist_runs() {
+        let root = tree("run");
+        fs::write(root.join("dist").join("aperas.js"), "exit 3").unwrap();
+        let found = bundle_for(&root.join("bin").join("aperas"));
+        assert_eq!(run_child("sh", &found, &[]), Ok(3));
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]

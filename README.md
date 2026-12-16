@@ -37,8 +37,9 @@ and why WebAssembly was left is in the
 
 ## Two ways to use it
 
-- **Use the released package.** `npm install -g aperas`, then `aperas init` in an empty directory.
-  See [`monorepo/packages/cli/README.md`](monorepo/packages/cli/README.md), the README that the package
+- **Use the released package.** `npm install -g aperas`, then `aperas init` in an empty directory. On
+  Linux x64 the command `aperas` is a Rust binary (about 2 ms a command); on any other platform it is the
+  Node CLI (about 150 ms). See [`monorepo/packages/cli/README.md`](monorepo/packages/cli/README.md), the README that the package
   ships.
 - **Work on Aperas from a checkout** (below): run the TypeScript source directly, run the tests, build
   the bundle.
@@ -55,6 +56,7 @@ changed in 0.4.0. A graph written by 0.2.x or 0.3.x must be migrated once, with 
 - **Node.js** 22 or later, with npm. The package declares `"engines": { "node": ">=22" }`, and 22 is
   the only version the project is run on.
 - **git**.
+- **Rust** (`cargo`), to build the client binary `aperas` of a checkout (the package on Linux x64 ships it built).
 - **Python 3**, only for the scripts in `monorepo/scripts/` and for the suites that run them.
 
 Tested with Node 22.22.1, npm 9.2.0 and Python 3.14.4 on Linux.
@@ -66,7 +68,7 @@ git clone git@github.com:bixycler/Aperas.git      # or https://github.com/bixycl
 cd Aperas/monorepo
 npm install
 npm run aperas -- --help
-npm run aperas -- --version      # aperas 0.4.0
+npm run aperas -- --version      # aperas 0.5.0
 ```
 
 `npm run aperas -- <verb> <args>` runs `packages/cli/src/aperas.ts` through `tsx`, so every edit to
@@ -88,13 +90,13 @@ git clone git@github.com:bixycler/AperasKG.git ../../AperasKG      # or https://
 ```
 
 To start with an empty graph of your own instead, make a project directory anywhere and run `aperas init`
-in it, through [the shim](#the-shim) below (or, without the shim, from `Aperas/monorepo` with `APERAS_CWD`
-set to the new directory):
+in it, through [the two commands](#the-two-commands) below (or, without them, from `Aperas/monorepo` with
+`APERAS_CWD` set to the new directory):
 
 ```sh
 mkdir /path/to/my-project && cd /path/to/my-project
 aperas init --name "My project"
-# or, without the shim, from Aperas/monorepo:
+# or, without the commands, from Aperas/monorepo:
 APERAS_CWD=/path/to/my-project npm run aperas -- init --name "My project"
 ```
 
@@ -110,40 +112,44 @@ package, not this checkout's source) does the same for every command that needs 
 else the working directory); so does a run from this checkout's source. `--version`, `--help`, `init`,
 `skill install` and `identity` need no graph and run.
 
-### The shim
+### The two commands
 
-So that a bare `aperas` runs the checkout's source from any directory, save these lines as
-`~/.local/bin/aperas` (with the path of your own checkout), make the file executable and make sure
-`~/.local/bin` is on your `PATH`:
+A checkout has two commands, both of which keep the caller's directory in `APERAS_CWD` and so act on the
+project of the directory they were called from.
 
-```sh
-#!/bin/sh
-here=$(pwd)
-cd /path/to/Aperas/monorepo && exec env -u LD_LIBRARY_PATH APERAS_CWD="${APERAS_CWD:-$here}" node_modules/.bin/tsx packages/cli/src/aperas.ts "$@"
-```
+- **`aperas`** is the Rust binary of `monorepo/packages/client`. It talks to the service that runs the built
+  copy of the code (`monorepo/.built/current/`), so a command takes about 2 ms. It needs `cargo`. From
+  `monorepo/`, `npm run refresh:built` builds the bundle, the webapp and the binary into `.built/current/`,
+  and a symbolic link puts the binary on your `PATH`:
 
-```sh
-mkdir -p ~/.local/bin
-chmod +x ~/.local/bin/aperas
-```
+  ```sh
+  mkdir -p ~/.local/bin
+  ln -s /path/to/Aperas/monorepo/.built/current/aperas ~/.local/bin/aperas
+  ```
 
-Each part has a job:
+  The binary looks for `aperas.js` beside the path it runs from, links followed, then in `../dist/` of that
+  directory (the layout of the npm package). It serves the content verbs
+  itself and runs `init`, `identity`, `skill install`, `service`, `serve` and `migrate` through Node.
+- **`aperas-src`** runs the checkout's source (`packages/cli/src/aperas.ts` through `tsx`), so every edit is
+  live on the next command. Save these lines as `~/.local/bin/aperas-src` (with the path of your own
+  checkout) and make the file executable:
 
-- `here=$(pwd)` and `cd /path/to/Aperas/monorepo`: `node_modules/.bin/tsx` and `packages/cli/src/aperas.ts` are
-  relative paths into the workspace, so the shim stands in `monorepo/` before it runs them. The `cd` would hide
-  the directory the shim was called from, so the shim records it first and hands it on as `APERAS_CWD`, set for
-  that one exec only and never exported into your shell. An `APERAS_CWD` that you set yourself is kept. The CLI
-  starts from that directory and walks up to the nearest `aperas.config.json`, so the command acts on the
-  project of the directory it was called from, whichever that is, and `aperas init` can be run through the shim.
-- `exec` replaces the shell with the node process, so stdin (`insert` and `update` read piped Markdown),
-  signals and the exit status pass straight through.
-- `env -u LD_LIBRARY_PATH` unsets `LD_LIBRARY_PATH` for the node process only. It matters on a host that exports
-  a `LD_LIBRARY_PATH` of its own libraries, which makes node fail at start with an OpenSSL error.
-- `"$@"` forwards every argument unchanged.
+  ```sh
+  #!/bin/sh
+  here=$(pwd)
+  cd /path/to/Aperas/monorepo && exec env -u LD_LIBRARY_PATH APERAS_CWD="${APERAS_CWD:-$here}" node_modules/.bin/tsx packages/cli/src/aperas.ts "$@"
+  ```
 
-`npm run aperas -- <verb>` is the other way in, and it always starts in `monorepo/`: it does not read where it
-was called from. To act on another directory, set `APERAS_CWD` by hand
-(`APERAS_CWD=/path/to/my-project npm run aperas -- service status`).
+  `here=$(pwd)` records the directory it was called from before the `cd` into `monorepo/`, where the relative
+  paths to `tsx` and the source hold, and hands it on as `APERAS_CWD`, set for that one exec only (an
+  `APERAS_CWD` that you set yourself is kept). `exec` replaces the shell with the node process, so stdin,
+  signals and the exit status pass through. `env -u LD_LIBRARY_PATH` matters on a host that exports a
+  `LD_LIBRARY_PATH` of its own libraries, which makes node fail at start with an OpenSSL error.
+
+`npm run aperas -- <verb>` is the other way in to the source, and it always starts in `monorepo/`: it does not
+read where it was called from. To act on another directory, set `APERAS_CWD` by hand
+(`APERAS_CWD=/path/to/my-project npm run aperas -- service status`). A change reaches the service only by
+`npm run refresh:built` and a restart of the service.
 
 ### A first command
 
@@ -177,8 +183,8 @@ when absent), `graphs` (the project's mirrors, each a record `{ "apeiron": ..., 
 paths relative to the config; a plain path with `Apeiron/` and `artifacts/` directly under it, or one record,
 stands for a list of one), the optional `default`, the settings `httpPort`, `runtimeDir` and `threadSizeCap`
 (the size past which a thread reports a warning). The id of a mirror's graph is the `graphId` of the
-`aperas.graph.json` in its `Apeiron/` directory, and `tree` without one. A shim or a wrapper that changes
-directory hands the caller's directory on as `APERAS_CWD` before it does (see [The shim](#the-shim)), so the
+`aperas.graph.json` in its `Apeiron/` directory, and `tree` without one. A wrapper that changes
+directory hands the caller's directory on as `APERAS_CWD` before it does (see [The two commands](#the-two-commands)), so the
 walk-up starts from where the caller was; a caller outside the project sets `APERAS_CWD` by hand.
 
 The service binds to the graph it was started in for its whole life. To change graph, run
@@ -224,7 +230,7 @@ the scratch service.
 From `monorepo/`:
 
 ```sh
-npm run verify                        # the commit suite: run before a commit
+npm run verify                        # the commit, graphops, processes, caches and client suites in turn: run before a commit
 npm run verify -- --suite essential   # a few seconds: run after every change
 npm run verify -- --group links       # one group of test files
 npm run verify -- --help              # the suites, their budgets and the groups
@@ -235,10 +241,17 @@ npm run verify -- --help              # the suites, their budgets and the groups
 | `essential` | 5 s | after every change |
 | `commit` | 60 s | before a commit (the default) |
 | `models` | 30 s | when the engine, lookups, mirror or write layer change |
-| `service` | 40 s | when the service, the lock, the settings or the handshake change |
+| `graphops` | 60 s | with `commit`, before a commit: what the commands do to the graph |
+| `processes` | 30 s | with `commit`: `init`, the no-graph answers and how a command starts |
+| `caches` | 25 s | when the caches or the search option of the service change |
+| `client` | 60 s | when the Rust client changes: `cargo build` and `cargo test`, and the client against a live service |
+| `compare` | 120 s | when the client or a printed line changes: the client against the Node CLI, byte for byte |
+| `service` | 29 s | when the start, the stop, the restart or the settings of the service change |
+| `servicestate` | 26 s | when the status, the locks or the start of the service change |
 | `tools` | 30 s | when the test runner changes |
 | `cutover` | 40 s | when the cutover scripts, a service start or the migration scripts change |
 | `differential` | 40 s | when `scripts/differential/` changes (needs the graph in `AperasKG` beside the checkout; see [its README](monorepo/scripts/differential/README.md)) |
+| `release` | 90 s | when the packaging, the launcher or the postinstall changes: the tarballs packed, installed into scratch prefixes and run |
 | `demand` | none | everything above plus the corpus checks on a copy of the real mirror; on request only |
 
 A test is a standalone `<name>.test.ts` file in a group directory under
@@ -250,10 +263,21 @@ A test is a standalone `<name>.test.ts` file in a group directory under
 npm run build:aperas
 ```
 
-writes `monorepo/packages/cli/dist/`: one bundled `aperas.js`, the built webapp in `web/`, the skills,
-`README.md`, `LICENSE`, `CHANGELOG.md` and a `package.json` for the package `aperas` (with its
-`engines` and an explicit `files` list). That directory is what is published; `npm pack --dry-run` in
-it lists what the package holds.
+writes `monorepo/packages/cli/dist/`, the payload of the package `aperas`: one bundled `aperas.js`, the
+built webapp in `web/`, the skills and agent definitions, `README.md`, `LICENSE` and `CHANGELOG.md`. The
+packages themselves are made from `monorepo/` by
+
+```sh
+npm run pack:release -- --out <directory>
+```
+
+which builds the client binary (`cargo build --release`), builds the payload again, and writes two
+tarballs and publishes nothing: `aperas-linux-x64-<version>.tgz` (the binary only; `os` linux, `cpu` x64) and
+`aperas-<version>.tgz` (a launcher script `bin/aperas`, `install.js`, the payload in `dist/` and the
+documents; the launcher runs the Node CLI, and the `postinstall` replaces it with the binary of the platform
+package when that is installed). It fails when the versions of the packages and of the crate differ. Linux
+x64 is the only platform with a package; the platforms are listed in `monorepo/packages/cli/buildPlan.mjs`.
+`npm run verify -- --suite release` packs, installs both tarballs into a scratch prefix and runs them.
 
 ## Layout
 

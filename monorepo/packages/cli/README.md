@@ -16,9 +16,14 @@ to read it with the tool it documents.
 npm install -g aperas
 ```
 
-Needs Node.js 22 or later (the package declares it in `engines`). The package has no other
-dependency; it puts one command, `aperas`, on your `PATH`. `aperas --version` prints the version
-installed.
+Needs Node.js 22 or later (the package declares it in `engines`). It puts one command, `aperas`, on your
+`PATH`; `aperas --version` prints the version installed.
+
+On **Linux x64** npm also installs the package `aperas-linux-x64`, an optional dependency, and the command
+is its binary: a program of about 600 KiB that answers a command in about 2 ms and runs the six verbs that
+need Node (`init`, `identity`, `skill install`, `service`, `serve`, `migrate`) through Node. On any other
+platform, or when scripts are off (`--ignore-scripts`), the command is a small Node script that runs the
+whole CLI, about 150 ms a command; the commands and their output are the same.
 
 ## Start a new graph
 
@@ -111,7 +116,7 @@ another needs its own port.
 
 ### The handshake
 
-A client and the service must agree before a command runs: the wire protocol (3 in this release), the
+A client and the service must agree before a command runs: the wire protocol (5 in this release), the
 project's identity (its `projectId` and the real paths of its graphs), the stored shape of the mirrors (2)
 and the set of operations of the service. A client of this version that meets a service of older code, or of
 another project, refuses with a message that says what differs and to run `aperas service restart`; the

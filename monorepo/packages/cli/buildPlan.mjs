@@ -9,22 +9,56 @@ import { basename, join } from 'node:path';
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 
-/** Everything `dist` ships, by name: a stray file left in `dist` cannot reach the registry. */
+/** What the build of the payload (`payload.mjs`, `dist/` of the CLI package) holds, by name: the bundle and what it reads beside itself, and the documents. A stray file left in `dist` cannot reach the registry. */
 export const DIST_FILES = ['aperas.js', 'web', 'skills', 'agents', 'README.md', 'LICENSE', 'CHANGELOG.md'];
 
-/** The `package.json` written into `dist` for the `aperas` package of version `version`. */
+/** The payload files that go to `dist/` of the package `aperas` (the bundle and what it reads beside itself); the documents go to the package root. */
+export const PAYLOAD_DIR_FILES = ['aperas.js', 'web', 'skills', 'agents'];
+
+/** The platforms that have a package of their own: the one place that names them. The package of a platform is `aperas-<os>-<cpu>` (`platformPackageName`) and holds the binary of the client built for `target`. */
+export const PLATFORMS = [{ os: 'linux', cpu: 'x64', target: 'x86_64-unknown-linux-gnu' }];
+
+/** The name of the package that holds the binary of a platform. */
+export function platformPackageName({ os, cpu }) {
+  return `aperas-${os}-${cpu}`;
+}
+
+const REPOSITORY = { type: 'git', url: 'git+https://github.com/bixycler/Aperas.git' };
+
+/** The files of the package `aperas` (by name, as `files` of its `package.json`): the launcher, the postinstall, the payload in `dist/` and the documents. */
+export const PACKAGE_FILES = ['bin', 'install.js', 'dist', 'README.md', 'LICENSE', 'CHANGELOG.md'];
+
+/** The `package.json` of the package `aperas` of version `version`: its command is `bin/aperas` (the launcher of the Node CLI, which `install.js` replaces with the binary of the platform when a platform package is installed), and each platform package is an optional dependency at the same version. */
 export function distPackageJson(version, license) {
   return {
     name: 'aperas',
     version,
     license: license || 'Unlicense',
     type: 'module',
-    bin: { aperas: './aperas.js' },
+    bin: { aperas: 'bin/aperas' },
+    scripts: { postinstall: 'node install.js' },
+    optionalDependencies: Object.fromEntries(PLATFORMS.map((p) => [platformPackageName(p), version])),
     engines: { node: '>=22' },
-    repository: { type: 'git', url: 'git+https://github.com/bixycler/Aperas.git' },
+    repository: { ...REPOSITORY },
     homepage: 'https://github.com/bixycler/Aperas#readme',
     bugs: { url: 'https://github.com/bixycler/Aperas/issues' },
-    files: [...DIST_FILES],
+    files: [...PACKAGE_FILES],
+  };
+}
+
+/** The `package.json` of the package of a platform: the binary only, installed on that operating system and processor and no other. */
+export function platformPackageJson(platform, version, license) {
+  return {
+    name: platformPackageName(platform),
+    version,
+    description: `The \`aperas\` command for ${platform.os} on ${platform.cpu}: the binary that the package \`aperas\` installs as its command.`,
+    license: license || 'Unlicense',
+    os: [platform.os],
+    cpu: [platform.cpu],
+    repository: { ...REPOSITORY },
+    homepage: 'https://github.com/bixycler/Aperas#readme',
+    bugs: { url: 'https://github.com/bixycler/Aperas/issues' },
+    files: ['bin', 'LICENSE'],
   };
 }
 

@@ -5,10 +5,35 @@ those of the npm package `aperas` and of the workspace in this repository, which
 
 ## Unreleased
 
-Changes since 0.4.0. No upgrade step; the one change in default behaviour is the tombstone grace window.
+## 0.5.0 - 2026-12-16
+
+Changes since 0.4.0. There is no migration step: the stored shape of the mirror is still 2. **Stop the
+service and start it again after upgrading**, because the handshake is protocol 5 and a client and a
+service of different protocols refuse each other. The changes in default behaviour are the tombstone grace
+window and the removal of the webapp's old `/api/*` routes.
 
 ### For a user of the package
 
+- **An HTTP API, version 1**, under `/v1/projects/<id>`, on the unix socket and on TCP: a browser scope
+  (a per-run token, 8 operations) and a backend scope (a Bearer secret), structured results, a `settings`
+  operation, a `batch` route and a graph catalog. `monorepo/packages/cli/openapi.yaml` describes it. The webapp
+  is a client of `/v1`; its old `/api/*` routes are gone.
+- **On Linux x64 the package installs a Rust binary as `aperas`.** A command takes about 2 ms where the
+  Node CLI takes about 150 ms, and it prints the same text byte for byte. The binary is in the package
+  `aperas-linux-x64`, an optional dependency of `aperas` at its exact version, and `aperas`'s `postinstall`
+  puts it in place of the command file `bin/aperas`. The binary serves the content verbs itself and runs
+  `init`, `identity`, `skill install`, `service`, `serve` and `migrate` through Node, from the bundle in the
+  package's `dist/`. **Linux x64 only**: on any other platform, and with `npm install --ignore-scripts`,
+  the command stays a small Node launcher script that runs the whole Node CLI as before (nothing is lost
+  but the speed). The packages are made by `npm run pack:release -- --out <dir>` from `monorepo/` and are
+  not published yet.
+- **`--graph <id>`** on the content verbs and on `flush` names the graph of a project that has several; the
+  project-level routes of the API take the same optional `graph`.
+- **Faster start and safer files for a large graph.** The service keeps a per-block cache of broken links,
+  so the start sweep went from 2.7 s to 67 ms on the real mirror; `check-links --full` still sweeps
+  everything. A `search` setting turns the search index on; off, it loads nothing. The mirror is written to a
+  temporary file, synced and renamed, so a crash cannot leave a half-written file. The service's heap comes
+  from the `heapMb` setting (`APERAS_HEAP_MB`), and its run directory and socket are owner-only.
 - **`aperas revive <id> [--after <sibling>]`** brings a tombstoned block back with its own id. It refuses
   a live node, a tombstone host, a place out of range and a host in another graph. The links are
   re-derived from the text; a link that cannot be resolved is skipped and printed with its reason. The
@@ -38,6 +63,27 @@ Changes since 0.4.0. No upgrade step; the one change in default behaviour is the
 
 ### In the repository only
 
+- **`aperas` is a small Rust program in a checkout.** The crate `packages/client` (about 1,000 lines) builds
+  the binary `aperas`, which `npm run refresh:built` puts beside `aperas.js` in `.built/current/` and which
+  is the one entry in a checkout. It talks to the service directly: a command takes about 2 ms, where the
+  Node CLI takes about 150 ms, and it prints the same text byte for byte. The verbs it does not serve itself
+  (`init`, `identity`, `skill install`, `service`, `serve`, `migrate`) it runs by starting Node as a child
+  process. It takes the handshake facts from `aperas service status --client-identity`, cached against the
+  service lock. The shim is gone; `aperas-src` is the command that runs the source.
+- The service answers `render: true` with the ready-made lines of the Node CLI (`lines`, `errLines`,
+  `exit`), built by `src/service/cliLines.ts`, which the Node CLI prints from as well; every graph-level
+  operation has a project-level twin, `POST /v1/projects/<id>/<op>`, and a stray argument naming another
+  graph is refused on the per-graph routes. The handshake is `GET .../ping` and `POST .../handshake`
+  (`PROTOCOL` 5; 4 was the structured results).
+- New test suites `graphops`, `client`, `compare` and `caches`, and `npm run verify` now runs `commit`,
+  `graphops`, `processes`, `caches` and `client`. `compare` (`npm run verify -- --suite compare`) holds the
+  write verbs and their prompts against the Node CLI byte for byte, with the accepted differences as pairs.
+- `monorepo/bench/scale/` holds the scale survey: a synthetic graph generator, a project maker, a heap probe
+  and measurement scripts; they refuse a RAM-backed directory.
+- Skills 4.11.0: `aperas flush` once before `git add`, before a `grep` of the mirror and at the end of a turn;
+  reload the skills after a compaction; `md_to_html.py` renders a projected document.
+- Skills 4.12.0: the bare `aperas` described as the Rust binary and `aperas-src` as the source, the five
+  suites of `npm run verify`.
 - The test suite `service` is split into `service` and `servicestate`, both in `demand`; new tests for
   `revive`, the grace window, the performance work, the link filter, the write check, the slug guard, the
   anchor index and the service account and logs.

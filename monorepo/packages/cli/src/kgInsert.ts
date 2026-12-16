@@ -32,6 +32,10 @@ import { getProp, type HasProps, type PropEntry } from '@aperas/core/props';
 import { resolveBlockLinks, assertLinksAcceptable, convertPipedTree, convertStoredBlocksAgain, type LinkResolutionStats } from '@aperas/core/shell/artifacts';
 import { ensureServiceRunning, request } from './service/serviceClient';
 import { wantsHelp, printHelp } from './kgHelp';
+import { takeGraphFlag } from './graphFlag';
+import { insertOutput } from './service/cliLines';
+
+export { insertLines, insertLinksLine } from './service/cliLines';
 
 export interface InsertReq {
   path: string;
@@ -274,22 +278,6 @@ export function runInsert(store: Db, req: InsertReq): InsertResult {
   return { mode: 'created', created, linkResolution };
 }
 
-/** The lines of `aperas insert` for a result of `runInsert`: one for each node it created, or the one for the node it promoted or moved. */
-export function insertLines(result: InsertResult): string[] {
-  const line = (n: InsertedNode, what: string): string => `aperas://id/${n.id}  [${n.label}]  ${n.title}  (${what})`;
-  switch (result.mode) {
-    case 'created': return result.created.map((n) => line(n, 'created'));
-    case 'promoted': return [line(result.node, 'promoted in place')];
-    case 'moved': return [line(result.node, `moved ${result.side} ${result.anchor}`)];
-  }
-}
-
-/** The line that counts the links of what an insert created, or null when it made none. */
-export function insertLinksLine(result: InsertResult): string | null {
-  const links = result.mode === 'created' ? result.linkResolution : undefined;
-  return links && links.resolved + links.dangling > 0 ? `[aperas insert]   Links: ${links.resolved} resolved, ${links.dangling} dangling, ${links.changed} changed.` : null;
-}
-
 /** `isTTY` alone isn't reliable — confirmed live: a non-interactive harness (no controlling
  *  terminal at all, nothing actually piped either) also reads `isTTY` as falsy, so relying on it
  *  alone put a bare `kg:insert <path>` into create mode with empty content instead of falling back
@@ -304,9 +292,10 @@ async function readStdinIfPiped(): Promise<string | undefined> {
 }
 
 export async function main(): Promise<void> {
-  const rawArgs = process.argv.slice(2);
+  const { graph, rest: rawArgs } = takeGraphFlag(process.argv.slice(2));
   if (wantsHelp(rawArgs)) {
     printHelp({
+      graph: true,
       description: 'Position, promote, or (with piped markdown) create a Block node.',
       usage: [
         'aperas insert [--base <path>] <path> [--after <anchor>|--before <anchor>]',
@@ -351,10 +340,8 @@ export async function main(): Promise<void> {
   const markdown = await readStdinIfPiped();
 
   await ensureServiceRunning();
-  const result = await request<InsertResult>({ op: 'insert', path, base, markdown, after, before, flush, reload });
-  for (const line of insertLines(result)) console.log(line);
-  const linksLine = insertLinksLine(result);
-  if (linksLine !== null) console.log(linksLine);
+  const result = await request<InsertResult>({ op: 'insert', graph, path, base, markdown, after, before, flush, reload });
+  for (const line of insertOutput(result)) console.log(line);
 }
 
 if (process.argv[1]?.endsWith('kgInsert.ts')) {

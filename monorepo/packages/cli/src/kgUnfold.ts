@@ -18,6 +18,10 @@ import { displayLabel } from '@aperas/core/shell/tree';
 import { truncateForPreviewWithHint } from '@aperas/core/astParser';
 import { ensureServiceRunning, request } from './service/serviceClient';
 import { wantsHelp, printHelp } from './kgHelp';
+import { takeGraphFlag } from './graphFlag';
+import { unfoldLines } from './service/cliLines';
+
+export { unfoldEntryText, unfoldLines } from './service/cliLines';
 
 /** `ref` for a `TreeNode` resolves the normal deep-path way; for a `Link`, only a bare id
  *  (snowflake code) is accepted — a `Link` has no `path` field and no natural slug of its own to
@@ -81,29 +85,6 @@ export interface UnfoldResult {
   text?: string;
   tombstoned?: boolean;
   children: UnfoldEntry[];
-}
-
-/** The line text of one entry of an unfold (everything after `<id>  [<label>]  `), built from its fields: the `→ <target id>` of a link, the title, `  ║  ` and the text, then `  (tombstoned)` and `  [+<hiddenCount>]`. The separator is
- *  free-form prose on both sides, so a script cannot otherwise tell where one ends and the other begins, the way it safely can for the `id` and `[kind]` fields. */
-export function unfoldEntryText(e: Pick<UnfoldEntry, 'targetId' | 'title' | 'text' | 'tombstoned' | 'hiddenCount'>): string {
-  const head = e.targetId !== undefined ? `→ ${e.targetId}  ` : '';
-  const body = e.text !== undefined ? `${e.title}  ║  ${e.text}` : e.title;
-  return `${head}${body}${e.tombstoned ? '  (tombstoned)' : ''}${e.hiddenCount ? `  [+${e.hiddenCount}]` : ''}`;
-}
-
-/** The lines of `aperas unfold` for a result of `runUnfold`: the address of the node when it has one, its line, then the entries, one level of `│ ` deeper for each level of `children`. */
-export function unfoldLines(result: UnfoldResult): string[] {
-  const lines: string[] = [];
-  if (result.address !== null) lines.push(result.address);
-  lines.push(`${result.id}  [${result.label}]  ${unfoldEntryText(result)}`);
-  const walk = (entries: UnfoldEntry[], depth: number): void => {
-    for (const entry of entries) {
-      lines.push(`${'│ '.repeat(depth)}${entry.id}  [${entry.label}]  ${unfoldEntryText(entry)}`);
-      if (entry.children) walk(entry.children, depth + 1);
-    }
-  };
-  walk(result.children, 1);
-  return lines;
 }
 
 /** One node's own children/links as a flat list of entries, the same shape for the plain-`TreeNode` case of `runUnfold` and for the `Link` branch, which reuses it to actually list its target's children (not just a count of them).
@@ -193,11 +174,12 @@ export function runUnfold(store: Db, pathArg: string, view: TreeView | null, sho
 }
 
 export async function main(): Promise<void> {
-  const rawArgs = process.argv.slice(2);
+  const { graph, rest: rawArgs } = takeGraphFlag(process.argv.slice(2));
   if (wantsHelp(rawArgs)) {
     printHelp({
+      graph: true,
       description: "Add one TreeNode/Link ref to a TreeView's unfolds set — only that one ref; the view's own rendering decides what becomes visible as a result. Prints the target's title plus each immediate child's/link's abstract as a preview of what just got revealed.",
-      usage: 'aperas unfold <ref> [--view <viewRef>] [--tombstoned] [--flush] [--reload]',
+      usage: 'aperas unfold <ref> [--view <viewRef>] [--tombstoned] [--flush] [--reload] [--graph <id>]',
       args: [
         { name: '<ref>', description: 'TreeNode (deep path, bare node code, or full id) or Link (bare id only — a Link has no path of its own) to reveal.' },
       ],
@@ -230,7 +212,7 @@ export async function main(): Promise<void> {
   }
 
   await ensureServiceRunning();
-  const result = await request<UnfoldResult>({ op: 'unfold', ref: pathArg, viewRef, peek, showTombstoned, flush, reload });
+  const result = await request<UnfoldResult>({ op: 'unfold', graph, ref: pathArg, viewRef, peek, showTombstoned, flush, reload });
 
   // Same breadcrumb, same `aperas://tree/<path>` format, and the same omit-rather-than-print-broken
   // posture as `kg:tree` (`kgTree.ts`) for whatever `toPath()` can't walk — one line for the node

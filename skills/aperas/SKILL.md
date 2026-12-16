@@ -57,8 +57,8 @@ The task loop assumes separate contexts for the three roles, so check first whet
 ### The Caller of the CLI
 Every recipe writes the command as `aperas <verb>`, and the default caller is the global bare `aperas`.
 - **A project with an executable `./aperas` in its root**: It has a local install, and `./aperas` is the caller of that project instead. The recipes are the same and only the command name differs.
-- **Everywhere else**: The bare `aperas` applies, and so it does in this repository, where it is the built copy of the service (the `aperas-src` command runs the checkout's source; see *Working on the Aperas checkout* in [`references/mechanics.md`](references/mechanics.md)).
-- **The caller's directory**: A command starts from the caller's directory (`APERAS_CWD` when set, else the working directory) and walks up to the nearest `aperas.config.json`, which is the project. The wrapper and the shims keep the directory they were called from, and no recipe sets `APERAS_APEIRON_ROOT` or `APERAS_ARTIFACTS_ROOT`.
+- **Everywhere else**: The bare `aperas` applies, and so it does in this repository, where it is the Rust binary that talks to the built copy of the service (the `aperas-src` command runs the checkout's source; see *Working on the Aperas checkout* in [`references/mechanics.md`](references/mechanics.md)).
+- **The caller's directory**: A command starts from the caller's directory (`APERAS_CWD` when set, else the working directory) and walks up to the nearest `aperas.config.json`, which is the project. The bare `aperas` (a Rust binary) and the `aperas-src` shim keep the directory they were called from, and no recipe sets `APERAS_APEIRON_ROOT` or `APERAS_ARTIFACTS_ROOT`.
 - **A wrong caller**: The service refuses a client of another project (the handshake), so the worst a wrong caller does is show a staleness note.
 - **`<skills-dir>`**: The directory that holds the installed skills (`.agents/skills`, `.claude/skills` or `skills`). The recipes below write the script paths under it.
 
@@ -318,7 +318,7 @@ The service is the orchestrator's, and its authority is graded by what it finds.
 ### Verification Scope — Code vs. Skills
 - **Code/Engine changes** (run from `monorepo/`):
   - After an edit, run the tests of what you changed with `npm run verify -- --group <area>` and `npm run verify -- --suite essential` (a budget of 5 seconds).
-  - Before handing a code change back, and at Step 7, run `npm run verify`, which runs the `commit` suite and then the `processes` suite, each against its own budget (60 and 30 seconds); the reporter prints a warning once a run is past its suite's budget. `npm run verify:processes` runs the second alone.
+  - Before handing a code change back, and at Step 7, run `npm run verify`, which runs the `commit`, `graphops`, `processes`, `caches` and `client` suites in that order, each against its own budget; the reporter prints a warning once a run is past its suite's budget. `npm run verify:processes` runs the `processes` suite alone.
   - If a suite passes its budget, stop and report to the user: the suite has outgrown its budget and needs a split. Do not keep waiting.
   - `npm run verify -- --suite demand` runs the corpus checks on a copy of the real mirror; it takes more than a minute, has no budget and prints no warning, so run it only when the user asks for it.
   - A new test is a standalone `<name>.test.ts` file in a group directory under `monorepo/packages/cli/src/tests/`, named in a suite under `suites/`.

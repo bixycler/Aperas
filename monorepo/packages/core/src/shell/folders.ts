@@ -14,6 +14,7 @@ import { buildFolderTree, collectFolderPaths, countFolders, type FolderReaders, 
 import type { PendingLinkCodes } from '../artifacts';
 import { resolveBlockLinks, convertParsedTree, convertTextLinks, derivedPathOrNull } from './artifacts';
 import { aliasedPath } from './address';
+import type { GraphName } from '@aperas/core/apeironNgn/interface';
 import { resolveGivenIds, type DroppedGivenId } from './givenIds';
 import { matchLeftoverByAbstract } from '../reconcile';
 import type { PropEntry } from '../props';
@@ -44,21 +45,21 @@ export interface FolderSweepStats {
  *  unchanged here. A matched rename reuses the existing `folderId` (via `buildFolderTree`'s own
  *  `FolderReaders`, answered from the one map by path, same rename rule as the original); a tombstone sets one field
  *  directly rather than replacing the whole document. */
-export function ingestFolderTree(store: Db, force: boolean = false): { folderCount: number; sweep: FolderSweepStats; pendingRemovals: string[]; droppedGivenIds: Array<DroppedGivenId & { path: string }> } {
+export function ingestFolderTree(store: Db, force: boolean = false, graph: GraphName = store.defaultGraph): { folderCount: number; sweep: FolderSweepStats; pendingRemovals: string[]; droppedGivenIds: Array<DroppedGivenId & { path: string }> } {
   // The folder step is one unit: a refusal in it takes the folders it made with it (the write layer's `guard`). The steps of a command that were complete before it (a file tracked) stay.
-  return store.write.guard(() => ingestFolders(store, force));
+  return store.write.guard(() => ingestFolders(store, force, graph));
 }
 
-function ingestFolders(store: Db, force: boolean): { folderCount: number; sweep: FolderSweepStats; pendingRemovals: string[]; droppedGivenIds: Array<DroppedGivenId & { path: string }> } {
-  const artifactsDir = artifactsRootOf(store);
+function ingestFolders(store: Db, force: boolean, graph: GraphName): { folderCount: number; sweep: FolderSweepStats; pendingRemovals: string[]; droppedGivenIds: Array<DroppedGivenId & { path: string }> } {
+  const artifactsDir = artifactsRootOf(store, graph);
 
-  const liveFolderIds = liveDocumentIdsOfKind(store, 'FolderNode', [store.defaultGraph]);
-  const folderAt = (path: string): string | undefined => store.maps.liveAtPath(path, { kind: 'FolderNode' });
+  const liveFolderIds = liveDocumentIdsOfKind(store, 'FolderNode', [graph]);
+  const folderAt = (path: string): string | undefined => store.maps.liveAtPath(path, { graph, kind: 'FolderNode' });
   const keyOf = (id: string | undefined): string | undefined => (id === undefined ? undefined : id.slice(id.indexOf(':') + 1));
   const droppedGivenIds: Array<DroppedGivenId & { path: string }> = [];
   const readers: FolderReaders = {
     folderKeyAt: (path) => keyOf(folderAt(path)),
-    artifactKeyAt: (path) => keyOf(store.maps.liveAtPath(path, { kind: 'ArtifactNode' })),
+    artifactKeyAt: (path) => keyOf(store.maps.liveAtPath(path, { graph, kind: 'ArtifactNode' })),
     existingAt(path) {
       const id = folderAt(path);
       if (id === undefined) return undefined;
@@ -77,8 +78,8 @@ function ingestFolders(store: Db, force: boolean): { folderCount: number; sweep:
     resolveIds: (root, folderKey, path) => {
       for (const d of resolveGivenIds(store, root, `FolderNode:${folderKey}`)) droppedGivenIds.push({ ...d, path });
     },
-    convertTree: (root, path, lang) => { convertParsedTree(store, root, aliasedPath(store, store.defaultGraph, path), lang); },
-    convertText: (text, path) => convertTextLinks(store, text, aliasedPath(store, store.defaultGraph, path)).text,
+    convertTree: (root, path, lang) => { convertParsedTree(store, root, aliasedPath(store, graph, path), lang); },
+    convertText: (text, path) => convertTextLinks(store, text, aliasedPath(store, graph, path)).text,
   };
   // The paths of the live folders, each once: a path held by two live nodes is one entry, the holder the map answers.
   const livePaths = [...new Set(liveFolderIds.map((id) => derivedPathOrNull(store, id)).filter((p): p is string => p !== null))];
@@ -160,12 +161,12 @@ function ingestFolders(store: Db, force: boolean): { folderCount: number; sweep:
   // The tree below is written from the disk walk, which does not list what is gone from the disk: a removal that is held back leaves the node alive, so the node is put back under the container it had (a node with no container has no derived path,
   // and the sweep of the next run could no longer find it).
   const containers = new Map<string, string>();
-  for (const id of [...liveFolderIds, ...liveDocumentIdsOfKind(store, 'ArtifactNode', [store.defaultGraph])]) {
+  for (const id of [...liveFolderIds, ...liveDocumentIdsOfKind(store, 'ArtifactNode', [graph])]) {
     const parent = (wrap(store, id) as unknown as FolderNode).parent;
     if (parent !== undefined) containers.set(id, parent.id);
   }
   console.log(`[ApeironNgn Folders] Ingesting folder tree (${folderCount} folder(s))...`);
-  (wrapOrCreate(store, `FolderNode:${tree.folderId}`, {}) as unknown as FolderNode).hydrateFromParsed(tree);
+  (wrapOrCreate(store, `FolderNode:${tree.folderId}`, { graph }) as unknown as FolderNode).hydrateFromParsed(tree);
   for (const [id, container] of containers) {
     const node = wrap(store, id) as unknown as FolderNode;
     if (node.parent !== undefined || node.tombstonedAt !== undefined || !nodeExists(store, container)) continue;

@@ -19,6 +19,8 @@ import { documentOf } from '@aperas/core/shell/mirrorDump';
 import { nodeExists, graphOfId } from '@aperas/core/shell/db';
 import { ensureServiceRunning, request } from './service/serviceClient';
 import { wantsHelp, printHelp } from './kgHelp';
+import { takeGraphFlag } from './graphFlag';
+import { showLines } from './service/cliLines';
 
 export function runShow(store: Db, pathArg: string): Record<string, unknown> {
   const id = resolveDeepPath(store, pathArg);
@@ -28,11 +30,12 @@ export function runShow(store: Db, pathArg: string): Record<string, unknown> {
 }
 
 export async function main(): Promise<void> {
-  const rawArgs = process.argv.slice(2);
+  const { graph, rest: rawArgs } = takeGraphFlag(process.argv.slice(2));
   if (wantsHelp(rawArgs)) {
     printHelp({
+      graph: true,
       description: 'Print a node\'s exact stored fields — full text, props, tombstonedAt, and every other field as actually recorded, no truncation, no anchor stripping, no rendering.',
-      usage: 'aperas show <ref> [--text] [--reload]',
+      usage: 'aperas show <ref> [--text] [--reload] [--graph <id>]',
       args: [
         { name: '<ref>', description: 'Tracked artifact/folder path, deep path, bare node code, or full node id to inspect.' },
       ],
@@ -52,14 +55,10 @@ export async function main(): Promise<void> {
   }
 
   await ensureServiceRunning();
-  const doc = await request<ReturnType<typeof runShow>>({ op: 'show', pathArg, reload });
-  if (showText) {
-    const text = typeof doc.text === 'string' ? doc.text : '';
-    process.stdout.write(text);
-    if (text && !text.endsWith('\n')) process.stdout.write('\n');
-    return;
-  }
-  console.log(JSON.stringify(doc, null, 2));
+  const doc = await request<ReturnType<typeof runShow>>({ op: 'show', graph, pathArg, reload });
+  // The lines are one write: their text joined, as the one the caller reads is one text. An empty text prints nothing.
+  const lines = showLines(doc, showText);
+  if (lines.length > 0) console.log(lines.join('\n'));
 }
 
 if (process.argv[1]?.endsWith('kgShow.ts')) {

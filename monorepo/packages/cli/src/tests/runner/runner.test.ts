@@ -176,6 +176,7 @@ describe('runner', () => {
     assert.match(r.stdout, /^usage: run\.mjs/);
     assert.match(r.stdout, /^ {2}essential +5 s +\d+ files?/m);
     assert.match(r.stdout, /^ {2}commit +60 s +\d+ files?/m);
+    assert.match(r.stdout, /^ {2}graphops +60 s +\d+ files?/m);
     assert.match(r.stdout, /^ {2}models +30 s +\d+ files?/m);
     assert.match(r.stdout, /^ {2}service +29 s +\d+ files?/m);
     assert.match(r.stdout, /^ {2}servicestate +26 s +\d+ files?/m);
@@ -185,7 +186,7 @@ describe('runner', () => {
     assert.match(r.stdout, /^ {2}differential +40 s +\d+ files?/m);
     assert.match(r.stdout, /^ {2}demand +no budget +\d+ files?/m);
     assert.match(r.stdout, /^ {2}runner +2 files/m);
-    for (const name of ['essential', 'commit', 'models', 'service', 'servicestate', 'caches', 'tools', 'cutover', 'differential', 'demand']) {
+    for (const name of ['essential', 'commit', 'graphops', 'models', 'service', 'servicestate', 'caches', 'client', 'compare', 'tools', 'cutover', 'differential', 'demand']) {
       const line = lines(r.stdout).find((l) => l.startsWith(`  ${name} `));
       assert.ok(line, name);
       assert.match(line, /(\.|\.\.\.)$/, `${name}: description ends with a period or an ellipsis`);

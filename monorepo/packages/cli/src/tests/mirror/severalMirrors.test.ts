@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { graphSettingsOf, resolveProjectConfig } from '@aperas/core/graphConfig';
-import { artifactsRootOf, graphOfId, newDb, openDb, pathGraphs, type Db } from '@aperas/core/shell/db';
+import { artifactsRootOf, filesGraphs, graphOfId, newDb, openDb, pathGraphs, type Db } from '@aperas/core/shell/db';
 import { dumpMirror } from '@aperas/core/shell/mirrorDump';
 import { fileOf, graphsOf } from '@aperas/core/shell/mirrorFiles';
 import { resolveDeepPath } from '@aperas/core/shell/resolve';
@@ -26,7 +26,6 @@ describe('a project of two content mirrors, opened from its config', () => {
   let tm: TwoMirrors;
   let db: Db;
   let saved: string | undefined;
-  const refusal = (graph: string): ((e: unknown) => boolean) => (e) => e instanceof Error && /not designed yet/.test(e.message) && e.message.includes(JSON.stringify(graph)) && /Nothing was changed/.test(e.message);
 
   before(() => {
     tm = makeTwoMirrors({ notesFlushMs: 200 });
@@ -73,7 +72,7 @@ describe('a project of two content mirrors, opened from its config', () => {
     assert.equal(db.maps.liveAtPath('design/x.md', { graph: MAIN_ID }), tm.main.artifact);
     assert.equal(db.maps.liveAtPath('design/x.md', { graph: db.threadsGraph }), undefined, 'the threads graph holds none');
     assert.equal(db.maps.size().paths, 7, 'the three nodes of each mirror and the one more of the second are in some map');
-    assert.deepEqual(pathGraphs(db), [MAIN_ID, db.threadsGraph], 'a path means the default graph or the threads graph, and no other mirror');
+    assert.deepEqual(pathGraphs(db), [MAIN_ID, NOTES_ID, db.threadsGraph], 'a path means a node of a mirror that has a files folder, or of the threads graph');
   });
 
   test('a new artifact is in the default graph unless it is given a graph, whatever its path; a profile is in the default graph', () => {
@@ -102,7 +101,7 @@ describe('a project of two content mirrors, opened from its config', () => {
     db.changed.clear();
   });
 
-  test('the address aperas://<graph id>/<path>: the default graph\'s id and the legacy tree resolve in the default graph; the other mirror\'s id is the refusal, and nothing is changed', () => {
+  test('the address aperas://<graph id>/<path>: the default graph\'s id and the legacy tree resolve in the default graph; the id of the other mirror resolves in that mirror, and the views graph has no paths', () => {
     for (const ref of [`aperas://${MAIN_ID}/design/x.md`, 'aperas://tree/design/x.md']) {
       assert.equal(resolveDeepPath(db, ref), tm.main.artifact, ref);
       assert.equal(resolveDeepPathDetail(db, ref)?.id, tm.main.artifact, ref);
@@ -110,23 +109,21 @@ describe('a project of two content mirrors, opened from its config', () => {
     assert.equal(resolveDeepPath(db, `aperas://${MAIN_ID}/.`), tm.main.root);
     assert.equal(resolveDeepPath(db, `aperas://id/${tm.notes.heading}`), tm.notes.heading, 'an address by id names a node of any mirror');
     assert.equal(resolveDeepPath(db, tm.notes.heading), tm.notes.heading);
-    const before = JSON.stringify([...db.changed]);
-    for (const ref of [`aperas://${NOTES_ID}/design/x.md`, `aperas://${NOTES_ID}/.`, `aperas://${NOTES_ID}`]) {
-      assert.throws(() => resolveDeepPath(db, ref), refusal(NOTES_ID), ref);
-      assert.throws(() => resolveDeepPathDetail(db, ref, { createHolder: true }), refusal(NOTES_ID), ref);
+    for (const ref of [`aperas://${NOTES_ID}/design/x.md`]) {
+      assert.equal(resolveDeepPath(db, ref), tm.notes.artifact, ref);
+      assert.equal(resolveDeepPathDetail(db, ref)?.id, tm.notes.artifact, ref);
     }
+    assert.equal(resolveDeepPath(db, `aperas://${NOTES_ID}/.`), tm.notes.root);
+    assert.equal(resolveDeepPath(db, `aperas://${NOTES_ID}/design/notes.kg-only.md`), tm.notes.only);
+    assert.equal(resolveDeepPath(db, `aperas://${MAIN_ID}/design/notes.kg-only.md`), null, 'the path only the other mirror has is no node of the default graph');
+    const before = JSON.stringify([...db.changed]);
+    assert.throws(() => resolveDeepPath(db, `aperas://${db.viewsGraph}/x`), /holds the views and has no paths/);
     assert.equal(JSON.stringify([...db.changed]), before);
     assert.equal(graphPathOfAddress(db, 'aperas://unknown.kg/design/x.md'), null, 'a first segment that is no graph of the project is read as it always was');
     assert.equal(graphPathOfAddress(db, 'design/x.md'), null);
+    assert.deepEqual(graphPathOfAddress(db, `aperas://${NOTES_ID}/design/x.md`), { graph: NOTES_ID, path: 'design/x.md' });
     assert.equal(treeAddressOf(db, 'design/x.md', tm.main.artifact), `aperas://${MAIN_ID}/design/x.md`);
     assert.equal(treeAddressOf(db, 'design/x.md', tm.notes.artifact), `aperas://${NOTES_ID}/design/x.md`, 'the breadcrumb of a node of the other mirror says where it is');
-  });
-
-  test('the refusal names the graph, the config and the default graph, and says that an id works', () => {
-    assert.throws(() => resolveDeepPath(db, `aperas://${NOTES_ID}/design/x.md`), (e: unknown) => {
-      const m = (e as Error).message;
-      return m.includes(`"${NOTES_ID}"`) && m.includes(`"${MAIN_ID}"`) && m.includes(tm.configPath) && m.includes(tm.notesApeiron) && /not designed yet/.test(m) && /names a node by its id/.test(m) && /Nothing was changed/.test(m);
-    });
   });
 
   test('the artifacts root is the one of the mirror the operation acts on', () => {
@@ -136,16 +133,11 @@ describe('a project of two content mirrors, opened from its config', () => {
     assert.equal(artifactsRootOf(db, NOTES_ID), tm.notesArtifacts);
   });
 
-  test('project, track and ingest refuse a path or an id that reaches the other mirror, before anything is read or written', () => {
-    const before = JSON.stringify([...db.changed]);
-    assert.throws(() => runProject(db, `aperas://${NOTES_ID}/design/x.md`, true), refusal(NOTES_ID));
-    assert.throws(() => runProject(db, tm.notes.artifact, true), refusal(NOTES_ID));
-    assert.throws(() => runProject(db, `aperas://id/${tm.notes.folder}`, true), refusal(NOTES_ID));
-    assert.throws(() => runTrack(db, [`aperas://${NOTES_ID}/design/x.md`]), refusal(NOTES_ID));
-    assert.throws(() => runTrack(db, ['design/ok.md', tm.notes.artifact]), refusal(NOTES_ID));
-    assert.throws(() => runIngest(db, [`aperas://${NOTES_ID}/design/x.md`], true), refusal(NOTES_ID));
-    assert.equal(JSON.stringify([...db.changed]), before);
-    assert.match(runProject(db, `aperas://${MAIN_ID}/design/x.md`, true).markdown ?? '', /Intro/, 'the default graph\'s prefix works for project');
+  test('project reads a path of the other mirror by its address and projects the node of that mirror', () => {
+    assert.match(runProject(db, `aperas://${NOTES_ID}/design/x.md`, true).markdown ?? '', /notes\.kg/);
+    assert.match(runProject(db, `aperas://${MAIN_ID}/design/x.md`, true).markdown ?? '', /Hello from aperas\.kg/, 'the default graph\'s prefix works for project');
+    assert.equal(runProject(db, `aperas://${NOTES_ID}/design/x.md`, true).targetFile, join(tm.notesArtifacts, 'design', 'x.md'), 'the file is under the files folder of the mirror');
+    assert.equal(runProject(db, 'design/x.md', true).targetFile, join(tm.mainArtifacts, 'design', 'x.md'), 'a plain path is the default graph\'s, as the command line has it');
   });
 
   test('a node of the other mirror is reached by its id: show answers it', () => {
@@ -154,9 +146,11 @@ describe('a project of two content mirrors, opened from its config', () => {
     assert.equal((wrap(db, tm.notes.paragraph) as unknown as TreeNode).toPath(), 'design/x.md/intro/hello', 'its path is its own parent chain');
   });
 
-  test('track and ingest with no argument, even forced, leave the other mirror\'s nodes alone', () => {
-    // The default mirror's disk has design/x.md; the other mirror's disk has nothing. The nodes of `notes.kg` are not on the default root and must not be taken for removed files, renamed into it or tombstoned.
+  test('track and ingest with no argument, even forced, sweep each mirror against the files folder of its own and tombstone nothing that has a file', () => {
+    // Each mirror has its own `design/x.md` on its own disk; a node of one mirror is never compared with the files of the other.
     writeFileSync(join(tm.mainArtifacts, 'design', 'x.md'), '# Intro\n\nHello from aperas.kg.\n');
+    writeFileSync(join(tm.notesArtifacts, 'design', 'x.md'), '# Intro\n\nHello from notes.kg.\n');
+    writeFileSync(join(tm.notesArtifacts, 'design', 'notes.kg-only.md'), '# Only\n\nOnly in notes.kg.\n');
     const track = runTrack(db, [], true);
     assert.deepEqual([track.removed, track.pendingRemovals ?? []], [0, []], 'nothing was taken for removed');
     runIngest(db, [], true, true);
@@ -169,10 +163,23 @@ describe('a project of two content mirrors, opened from its config', () => {
     assert.deepEqual(db.maps.duplicates(), []);
   });
 
-  test('check-links sweeps the default graph and the threads graph: the blocks of the other mirror are not in the corpus sweep', () => {
+  test('a sweep with no argument skips a mirror that has no files folder, and an explicit path of it is the refusal that names the graph', () => {
+    const bare = newDb([{ graph: MAIN_ID, directory: 'Apeiron', artifacts: tm.mainArtifacts }, { graph: NOTES_ID, directory: 'Notes/Apeiron', artifacts: null }]);
+    assert.deepEqual(filesGraphs(bare), [MAIN_ID], 'only the mirror with a files folder is swept');
+    assert.deepEqual(pathGraphs(bare), [MAIN_ID, bare.threadsGraph]);
+    assert.deepEqual(runTrack(bare, []).pendingRemovals ?? [], []);
+    const noFolder = (e: unknown): boolean => e instanceof Error && e.message.includes(JSON.stringify(NOTES_ID)) && /has no artifacts directory \("artifacts": ""\)/.test(e.message);
+    assert.throws(() => runTrack(bare, [`aperas://${NOTES_ID}/design/x.md`]), noFolder);
+    assert.throws(() => runIngest(bare, [`aperas://${NOTES_ID}/design/x.md`]), noFolder);
+    assert.throws(() => runProject(bare, `aperas://${NOTES_ID}/design/x.md`, true), noFolder);
+    const id = 'ArtifactNode:00T5MX0000911';
+    bare.write.createNode(id, { kind: 'ArtifactNode', graph: NOTES_ID });
+    assert.throws(() => runProject(bare, id, true), (e: unknown) => e instanceof Error && e.message.includes(JSON.stringify(NOTES_ID)) && /has no files folder/.test(e.message) && /Nothing was changed/.test(e.message));
+  });
+
+  test('check-links sweeps every graph that has paths: the default graph, the other mirror and the threads graph', () => {
     const report = checkLinkIntegrity(db);
     assert.deepEqual(report.discrepancies, []);
-    assert.ok(!JSON.stringify(report).includes(NOTES_ID));
   });
 });
 

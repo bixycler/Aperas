@@ -56,7 +56,8 @@ import { fileURLToPath } from 'node:url';
 import { legacyRefusal, legacyWarning } from '@aperas/core/legacyState';
 import { storedShapeRefusal } from '@aperas/core/storedShape';
 import { migrationScriptPath } from '../migrationScript';
-import { openDb, closeDb, loadRefusal, REFUSAL_SHOWN_IDS, isThreadScoped, type Db, type Opened } from '@aperas/core/shell/db';
+import { openDb, closeDb, loadRefusal, REFUSAL_SHOWN_IDS, isThreadScoped, hasFilesFolder, type Db, type Opened } from '@aperas/core/shell/db';
+import { noFilesFolderRefusal } from '@aperas/core/shell/address';
 import { DumpCache } from '@aperas/core/shell/dumpCache';
 import { LiveBlockCounts } from '@aperas/core/shell/liveCounts';
 import { warmUp } from './warmUp';
@@ -78,10 +79,11 @@ import { OpTrace, type TraceIds } from './perfTrace';
 import { computeCodeFingerprint } from './codeVersion';
 import { readCliVersion } from '../cliVersion';
 import { searchAnswer } from './searchAnswer';
-import { encodeMessage, decodeMessage, clientRefusal, CONFLICT_RESOLUTION_HINT, START_ANYWAY_ENV, PROTOCOL, STORED_SHAPE, SERVICE_OPS, type PingResult, type ServiceEnvelope, type ServiceIdentity, type ServiceRequest, type ServiceResponse } from './serviceProtocol';
+import { encodeMessage, decodeMessage, clientRefusal, clientRefusalOf, CONFLICT_RESOLUTION_HINT, START_ANYWAY_ENV, PROTOCOL, STORED_SHAPE, SERVICE_OPS, type HandshakeResult, type PingResult, type ServiceEnvelope, type ServiceIdentity, type ServiceRequest, type ServiceResponse } from './serviceProtocol';
 import { StringDecoder } from 'node:string_decoder';
 import { enterPathGraph } from '@aperas/core/shell/address';
-import { ApiError, serveApi, type ApiDeps, type ExecuteResult } from './httpApi';
+import { ApiError, ROUTES, serveApi, type ApiDeps, type ExecuteResult } from './httpApi';
+import { strayArgumentRefusal } from './strayArgument';
 import { checkCreate, checkDrop, listGraphs, removeFromCatalog, writeNewGraph, type CatalogRequest } from './catalogApi';
 import { settingsRequest } from './settingsApi';
 import { checkAuth, allowedOrigins } from './listenerAuth';
@@ -658,9 +660,9 @@ export function main(): void {
    *  `clobber`, not `force` — see `kgFlush.ts`'s doc comment for why the name alone doesn't route
    *  around `npm run kg:flush --force`'s original footgun (npm's own `--` separator requirement
    *  applies to any `--flag`, not just recognized npm options). */
-  function clobberFlush(): { clobbered: true; prunedTombstones: number; tombstonedContainers: number } {
+  function clobberFlush(only?: GraphName): { clobbered: true; prunedTombstones: number; tombstonedContainers: number } {
     const { tombstoned, pruned } = sweeps(); // the same sweeps `reloadStore` runs — see its own comment
-    for (const graph of store.graphs) writeGraph(graph);
+    for (const graph of only === undefined ? store.graphs : [only]) writeGraph(graph);
     return { clobbered: true, prunedTombstones: pruned, tombstonedContainers: tombstoned };
   }
 
@@ -794,6 +796,31 @@ export function main(): void {
     });
   }
 
+  /** The graph a `graph` field of `flush` names must be one of the project (a content mirror, the threads graph or the views graph); no file folder is needed for either. */
+  function checkGraphNamed(graph: string): void {
+    if (!store.graphs.includes(graph)) throw new Error(`The graph ${JSON.stringify(graph)} was not found in this project; its graphs are ${store.graphs.map((g) => JSON.stringify(g)).join(', ')}. Nothing was changed.`);
+  }
+
+  /** The operations that read or write the files of a graph's files folder by a path (`track`, `trackReverse`, `ingest`, `project`): the routes of `httpApi.ts` mark them. */
+  const FILE_OPS: ReadonlySet<string> = new Set(ROUTES.filter((r) => r.files === true).map((r) => r.op));
+
+  /** The refusal of a file operation on a graph with no files folder, or null: the one text of `noFilesFolderRefusal`, which the path rule of the shell raises too. `what` says what was asked. */
+  function filesRefusal(graph: string, what: string): string | null {
+    return hasFilesFolder(store, graph) ? null : noFilesFolderRefusal(store, graph, what);
+  }
+
+  /** The scope of the field `graph` of a request on a graph's content (a call of the socket, or of a project-level route): the graph must be a content mirror of the project, and one with no files folder is refused for a file operation. A path with no graph of its own then means a path of that graph, and
+   *  a sweep of `track` or `ingest` covers that graph alone. Gives the function that puts the scope as it was, or undefined when the request has no `graph` (the `graph` of `flush` is another thing, handled there). */
+  function enterGraphField(req: ServiceRequest): (() => void) | undefined {
+    if (req.op === 'flush') return undefined;
+    const graph = (req as { graph?: string }).graph;
+    if (graph === undefined) return undefined;
+    if (!store.mirrors.some((m) => m.graph === graph)) throw new Error(`The graph ${JSON.stringify(graph)} was not found in this project; its content graphs are ${store.mirrors.map((m) => JSON.stringify(m.graph)).join(', ')}. Nothing was changed.`);
+    const why = FILE_OPS.has(req.op) ? filesRefusal(graph, req.op) : null;
+    if (why !== null) throw new Error(why);
+    return enterPathGraph(store, graph);
+  }
+
   /** One operation, timed for the account (`perfAccount.ts`): the count, the time it took and whether it ended in an error. The two callers, the socket and the HTTP listener, come through here. */
   async function handle(req: ServiceRequest): Promise<unknown> {
     const began = performance.now();
@@ -802,11 +829,14 @@ export function main(): void {
     let trace: OpTrace | undefined;
     if (perf.detailOn) { try { trace = new OpTrace(store, req); } catch { trace = undefined; } }
     opTrace = trace;
+    let leave: (() => void) | undefined;
     try {
+      leave = enterGraphField(req);
       const result = await dispatch(req);
       ok = true;
       return result;
     } finally {
+      leave?.();
       opTrace = undefined;
       settleLinkStatus();
       let ids: TraceIds | undefined;
@@ -828,9 +858,10 @@ export function main(): void {
       case 'reload':
         return reloadStore(req.discard, req.startAnyway === true);
       case 'flush':
-        if (req.clobber) return clobberFlush();
+        if (req.graph !== undefined) checkGraphNamed(req.graph);
+        if (req.clobber) return clobberFlush(req.graph);
         else {
-          flushAll();
+          if (req.graph === undefined) flushAll(); else flushGraph(req.graph);
           return { clobbered: false };
         }
       case 'track': {
@@ -1037,6 +1068,12 @@ export function main(): void {
     projectId: identity.projectId,
     defaultGraph: project.defaultGraph,
     get graphIds() { return project.mirrors.map((m) => m.graphId); },
+    filesRefusal,
+    handshake(client): HandshakeResult {
+      const refusal = clientRefusalOf(client, identity);
+      resetIdleTimer();
+      return refusal === null ? { status: 'ready' } : { status: 'refused', ...refusal };
+    },
     token: httpToken,
     secret: httpSettings.httpSecret.value,
     port: httpPort,
@@ -1050,15 +1087,20 @@ export function main(): void {
       try { return settingsRequest(project.configPath, body); } finally { resetIdleTimer(); }
     },
     catalog: catalogRequest,
-    async execute(req: ServiceRequest, graph: string): Promise<ExecuteResult> {
+    async execute(req: ServiceRequest, graph: string | undefined): Promise<ExecuteResult> {
       const db = store;
-      const leave = enterPathGraph(db, graph);
+      // A per-graph route serves its graph alone: an argument that resolves to another graph is rejected, naming both. A project-level route follows the argument, and `handle` scopes the paths with no graph of their own by the field `graph` of the request.
+      if (graph !== undefined) {
+        const stray = strayArgumentRefusal(db, req, graph);
+        if (stray !== null) { resetIdleTimer(); throw new ApiError(422, 'refused', stray); }
+      }
+      const leave = graph === undefined ? undefined : enterPathGraph(db, graph);
       try {
         const result = await handle(req);
         const conflict = standingConflict();
         return { result, ...(conflict ? { conflict } : {}), ...(linkWarning ? { linkWarning } : {}) };
       } finally {
-        leave();
+        leave?.();
         resetIdleTimer();
       }
     },

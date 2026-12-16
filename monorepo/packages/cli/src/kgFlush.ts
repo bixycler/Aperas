@@ -21,13 +21,16 @@
 
 import { ensureServiceRunning, request } from './service/serviceClient';
 import { wantsHelp, printHelp } from './kgHelp';
+import { takeGraphFlag } from './graphFlag';
+import { flushLines, type FlushResult } from './service/cliLines';
 
 export async function main(): Promise<void> {
-  const rawArgs = process.argv.slice(2);
+  const { graph, rest: rawArgs } = takeGraphFlag(process.argv.slice(2));
   if (wantsHelp(rawArgs)) {
     printHelp({
+      graph: true,
       description: 'Force an immediate sync of the ApeironNgn store out to the AperasKG/Apeiron/ mirror on disk.',
-      usage: 'aperas flush [--clobber]',
+      usage: 'aperas flush [--clobber] [--graph <id>]',
       flags: [
         { name: '--clobber', description: "Write the current in-memory state over disk unconditionally, discarding any external change that diverged since the last read — the counterpart to `kg:reload --discard`, which keeps disk's change and discards the local mutation instead." },
       ],
@@ -36,26 +39,8 @@ export async function main(): Promise<void> {
   }
   const clobber = rawArgs.includes('--clobber');
   await ensureServiceRunning();
-  const { clobbered, prunedTombstones, tombstonedContainers } = await request<{
-    clobbered: boolean;
-    prunedTombstones?: number;
-    tombstonedContainers?: number;
-  }>({ op: 'flush', clobber });
-
-  const gcParts: string[] = [];
-  if (prunedTombstones) gcParts.push(`${prunedTombstones} unreachable tombstone(s) pruned`);
-  if (tombstonedContainers) gcParts.push(`${tombstonedContainers} vacuous container(s) tombstoned`);
-
-  let note = '';
-  if (clobbered) {
-    note = gcParts.length > 0
-      ? ` (clobbered — ${gcParts.join(', ')})`
-      : ' (clobbered — any on-disk divergence was overwritten)';
-  } else if (gcParts.length > 0) {
-    note = ` (${gcParts.join(', ')})`;
-  }
-
-  console.log(`[aperas flush] Flushed${note}.`);
+  const result = await request<FlushResult>({ op: 'flush', clobber, graph });
+  for (const line of flushLines(result)) console.log(line);
 }
 
 if (process.argv[1]?.endsWith('kgFlush.ts')) {

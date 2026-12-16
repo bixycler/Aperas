@@ -5,7 +5,7 @@
 import { canonicalArtifactPathToRelative } from '../leadingPart';
 import { nodeKindFromId } from './nodeIds';
 import { aliasedPath } from './address';
-import { graphOfId, isPathGraph, nodeExists, type Db } from './db';
+import { graphOfId, inSharedNamespace, nodeExists, type Db } from './db';
 import { wrap, type TreeNode } from './node';
 import { tryDerivePath } from './derivedPath';
 
@@ -36,7 +36,7 @@ function ownerOf(store: Db, id: string): string | null {
 
 /** A path of a graph as the shared namespace and a graph key (the default graph's id for the shared namespace) read it. */
 function place(store: Db, graph: string, path: string, from: string): { key: string; display: string } {
-  if (!isPathGraph(store, graph)) return { key: graph, display: path };
+  if (!inSharedNamespace(store, graph)) return { key: graph, display: path };
   // A link of the default graph to the threads graph is `../<graph id>/…`, the graph's id as a directory (its root folder `<graph id>`); everywhere else the threads graph is in the namespace with the alias `.threads`.
   if (graph === store.threadsGraph && from !== store.threadsGraph) return { key: store.defaultGraph, display: path === '.' ? graph : `${graph}/${path}` };
   return { key: store.defaultGraph, display: aliasedPath(store, graph, path) };

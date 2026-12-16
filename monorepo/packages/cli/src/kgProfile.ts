@@ -27,6 +27,8 @@ import { compareIds } from '@aperas/core/apeironNgn/order';
 import { generateNodeId } from '@aperas/core/snowflake';
 import { ensureServiceRunning, request } from './service/serviceClient';
 import { wantsHelp, printHelp } from './kgHelp';
+import { profileOutput, printLines, type ProfileOp } from './service/cliLines';
+import type { ServiceRequest } from './service/serviceProtocol';
 
 export function runProfileCreate(store: Db, handle: string, name?: string, kind?: string): { id: string } {
   if (findProfileByHandle(store, handle)) throw new Error(`Profile '${handle}' already exists.`);
@@ -168,96 +170,35 @@ export async function main(): Promise<void> {
   const profileIdx = rest.indexOf('--profile');
   const profileHandle = profileIdx !== -1 ? rest[profileIdx + 1] : undefined;
 
-  await ensureServiceRunning();
-
-  switch (subcommand) {
-    case 'create': {
-      const [handle] = positional;
-      if (!handle) {
-        console.error('Usage: aperas profile create <handle> [--name <name>] [--kind <kind>] [--flush] [--reload]');
-        process.exit(1);
-      }
-      const { id } = await request<ReturnType<typeof runProfileCreate>>({ op: 'profileCreate', handle, name, kind, flush, reload });
-      console.log(`[aperas profile] Created '${handle}' (${id}).`);
-      return;
-    }
-    case 'list': {
-      const [handle] = positional;
-      const result = await request<ReturnType<typeof runProfileList>>({ op: 'profileList', handle, reload });
-      if ('profiles' in result) {
-        if (result.profiles.length === 0) {
-          console.log('[aperas profile] No profiles yet.');
-          return;
-        }
-        for (const p of result.profiles) {
-          console.log(`${p.handle}  [${p.kind ?? '-'}]  ${p.name ?? ''}  (${p.viewCount} view(s))  ${p.id}`);
-        }
-      } else {
-        console.log(`${result.handle}  [${result.kind ?? '-'}]  ${result.name ?? ''}  ${result.id}`);
-        for (const pref of result.preferences) console.log(`  ${pref.key} = ${pref.value}`);
-        for (const v of result.views) console.log(`  view: ${v.id}  ${v.name ?? ''}`);
-      }
-      return;
-    }
-    case 'remove': {
-      const [handle] = positional;
-      if (!handle) {
-        console.error('Usage: aperas profile remove <handle> [--flush] [--reload]');
-        process.exit(1);
-      }
-      const { removed, viewsRemoved } = await request<ReturnType<typeof runProfileRemove>>({ op: 'profileRemove', handle, flush, reload });
-      if (!removed) {
-        console.log(`[aperas profile] No profile '${handle}' found.`);
-        process.exit(1);
-      }
-      console.log(`[aperas profile] Removed '${handle}' (and ${viewsRemoved} view(s) it owned).`);
-      return;
-    }
-    case 'create-view': {
-      const [name] = positional;
-      if (!name || !profileHandle) {
-        console.error('Usage: aperas profile create-view <name> --profile <handle> [--flush] [--reload]');
-        process.exit(1);
-      }
-      const { id } = await request<ReturnType<typeof runProfileCreateView>>({ op: 'profileCreateView', name, profileHandle, flush, reload });
-      console.log(`[aperas profile] Created view '${name}' (${id}) under profile '${profileHandle}'.`);
-      return;
-    }
-    case 'list-view': {
-      const [name] = positional;
-      const result = await request<ReturnType<typeof runProfileListView>>({ op: 'profileListView', name, reload });
-      if ('views' in result) {
-        if (result.views.length === 0) {
-          console.log('[aperas profile] No views yet.');
-          return;
-        }
-        for (const v of result.views) {
-          console.log(`${v.name}  profile: ${v.profileHandle ?? '?'}  (${v.unfoldCount} unfold(s))  ${v.id}`);
-        }
-      } else {
-        console.log(`${result.name}  profile: ${result.profileHandle ?? '?'}  ${result.id}`);
-        for (const u of result.unfolds) console.log(`  unfolds: ${u}`);
-      }
-      return;
-    }
-    case 'remove-view': {
-      const [name] = positional;
-      if (!name) {
-        console.error('Usage: aperas profile remove-view <name> [--flush] [--reload]');
-        process.exit(1);
-      }
-      const { removed } = await request<ReturnType<typeof runProfileRemoveView>>({ op: 'profileRemoveView', name, flush, reload });
-      if (!removed) {
-        console.log(`[aperas profile] No view '${name}' found.`);
-        process.exit(1);
-      }
-      console.log(`[aperas profile] Removed view '${name}'.`);
-      return;
-    }
-    default:
-      console.error('Usage: aperas profile {create|list|remove|create-view|list-view|remove-view} ...  (--help for details)');
-      process.exit(1);
+  const usages: Record<string, string> = {
+    create: 'aperas profile create <handle> [--name <name>] [--kind <kind>] [--flush] [--reload]',
+    remove: 'aperas profile remove <handle> [--flush] [--reload]',
+    'create-view': 'aperas profile create-view <name> --profile <handle> [--flush] [--reload]',
+    'remove-view': 'aperas profile remove-view <name> [--flush] [--reload]',
+  };
+  const [first] = positional;
+  const requests: Record<string, (ServiceRequest & { op: ProfileOp }) | null> = {
+    create: first ? { op: 'profileCreate', handle: first, name, kind, flush, reload } : null,
+    list: { op: 'profileList', handle: first, reload },
+    remove: first ? { op: 'profileRemove', handle: first, flush, reload } : null,
+    'create-view': first && profileHandle ? { op: 'profileCreateView', name: first, profileHandle, flush, reload } : null,
+    'list-view': { op: 'profileListView', name: first, reload },
+    'remove-view': first ? { op: 'profileRemoveView', name: first, flush, reload } : null,
+  };
+  const req = subcommand !== undefined && Object.hasOwn(requests, subcommand) ? requests[subcommand] : undefined;
+  if (req === undefined) {
+    console.error('Usage: aperas profile {create|list|remove|create-view|list-view|remove-view} ...  (--help for details)');
+    process.exit(1);
   }
+  if (req === null) {
+    console.error(`Usage: ${usages[subcommand!]}`);
+    process.exit(1);
+  }
+
+  await ensureServiceRunning();
+  const out = profileOutput(req, await request<unknown>(req));
+  printLines(out);
+  if (out.exit !== 0) process.exit(out.exit);
 }
 
 if (process.argv[1]?.endsWith('kgProfile.ts')) {

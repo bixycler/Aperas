@@ -4,14 +4,15 @@
 // same socket, and a connection kept alive. The page's calls (the eight operations of the browser scope, with the token alone) answer, and the old `/api/*` routes are gone.
 import { describe, test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { connect } from 'node:net';
 import { request as httpRequest, Agent, type IncomingHttpHeaders } from 'node:http';
-import { isolateService, leftoverProcesses, rawRequest, startService, stopService, type ServiceIsolation } from '../support/serviceHarness.ts';
+import { isolateService, leftoverProcesses, rawRequest, serviceLog, startService, stopService, type ServiceIsolation } from '../support/serviceHarness.ts';
 import { MAIN_ID, NOTES_ID, makeTwoMirrors, type TwoMirrors } from '../support/severalMirrors.ts';
 import { getSocketPath, getTokenPath } from '../../service/serviceLock';
-import type { PingResult } from '../../service/serviceProtocol';
+import { clientIdentity } from '../../service/serviceClient';
+import { PROTOCOL, SERVICE_OPS, type PingResult } from '../../service/serviceProtocol';
 
 const SECRET = 'a-secret-for-the-test-only';
 const PROJECT = 'scratch.test';
@@ -86,25 +87,76 @@ describe('the HTTP API v1 on a service of two content mirrors', () => {
     assert.equal(missing.json.error.code, 'not_found');
   });
 
-  test('the address of the graph the route names is read, the address of the other graph is still refused with the words of the refusal, and the node of the other graph is reached by its id', async () => {
+  test('a per-graph route rejects an argument that resolves to another graph, naming both, and the project-level route follows the argument to its graph', async () => {
     const own = await asBearer(NOTES_ID, 'show', { pathArg: `aperas://${NOTES_ID}/design/x.md` });
-    assert.equal(own.json.result['@id'], tm.notes.artifact);
+    assert.equal(own.json.result['@id'], tm.notes.artifact, 'the address of the route\'s own graph is read');
     const viaMain = await asBearer(NOTES_ID, 'show', { pathArg: `aperas://${MAIN_ID}/design/x.md` });
-    assert.equal(viaMain.json.result['@id'], tm.main.artifact, 'the address of the default graph still means the default graph');
+    assert.equal(viaMain.status, 422, 'the address of another graph is a stray argument, the default graph too');
+    assert.equal(viaMain.json.error.code, 'refused');
+    assert.ok(viaMain.json.error.message.includes(JSON.stringify(MAIN_ID)) && viaMain.json.error.message.includes(JSON.stringify(NOTES_ID)), `the message names both graphs: ${viaMain.json.error.message}`);
+    assert.match(viaMain.json.error.message, /Nothing was changed/);
     const other = await asBearer(MAIN_ID, 'show', { pathArg: `aperas://${NOTES_ID}/design/x.md` });
     assert.equal(other.status, 422);
-    assert.equal(other.json.error.code, 'refused');
-    assert.match(other.json.error.message, /not designed yet/);
     const byId = await asBearer(MAIN_ID, 'show', { pathArg: tm.notes.heading });
-    assert.equal(byId.json.result['@id'], tm.notes.heading);
+    assert.equal(byId.status, 422, 'the id of a node of another graph is a stray argument');
+    assert.ok(byId.json.error.message.includes(JSON.stringify(NOTES_ID)) && byId.json.error.message.includes(JSON.stringify(MAIN_ID)));
+    assert.equal((await asBearer(MAIN_ID, 'show', { pathArg: tm.main.heading })).status, 200, 'the id of a node of the route\'s own graph is read');
+    const alias = await asBearer(MAIN_ID, 'show', { pathArg: '.threads/coder.md' });
+    assert.equal(alias.status, 422, 'the alias .threads/ resolves to the threads graph: a stray argument');
+    assert.match(alias.json.error.message, new RegExp(`resolves to the graph "threads\\.${PROJECT.replace('.', '\\.')}", and this route serves the graph ${JSON.stringify(MAIN_ID).replace('.', '\\.')} alone`));
+    // the project-level twin follows the argument, whatever `graph` says
+    const twin = (body: unknown): Promise<Answer> => send({ path: `${prefix}/show`, body, headers: bearer });
+    assert.equal((await twin({ pathArg: `aperas://${NOTES_ID}/design/x.md` })).json.result['@id'], tm.notes.artifact, 'the address names its graph');
+    assert.equal((await twin({ pathArg: `aperas://${NOTES_ID}/design/x.md`, graph: MAIN_ID })).json.result['@id'], tm.notes.artifact, 'a `graph` does not affect an argument that resolves by itself');
+    assert.equal((await twin({ pathArg: tm.notes.heading, graph: MAIN_ID })).json.result['@id'], tm.notes.heading, 'nor does a node id');
+    assert.equal((await twin({ pathArg: '.threads/coder.md', graph: NOTES_ID })).status, 404, 'nor does the alias: it reached the threads graph, which has no such document, and was not rejected as a stray');
   });
 
-  test('a path of the files, track and project, is refused on a graph that is not the default one and nothing is changed', async () => {
-    for (const [op, body] of [['track', { paths: ['design/x.md'] }], ['project', { path: 'design/x.md' }]] as const) {
-      const a = await asBearer(NOTES_ID, op, body);
-      assert.equal(a.status, 422, op);
-      assert.match(a.json.error.message, /Nothing was changed/);
-    }
+  test('the project-level twin of an operation: a bare path means the default graph with no `graph`, and the graph `graph` names with it; a graph the project lacks is 404, and the per-graph route takes no `graph`', async () => {
+    const twin = (op: string, body: unknown): Promise<Answer> => send({ path: `${prefix}/${op}`, body, headers: bearer });
+    assert.equal((await twin('show', { pathArg: 'design/x.md' })).json.result['@id'], tm.main.artifact, 'no graph: the default graph');
+    assert.equal((await twin('show', { pathArg: 'design/x.md', graph: NOTES_ID })).json.result['@id'], tm.notes.artifact, 'graph: the notes graph');
+    const tree = await twin('tree', { pathArg: 'design/x.md', graph: NOTES_ID });
+    assert.equal(tree.json.result.address, `aperas://${NOTES_ID}/design/x.md`);
+    const unknown = await twin('show', { pathArg: 'design/x.md', graph: 'nowhere.kg' });
+    assert.equal(unknown.status, 404, JSON.stringify(unknown.json));
+    assert.equal(unknown.json.error.code, 'not_found');
+    assert.match(unknown.json.error.message, /"nowhere\.kg" was not found/);
+    const perGraph = await asBearer(NOTES_ID, 'show', { pathArg: 'design/x.md', graph: MAIN_ID });
+    assert.equal(perGraph.status, 400, 'the route names the graph already');
+    assert.match(perGraph.json.error.message, /no field "graph"/);
+  });
+
+  test('the files operations act on the graph the route names, each against the files folder of that graph: a path is relative to it, a no-path track sweeps that graph alone, and the other graph is not touched', async () => {
+    writeFileSync(join(tm.notesArtifacts, 'design', 'fresh.md'), '# Fresh\n\nOnly in the notes files folder.\n');
+    const tracked = await asBearer(NOTES_ID, 'track', { paths: ['design/fresh.md'] });
+    assert.equal(tracked.status, 200, JSON.stringify(tracked.json));
+    assert.equal(tracked.json.result.trackedCount, 1);
+    assert.equal((await asBearer(MAIN_ID, 'show', { pathArg: 'design/fresh.md' })).status, 404, 'the default graph has no such path');
+    const ingested = await asBearer(NOTES_ID, 'ingest', { paths: ['design/fresh.md'] });
+    assert.equal(ingested.status, 200, JSON.stringify(ingested.json));
+    assert.deepEqual(ingested.json.result.ingested.map((r: { path: string }) => r.path), ['design/fresh.md']);
+    const fresh = await asBearer(NOTES_ID, 'show', { pathArg: 'design/fresh.md/Fresh' });
+    assert.equal(fresh.status, 200, JSON.stringify(fresh.json));
+    const dry = await asBearer(NOTES_ID, 'project', { path: 'design/fresh.md', dryRun: true });
+    assert.equal(dry.status, 200, JSON.stringify(dry.json));
+    assert.equal(dry.json.result.targetFile, join(tm.notesArtifacts, 'design', 'fresh.md'));
+    assert.match(dry.json.result.markdown, /Only in the notes files folder/);
+    const sweep = await asBearer(NOTES_ID, 'track', { paths: [] });
+    assert.equal(sweep.status, 200, JSON.stringify(sweep.json));
+    assert.deepEqual([...sweep.json.result.pendingRemovals].sort(), [`aperas://${NOTES_ID}/design/notes.kg-only.md`, `aperas://${NOTES_ID}/design/x.md`], 'the files of the notes folder are compared with the nodes of notes alone: the two it has no file for are held back, and the default graph\'s node is no part of it');
+    const reverse = await asBearer(NOTES_ID, 'trackReverse', {});
+    assert.equal(reverse.status, 200, JSON.stringify(reverse.json));
+    assert.ok(!JSON.stringify(reverse.json.result).includes(MAIN_ID), 'it reports the notes graph alone');
+  });
+
+  test('flush takes an optional graph and writes that graph, a graph the project lacks is 404, and reload takes no graph (400)', async () => {
+    assert.equal((await send({ path: `${prefix}/flush`, body: { graph: NOTES_ID }, headers: bearer })).status, 200);
+    const reloadGraph = await send({ path: `${prefix}/reload`, body: { graph: NOTES_ID }, headers: bearer });
+    assert.equal(reloadGraph.status, 400, 'reload takes no graph');
+    const unknown = await send({ path: `${prefix}/flush`, body: { graph: 'nowhere.kg' }, headers: bearer });
+    assert.equal(unknown.status, 404);
+    assert.match(unknown.json.error.message, /"nowhere\.kg" was not found/);
   });
 
   test('the browser token reads and edits one node on the graph its route names, and the answer is the envelope; the edit is seen by the next read', async () => {
@@ -157,7 +209,7 @@ describe('the HTTP API v1 on a service of two content mirrors', () => {
     const mismatch = await send({ path: '/v1/projects/other.test/ping', body: {}, headers: bearer });
     assert.equal(mismatch.status, 404);
     assert.equal(mismatch.json.error.code, 'project_mismatch');
-    const get = await send({ path: `${prefix}/ping`, method: 'GET', headers: bearer });
+    const get = await send({ path: `${prefix}/tree`, method: 'GET', headers: bearer });
     assert.equal(get.status, 405);
     assert.equal(get.json.error.code, 'method_not_allowed');
   });
@@ -218,6 +270,144 @@ describe('the HTTP API v1 on a service of two content mirrors', () => {
     assert.ok(nd.ok && (nd.result as PingResult).pong === true, 'NDJSON still answers on the socket');
     const shown = await rawRequest({ op: 'show', pathArg: 'design/x.md', reload: false });
     assert.ok(shown.ok && (shown.result as { '@id': string })['@id'] === tm.main.artifact, 'and a path is the default graph\'s there');
+  });
+
+  test('GET ping answers the identity with no parameters, as POST ping does; a browser token and a wrong method are refused', async () => {
+    const get = await send({ path: `${prefix}/ping`, method: 'GET', headers: bearer });
+    const post = await send({ path: `${prefix}/ping`, body: {}, headers: bearer });
+    assert.equal(get.status, 200, JSON.stringify(get.json));
+    assert.deepEqual(get.json.result, post.json.result, 'the same identity');
+    assert.deepEqual([get.json.result.pong, get.json.result.projectId, get.json.result.protocol], [true, PROJECT, PROTOCOL]);
+    assert.equal(PROTOCOL, 5);
+    assert.equal((await send({ path: `${prefix}/ping`, method: 'GET', socket: true })).status, 200, 'the socket holds the backend scope');
+    assert.equal((await send({ path: `${prefix}/ping`, method: 'GET', headers: browser() })).status, 403);
+    assert.equal((await send({ path: `${prefix}/ping`, method: 'GET' })).status, 401);
+  });
+
+  test('POST handshake answers ready for a client of this project and protocol, and refused with its kind and the reason of clientRefusal for another protocol, shape, operation list or project', async () => {
+    const mine = clientIdentity();
+    const shake = (body: unknown, headers: Record<string, string> = bearer): Promise<Answer> => send({ path: `${prefix}/handshake`, body, headers });
+    const ready = await shake(mine);
+    assert.equal(ready.status, 200, JSON.stringify(ready.json));
+    assert.deepEqual(ready.json, { ok: true, result: { status: 'ready' } });
+    const stale = await shake({ ...mine, protocol: PROTOCOL - 1 });
+    assert.deepEqual([stale.status, stale.json.result.status, stale.json.result.kind], [200, 'refused', 'stale']);
+    assert.match(stale.json.result.reason, new RegExp(`the caller speaks protocol ${PROTOCOL - 1} and this service protocol ${PROTOCOL}; restart the service from the caller's code: aperas service restart`));
+    const shape = await shake({ ...mine, storedShape: mine.storedShape + 1 });
+    assert.deepEqual([shape.json.result.status, shape.json.result.kind], ['refused', 'stale']);
+    assert.match(shape.json.result.reason, /the caller stores shape/);
+    const ops = await shake({ ...mine, ops: SERVICE_OPS.filter((o) => o !== 'perf') });
+    assert.deepEqual([ops.json.result.status, ops.json.result.kind], ['refused', 'stale']);
+    assert.match(ops.json.result.reason, /the operations differ: only this service has perf/);
+    const project = await shake({ ...mine, projectId: 'other.test' });
+    assert.deepEqual([project.json.result.status, project.json.result.kind], ['refused', 'other']);
+    assert.match(project.json.result.reason, /the project ids differ: the service is project scratch\.test, the caller is project other\.test/);
+    const pairs = await shake({ ...mine, pairs: mine.pairs.slice(1) });
+    assert.deepEqual([pairs.json.result.status, pairs.json.result.kind], ['refused', 'other']);
+    assert.match(pairs.json.result.reason, /has other graphs: only the service has/);
+    // the body, the method and the scope
+    assert.deepEqual([(await shake({ projectId: 'x' })).status, (await shake({ ...mine, extra: 1 })).status, (await shake({ ...mine, protocol: '5' })).status], [400, 400, 400]);
+    assert.equal((await send({ path: `${prefix}/handshake`, method: 'GET', headers: bearer })).status, 405);
+    assert.equal((await shake(mine, browser())).status, 403);
+    assert.equal((await send({ path: `${prefix}/handshake`, body: mine })).status, 401);
+    assert.equal((await send({ path: `${prefix}/handshake`, body: mine, socket: true })).json.result.status, 'ready', 'and on the socket');
+  });
+
+  test('the project-level track and ingest with no path and no graph sweep every graph that has a files folder and answer once with the sums; with a graph, that graph alone', async () => {
+    const sweep = async (op: 'track' | 'ingest', graph?: string): Promise<any> => {
+      const answer = await send({ path: `${prefix}/${op}`, body: { paths: [], ...(graph === undefined ? {} : { graph }) }, headers: bearer });
+      assert.equal(answer.status, 200, `${op} ${graph}: ${JSON.stringify(answer.json)}`);
+      return answer.json.result;
+    };
+    for (const op of ['track', 'ingest'] as const) { for (const g of [MAIN_ID, NOTES_ID, undefined]) await sweep(op, g); } // the first pass settles what a sweep changes, so that the second is the same whatever the graph
+    const main = await sweep('track', MAIN_ID);
+    const notes = await sweep('track', NOTES_ID);
+    const all = await sweep('track');
+    assert.equal(all.trackedCount, main.trackedCount + notes.trackedCount);
+    assert.equal(all.skippedCount, main.skippedCount + notes.skippedCount);
+    assert.equal(all.renamed, main.renamed + notes.renamed);
+    assert.equal(all.removed, main.removed + notes.removed);
+    assert.deepEqual([...all.pendingRemovals].sort(), [...main.pendingRemovals, ...notes.pendingRemovals].sort(), 'the lists of the graphs are one list');
+    assert.ok(notes.pendingRemovals.length > 0 && all.pendingRemovals.length > notes.pendingRemovals.length, 'both graphs have a file less than they have nodes');
+    const ingestMain = await sweep('ingest', MAIN_ID);
+    const ingestAll = await sweep('ingest');
+    assert.ok(Array.isArray(ingestAll.ingested) && Array.isArray(ingestMain.ingested));
+    assert.ok(ingestAll.folderCount >= ingestMain.folderCount, 'the folders of every graph are rebuilt in one answer');
+  });
+
+  test('flush and reload are fields of the request on the routes of both kinds: flush writes the graph at once, reload reads from the mirrors first, and an operation without one has no such field (400)', async () => {
+    const notesBlocks = join(tm.root, 'Notes', 'Apeiron', 'BlockNode.jsonld');
+    const onDisk = (): string => readFileSync(notesBlocks, 'utf-8');
+    const edit = (text: string, extra: Record<string, unknown>, twin: boolean): Promise<Answer> => (twin
+      ? send({ path: `${prefix}/update`, body: { path: tm.notes.paragraph, markdown: text, graph: NOTES_ID, ...extra }, headers: bearer })
+      : asBearer(NOTES_ID, 'update', { path: tm.notes.paragraph, markdown: text, ...extra }));
+    assert.equal((await edit('Held in memory only, field-less.', {}, true)).status, 200);
+    assert.ok(!onDisk().includes('Held in memory only, field-less.'), 'with no flush the write waits for the timer');
+    assert.equal((await edit('Flushed by the field, project route.', { flush: true }, true)).status, 200);
+    assert.ok(onDisk().includes('Flushed by the field, project route.'), 'flush: true on the project-level route wrote the graph before the answer');
+    assert.equal((await edit('Flushed by the field, graph route.', { flush: true }, false)).status, 200);
+    assert.ok(onDisk().includes('Flushed by the field, graph route.'), 'and on the per-graph route');
+    const reloads = (): number => serviceLog(iso).filter((l) => l.includes('Reloaded ')).length;
+    const before = reloads();
+    assert.equal((await send({ path: `${prefix}/show`, body: { pathArg: 'design/x.md', graph: NOTES_ID, reload: true }, headers: bearer })).status, 200);
+    assert.equal(reloads(), before + 1, 'reload: true read the graphs again before the read');
+    assert.equal((await asBearer(NOTES_ID, 'show', { pathArg: 'design/x.md', reload: true })).status, 200);
+    assert.equal(reloads(), before + 2);
+    assert.equal((await asBearer(NOTES_ID, 'show', { pathArg: 'design/x.md' })).status, 200);
+    assert.equal(reloads(), before + 2, 'no field, no reload');
+    const flushOnRead = await send({ path: `${prefix}/show`, body: { pathArg: 'design/x.md', flush: true }, headers: bearer });
+    assert.deepEqual([flushOnRead.status, flushOnRead.json.error.code], [400, 'bad_request']);
+    assert.match(flushOnRead.json.error.message, /show has no field "flush"/);
+    assert.equal((await send({ path: `${prefix}/update`, body: { path: tm.notes.paragraph, markdown: 'x', flush: true }, headers: browser() })).status, 403, 'the browser token cannot send either field');
+  });
+
+  test('the socket takes the field graph as the project-level route does: a bare path means that graph, an address or an id names its own, a graph the project lacks is refused, and no graph is the default graph', async () => {
+    const shown = async (req: object): Promise<any> => rawRequest({ op: 'show', reload: false, ...req } as never);
+    const inNotes = await shown({ pathArg: 'design/x.md', graph: NOTES_ID });
+    assert.ok(inNotes.ok && inNotes.result['@id'] === tm.notes.artifact, JSON.stringify(inNotes));
+    const none = await shown({ pathArg: 'design/x.md' });
+    assert.ok(none.ok && none.result['@id'] === tm.main.artifact, 'no graph: the default graph');
+    const byAddress = await shown({ pathArg: `aperas://${MAIN_ID}/design/x.md`, graph: NOTES_ID });
+    assert.ok(byAddress.ok && byAddress.result['@id'] === tm.main.artifact, 'an address names its graph, whatever graph says');
+    const byId = await shown({ pathArg: tm.main.heading, graph: NOTES_ID });
+    assert.ok(byId.ok && byId.result['@id'] === tm.main.heading, 'a node id too');
+    const lacking = await shown({ pathArg: 'design/x.md', graph: 'nowhere.kg' });
+    assert.ok(!lacking.ok && /"nowhere\.kg" was not found in this project/.test(lacking.error), JSON.stringify(lacking));
+    const sweep = await rawRequest({ op: 'track', paths: [], flush: false, reload: false, force: false, graph: NOTES_ID } as never);
+    assert.ok(sweep.ok, JSON.stringify(sweep));
+    assert.ok(((sweep as { result: { pendingRemovals: string[] } }).result.pendingRemovals).every((p) => p.startsWith(`aperas://${NOTES_ID}/`)), 'a sweep with a graph covers that graph alone');
+  });
+
+  test('a step of a batch is held to the graph of its route as a call is: an argument that resolves to another graph fails it, naming both graphs, and what ran before stays', async () => {
+    const answer = await send({ path: `${prefix}/graphs/${MAIN_ID}/batch`, body: { ops: [{ op: 'show', pathArg: 'design/x.md' }, { op: 'show', pathArg: `aperas://${NOTES_ID}/design/x.md` }] }, headers: bearer });
+    assert.equal(answer.status, 422, JSON.stringify(answer.json));
+    assert.equal(answer.json.error.index, 1);
+    assert.equal(answer.json.error.completed.length, 1);
+    assert.ok(answer.json.error.message.includes(JSON.stringify(NOTES_ID)) && answer.json.error.message.includes(JSON.stringify(MAIN_ID)));
+  });
+
+  test('the verbs of the Node CLI take --graph: show and tree read that graph, an address in the arguments is no conflict, flush limits itself to it, and a graph the project lacks is refused', async () => {
+    const run = async (verb: string, args: string[]): Promise<{ out: string; error?: string }> => {
+      const { main } = await import(`../../kg${verb[0]!.toUpperCase()}${verb.slice(1)}`) as { main: () => Promise<void> };
+      const argv = process.argv;
+      const log = console.log;
+      const lines: string[] = [];
+      process.argv = [argv[0]!, argv[1]!, ...args];
+      console.log = (...a: unknown[]) => { lines.push(a.map(String).join(' ')); };
+      try { await main(); return { out: lines.join('\n') }; } catch (err: any) { return { out: lines.join('\n'), error: err.message }; } finally { process.argv = argv; console.log = log; }
+    };
+    const idOf = (out: string): string => JSON.parse(out)['@id'];
+    assert.equal(idOf((await run('show', ['design/x.md'])).out), tm.main.artifact, 'no flag: the default graph');
+    assert.equal(idOf((await run('show', ['design/x.md', '--graph', NOTES_ID])).out), tm.notes.artifact, '--graph <id>');
+    assert.equal(idOf((await run('show', [`--graph=${NOTES_ID}`, 'design/x.md'])).out), tm.notes.artifact, '--graph=<id>, before the path');
+    assert.equal(idOf((await run('show', [`aperas://${MAIN_ID}/design/x.md`, '--graph', NOTES_ID])).out), tm.main.artifact, 'an address is no conflict with the flag: it names its graph');
+    assert.equal(idOf((await run('show', [tm.main.heading, '--graph', NOTES_ID])).out), tm.main.heading, 'nor is a node id');
+    assert.equal((await run('tree', ['design/x.md', '--graph', NOTES_ID])).out.split('\n')[0], `aperas://${NOTES_ID}/design/x.md`);
+    const lacking = await run('show', ['design/x.md', '--graph', 'nowhere.kg']);
+    assert.match(lacking.error ?? '', /"nowhere\.kg" was not found in this project/);
+    assert.match((await run('show', ['design/x.md', '--graph'])).error ?? '', /'--graph' needs the id of a graph/);
+    assert.match((await run('flush', ['--graph', NOTES_ID])).out, /Flushed/);
+    assert.match((await run('flush', ['--graph', 'nowhere.kg'])).error ?? '', /"nowhere\.kg" was not found in this project/);
   });
 
   test('a connection of the socket kept alive serves several HTTP calls, in order', async () => {
@@ -307,10 +497,10 @@ describe('the HTTP API v1 on a service of two content mirrors', () => {
     assert.equal((await asBearer(NOTES_ID, 'show', { pathArg: tm.notes.paragraph })).json.result.text, 'Kept.', 'a malformed batch ran nothing');
   });
 
-  test('the field format of tree is gone from v1: a call that sends it is 400 on the backend scope and 403 on the browser\'s, and the structured render needs no field', async () => {
+  test('the field format of tree goes with render: without it the call is 400 on the backend scope, and on the browser\'s it is 403 either way; the structured render needs no field', async () => {
     const backend = await asBearer(MAIN_ID, 'tree', { pathArg: 'design/x.md', format: 'render-tree' });
     assert.deepEqual([backend.status, backend.json.error.code], [400, 'bad_request']);
-    assert.match(backend.json.error.message, /tree has no field "format"/);
+    assert.match(backend.json.error.message, /The field "format" of tree .* goes with "render": true/);
     const page = await send({ path: onGraph(MAIN_ID, 'tree'), body: { pathArg: 'design/x.md', format: 'render-tree' }, headers: browser() });
     assert.deepEqual([page.status, page.json.error.code], [403, 'forbidden']);
     const without = await send({ path: onGraph(MAIN_ID, 'tree'), body: { pathArg: 'design/x.md' }, headers: browser() });

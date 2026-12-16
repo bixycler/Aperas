@@ -1,6 +1,6 @@
 // The real service on a project of several content mirrors (planning/core.md, Batch 17 step 3b, coder turn B1a; design/packaging.md, "Several content mirrors and the operations that take a path"): the
 // default graph `aperas.kg` and `notes.kg` (flushed every 200 ms), served together. Both are loaded, locked beside the mirror, flushed on their own timers and at the stop; the identity of the service carries
-// both pairs; a path operation works on the default graph, an address of the other mirror and the projection of a node of it are refused with the words "not designed yet", and an operation by id works on
+// both pairs; a path operation works on the default graph, an address of the other mirror and the projection of a node of it are named by their address, and an operation by id works on
 // the other mirror's nodes. A duplicate graph id, and a default graph that is a project graph, stop the start before anything is created. The project graphs (the threads graph and the views graph, implicit here) are locked and flushed beside them. The service is the real one, started in the scratch directory of `support/serviceHarness.ts`.
 import { STORED_SHAPE } from '@aperas/core/storedShape';
 import { describe, test, before, after } from 'node:test';
@@ -22,7 +22,6 @@ describe('the service on a project of two content mirrors', () => {
   const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
   const read = (dir: string, kind: string): string => readFileSync(join(dir, `${kind}.jsonld`), 'utf-8');
   const filesOf = (dir: string): Array<string | null> => ['ArtifactNode', 'FolderNode', 'BlockNode', 'Profile'].map((k) => (existsSync(join(dir, `${k}.jsonld`)) ? read(dir, k) : null));
-  const refused = (graph: string) => (e: unknown): boolean => e instanceof Error && /not designed yet/.test(e.message) && e.message.includes(JSON.stringify(graph)) && e.message.includes(tm.configPath) && /Nothing was changed/.test(e.message);
   /** `spawned`: the service process was started and ended itself, so its run directory holds its log; the lock, the socket, the token and the mirror locks are gone all the same. */
   /** The `apeiron` directories of the project graphs (the implicit folders beside the config), and of every graph of the project in the order of the shell. */
   const projectGraphDirs = (): string[] => [join(tm.root, '.threads', 'Apeiron'), join(tm.root, '.views')];
@@ -118,7 +117,7 @@ describe('the service on a project of two content mirrors', () => {
     assert.match(log, /Flush intervals: aperas\.kg 10000 ms, notes\.kg 200 ms, threads\.scratch\.test 3000 ms, views\.scratch\.test 3000 ms/);
   });
 
-  test('a path operation works on the default graph; an address of the other mirror and the projection of a node of it are refused, and nothing is changed', async () => {
+  test('a path operation works on the default graph, and the address of the other mirror names that mirror: the tree and the projection read it, a track by its address reads its files folder, and a track with no path sweeps both', async () => {
     const tree = treeLines(await request<TreeResult>({ op: 'tree', pathArg: 'design/x.md', noHolders: false, showTombstoned: false, reload: false }));
     assert.equal(tree[0], `aperas://${MAIN_ID}/design/x.md`, 'the breadcrumb prints the default graph\'s id');
     assert.ok(tree.join('\n').includes('Intro'));
@@ -126,13 +125,17 @@ describe('the service on a project of two content mirrors', () => {
     assert.deepEqual(viaPrefix, tree);
     const show = await request<{ '@id': string; path: string }>({ op: 'show', pathArg: 'design/x.md', reload: false });
     assert.equal(show['@id'], tm.main.artifact);
-    const before = [filesOf(tm.mainApeiron), filesOf(tm.notesApeiron)];
-    await assert.rejects(request({ op: 'tree', pathArg: `aperas://${NOTES_ID}/design/x.md`, noHolders: false, showTombstoned: false, reload: false }), refused(NOTES_ID));
-    await assert.rejects(request({ op: 'project', path: tm.notes.artifact, dryRun: false, force: false, flush: true, reload: false }), refused(NOTES_ID));
-    await assert.rejects(request({ op: 'track', paths: [`aperas://${NOTES_ID}/design/x.md`], flush: true, reload: false, force: false }), refused(NOTES_ID));
-    await sleep(300);
-    assert.deepEqual([filesOf(tm.mainApeiron), filesOf(tm.notesApeiron)], before, 'no file of either mirror changed');
-    assert.equal(existsSync(join(tm.notesArtifacts, 'design', 'x.md')), false, 'and nothing was projected into the other mirror\'s artifacts root');
+    const notesTree = treeLines(await request<TreeResult>({ op: 'tree', pathArg: `aperas://${NOTES_ID}/design/x.md`, noHolders: false, showTombstoned: false, reload: false }));
+    assert.equal(notesTree[0], `aperas://${NOTES_ID}/design/x.md`, 'the address of the other mirror names that mirror');
+    const dry = await request<{ markdown: string; targetFile: string }>({ op: 'project', path: `aperas://${NOTES_ID}/design/x.md`, dryRun: true, force: false, flush: false, reload: false });
+    assert.equal(dry.targetFile, join(tm.notesArtifacts, 'design', 'x.md'), 'the file of a node of the other mirror is in its own files folder');
+    writeFileSync(join(tm.mainArtifacts, 'design', 'x.md'), '# Intro\n\nHello from aperas.kg.\n');
+    writeFileSync(join(tm.notesArtifacts, 'design', 'x.md'), '# Intro\n\nHello from notes.kg.\n');
+    writeFileSync(join(tm.notesArtifacts, 'design', 'notes.kg-only.md'), '# Only\n\nOnly in notes.kg.\n');
+    const tracked = await request<{ trackedCount: number; removed: number; pendingRemovals?: string[] }>({ op: 'track', paths: [], flush: false, reload: false, force: false });
+    assert.deepEqual([tracked.trackedCount, tracked.removed, tracked.pendingRemovals ?? []], [3, 0, []], 'one sweep of both mirrors, each against its own files folder, and nothing is held back');
+    const byAddress = await request<{ trackedCount: number }>({ op: 'track', paths: [`aperas://${NOTES_ID}/design/x.md`], flush: false, reload: false, force: false });
+    assert.equal(byAddress.trackedCount, 0, 'the file of the other mirror is already tracked, and unchanged');
   });
 
   test('an operation by id works on a node of the other mirror, and the update reaches that mirror\'s file by its own timer, with no flush, while the default mirror\'s files stay as they were', async () => {

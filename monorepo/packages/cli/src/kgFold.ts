@@ -11,6 +11,8 @@ import { nodeExists } from '@aperas/core/shell/db';
 import { resolveTreeView, type TreeView } from '@aperas/core/shell/node';
 import { ensureServiceRunning, request } from './service/serviceClient';
 import { wantsHelp, printHelp } from './kgHelp';
+import { takeGraphFlag } from './graphFlag';
+import { foldLines } from './service/cliLines';
 
 /** The service's `fold`: resolves the view (minting the default one on first use) and folds in it; a refusal takes what it minted with it. */
 export function runFoldOp(store: Db, req: { ref: string; viewRef?: string }) {
@@ -27,11 +29,12 @@ export function runFold(store: Db, pathArg: string, view: TreeView) {
 }
 
 export async function main(): Promise<void> {
-  const rawArgs = process.argv.slice(2);
+  const { graph, rest: rawArgs } = takeGraphFlag(process.argv.slice(2));
   if (wantsHelp(rawArgs)) {
     printHelp({
+      graph: true,
       description: "Remove one TreeNode/Link ref's own unfolds entry from a TreeView, cascading to anything reached from it that's also separately unfolded.",
-      usage: 'aperas fold <ref> [--view <viewRef>] [--flush] [--reload]',
+      usage: 'aperas fold <ref> [--view <viewRef>] [--flush] [--reload] [--graph <id>]',
       args: [
         { name: '<ref>', description: 'TreeNode (deep path, bare node code, or full id) or Link (bare id only) to fold back up.' },
       ],
@@ -58,8 +61,8 @@ export async function main(): Promise<void> {
   }
 
   await ensureServiceRunning();
-  const result = await request<ReturnType<typeof runFold>>({ op: 'fold', ref: pathArg, viewRef, flush, reload });
-  console.log(`[aperas fold] Folded ${result.id}.`);
+  const result = await request<ReturnType<typeof runFold>>({ op: 'fold', graph, ref: pathArg, viewRef, flush, reload });
+  for (const line of foldLines(result)) console.log(line);
 }
 
 if (process.argv[1]?.endsWith('kgFold.ts')) {

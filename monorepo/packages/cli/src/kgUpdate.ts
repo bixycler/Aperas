@@ -63,6 +63,8 @@ import { derivedPathOrNull, resolveBlockLinks, assertLinksAcceptable, convertPip
 import { carryForwardProp, type PropEntry } from '@aperas/core/props';
 import { ensureServiceRunning, request } from './service/serviceClient';
 import { wantsHelp, printHelp } from './kgHelp';
+import { takeGraphFlag } from './graphFlag';
+import { updateLines } from './service/cliLines';
 
 export interface UpdateReq {
   path: string;
@@ -451,11 +453,12 @@ async function readStdin(): Promise<string> {
 }
 
 export async function main(): Promise<void> {
-  const rawArgs = process.argv.slice(2);
+  const { graph, rest: rawArgs } = takeGraphFlag(process.argv.slice(2));
   if (wantsHelp(rawArgs)) {
     printHelp({
+      graph: true,
       description: "Replace an existing node's text/children (and, for a heading target, its title) from piped markdown.",
-      usage: 'cat content.md | aperas update [--base <path>] <path> [--text-only]',
+      usage: 'cat content.md | aperas update [--base <path>] <path> [--text-only] [--graph <id>]',
       args: [
         { name: '<path>', description: "Existing Block/Artifact/Folder node to update. A FolderNode target is frontmatter-only (description, lang, ...) — its README body is edited on disk and re-ingested instead. For a Block/Artifact target: if it's a heading, piping a leading heading line (e.g. '## New Title') also renames it — '#' depth must match; a plain paragraph leaves the title untouched. Piped frontmatter is also applied when the target is an ArtifactNode. Unconditionally clears the target's own '.holder' flag, promoting a placeholder Block/Artifact the same way real content landing on it always would — a no-op if it was already real." },
       ],
@@ -487,17 +490,9 @@ export async function main(): Promise<void> {
   const markdown = await readStdin();
 
   await ensureServiceRunning();
-  const result = await request<ReturnType<typeof runUpdate>>({ op: 'update', path, base, markdown, textOnly, flush, reload });
+  const result = await request<ReturnType<typeof runUpdate>>({ op: 'update', graph, path, base, markdown, textOnly, flush, reload });
 
-  if (result.reconciled) {
-    console.log(`[aperas update] Reconciled '${path}': ${result.matched} matched, ${result.moved} moved, ${result.changed} changed, ${result.added} added, ${result.removed} removed.`);
-  } else {
-    console.log(`[aperas update] Updated '${path}' (--text-only: overflow prepended, no reconciliation).`);
-  }
-  const links = result.linkResolution;
-  if (links.resolved + links.dangling > 0) {
-    console.log(`[aperas update]   Links: ${links.resolved} resolved, ${links.dangling} dangling, ${links.changed} changed.`);
-  }
+  for (const line of updateLines(path, result)) console.log(line);
 }
 
 if (process.argv[1]?.endsWith('kgUpdate.ts')) {

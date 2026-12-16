@@ -12,6 +12,8 @@ import { displayLabel } from '@aperas/core/shell/tree';
 import { nodeAbstract } from './kgUnfold';
 import { ensureServiceRunning, request } from './service/serviceClient';
 import { wantsHelp, printHelp } from './kgHelp';
+import { takeGraphFlag } from './graphFlag';
+import { backlinksLines } from './service/cliLines';
 
 export interface BacklinkEntry {
   linkId: string;
@@ -47,11 +49,12 @@ export function runBacklinks(store: Db, pathArg: string, includeText: boolean): 
 }
 
 export async function main(): Promise<void> {
-  const rawArgs = process.argv.slice(2);
+  const { graph, rest: rawArgs } = takeGraphFlag(process.argv.slice(2));
   if (wantsHelp(rawArgs)) {
     printHelp({
+      graph: true,
       description: "List every Link that targets a given node — the reverse of kg:unfold's forward view.",
-      usage: 'aperas backlinks <path> [--text] [--reload]',
+      usage: 'aperas backlinks <path> [--text] [--reload] [--graph <id>]',
       args: [
         { name: '<path>', description: 'Tracked artifact/folder path, deep path, bare node code, or full node id whose backlinks to list.' },
       ],
@@ -71,14 +74,8 @@ export async function main(): Promise<void> {
   }
 
   await ensureServiceRunning();
-  const entries = await request<ReturnType<typeof runBacklinks>>({ op: 'backlinks', pathArg, includeText, reload });
-  if (entries.length === 0) {
-    console.log('[aperas backlinks] No backlinks found.');
-    return;
-  }
-  for (const { linkId, label, title, text } of entries) {
-    console.log(`${linkId}  [${label}]  ${title}${text !== undefined ? `  ║  ${text}` : ''}`);
-  }
+  const entries = await request<ReturnType<typeof runBacklinks>>({ op: 'backlinks', graph, pathArg, includeText, reload });
+  for (const line of backlinksLines(entries)) console.log(line);
 }
 
 if (process.argv[1]?.endsWith('kgBacklinks.ts')) {

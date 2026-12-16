@@ -18,6 +18,8 @@ import { displayLabel } from '@aperas/core/shell/tree';
 import { nodeAbstract } from './kgUnfold';
 import { ensureServiceRunning, request } from './service/serviceClient';
 import { wantsHelp, printHelp } from './kgHelp';
+import { takeGraphFlag } from './graphFlag';
+import { zoomLines } from './service/cliLines';
 
 function isTombstoned(node: { tombstonedAt?: string } | undefined): boolean {
   return node?.tombstonedAt !== undefined;
@@ -52,11 +54,12 @@ export function runZoom(store: Db, ref: string, view: TreeView) {
 }
 
 export async function main(): Promise<void> {
-  const rawArgs = process.argv.slice(2);
+  const { graph, rest: rawArgs } = takeGraphFlag(process.argv.slice(2));
   if (wantsHelp(rawArgs)) {
     printHelp({
+      graph: true,
       description: "Set a TreeView's root to a resolved ref and unfold it in the same call — the apex `aperas tree --view <name>` renders from by default when no explicit path is given.",
-      usage: 'aperas zoom <ref> [--view <viewRef>] [--flush] [--reload]',
+      usage: 'aperas zoom <ref> [--view <viewRef>] [--flush] [--reload] [--graph <id>]',
       args: [
         { name: '<ref>', description: 'TreeNode to zoom onto — deep path, bare node code, or full node id.' },
       ],
@@ -83,9 +86,8 @@ export async function main(): Promise<void> {
   }
 
   await ensureServiceRunning();
-  const result = await request<ReturnType<typeof runZoom>>({ op: 'zoom', ref, viewRef, flush, reload });
-  if (result.address !== null) console.log(result.address);
-  console.log(`${result.id}  [${result.label}]  ${result.title}  (view '${result.view}' rooted here)`);
+  const result = await request<ReturnType<typeof runZoom>>({ op: 'zoom', graph, ref, viewRef, flush, reload });
+  for (const line of zoomLines(result)) console.log(line);
 }
 
 if (process.argv[1]?.endsWith('kgZoom.ts')) {

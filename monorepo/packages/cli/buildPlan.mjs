@@ -59,8 +59,8 @@ export function copyAgentFiles(repoRoot, distDir) {
 /** The skills the package ships (`skills/<name>` of the repository, to `dist/skills/<name>`); the built copy of the service holds the same ones. */
 export const BUNDLED_SKILLS = ['aperas', 'aperas-orchestrator', 'aperas-grapher', 'aperas-coder', 'kg-doc-ingest'];
 
-/** The files of the built copy of the service (`monorepo/.built/current/`), by name: the bundle, the package.json `--version` reads, the record of the build, the webapp's build, and the skills and agent definitions the bundle's `skill install` reads beside itself. */
-export const BUILT_FILES = ['aperas.js', 'package.json', 'build.json', 'web', 'skills', 'agents'];
+/** The files of the built copy of the service (`monorepo/.built/current/`), by name: the client (the Rust binary `aperas`, the one entry), the bundle (`aperas.js`, which the client runs for the verbs that need Node and the service), the package.json `--version` reads, the record of the build, the webapp's build, and the skills and agent definitions the bundle's `skill install` reads beside itself. */
+export const BUILT_FILES = ['aperas', 'aperas.js', 'package.json', 'build.json', 'web', 'skills', 'agents'];
 
 /** The `package.json` of a built copy: the name and the version, what `aperas --version` reads next to the bundle. */
 export function builtPackageJson(version) {
@@ -95,18 +95,3 @@ export function sourceTreeHash(monorepoDir) {
   return hash.digest('hex').slice(0, 12);
 }
 
-/** The shim of the built copy (`aperas.built`, to be installed as `~/.local/bin/aperas`): runs the bundle with the caller's directory as `APERAS_CWD` and `LD_LIBRARY_PATH` unset, as the shim of the source does, with no `cd`. With no bundle it says that a refresh is needed and exits 1; it never falls back to the source. */
-export function shimText(monorepoDir, builtDir = join(monorepoDir, '.built')) {
-  const bundle = join(builtDir, 'current', 'aperas.js');
-  return `#!/bin/sh
-here=$(pwd)
-bundle=${shellQuote(bundle)}
-if [ ! -f "$bundle" ]; then
-  echo "aperas: there is no built copy at $bundle; run: npm run refresh:built (in ${monorepoDir}), or use aperas-src for the source" >&2
-  exit 1
-fi
-exec env -u LD_LIBRARY_PATH APERAS_CWD="\${APERAS_CWD:-$here}" node "$bundle" "$@"
-`;
-}
-
-function shellQuote(s) { return `'${s.replace(/'/g, `'\\''`)}'`; }

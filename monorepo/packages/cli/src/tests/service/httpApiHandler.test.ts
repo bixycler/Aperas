@@ -3,8 +3,8 @@
 // request built from a body, the envelope with the standing conflict and link warning, the codes of the errors, the limit of the body, the queue's wait and the answer `busy`, and the answer `starting`.
 import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { ApiError, BROWSER_SCOPE, ROUTES, answerOfError, handleApi, requestOf, type ApiAnswer, type ApiDeps, type ApiRequest, type ApiTransport, type ExecuteResult } from '../../service/httpApi';
-import { CONFLICT_RESOLUTION_HINT, SERVICE_OPS, type ServiceRequest } from '../../service/serviceProtocol';
+import { ApiError, BROWSER_SCOPE, PROJECT_TWINS, ROUTES, answerOfError, handleApi, requestOf, type ApiAnswer, type ApiDeps, type ApiRequest, type ApiTransport, type ExecuteResult } from '../../service/httpApi';
+import { CONFLICT_RESOLUTION_HINT, PROTOCOL, SERVICE_OPS, STORED_SHAPE, type HandshakeResult, type ServiceRequest } from '../../service/serviceProtocol';
 import type { CatalogRequest } from '../../service/catalogApi';
 
 const PROJECT = 'scratch.test';
@@ -14,7 +14,7 @@ const SECRET = 'backend-secret';
 const prefix = `/v1/projects/${PROJECT}`;
 const onGraph = (graph: string, op: string): string => `${prefix}/graphs/${graph}/${op}`;
 
-interface Run { req: ServiceRequest; graph: string }
+interface Run { req: ServiceRequest; graph: string | undefined }
 
 /** A fake service: the queue runs `fn` at once (or never, or after a gate), and `execute` records what it was given and answers `answer`. */
 function makeDeps(over: Partial<ApiDeps> & { answer?: ExecuteResult | (() => ExecuteResult | Promise<ExecuteResult>) } = {}): { deps: ApiDeps; runs: Run[] } {
@@ -23,7 +23,9 @@ function makeDeps(over: Partial<ApiDeps> & { answer?: ExecuteResult | (() => Exe
   const deps: ApiDeps = {
     projectId: PROJECT,
     defaultGraph: 'main.kg',
-    graphIds: ['main.kg', 'notes.kg'],
+    graphIds: ['main.kg', 'notes.kg', 'bare.kg'],
+    filesRefusal: (graph, what) => (graph === 'bare.kg' ? `${what}: the graph "bare.kg" has no files folder. Nothing was changed.` : null),
+    handshake: () => ({ status: 'ready' }),
     token: TOKEN,
     secret: SECRET,
     port: PORT,
@@ -74,8 +76,8 @@ describe('the HTTP API handler: the routes', () => {
     assert.equal((await call(deps, { path: onGraph('notes.kg', 'show'), body: { pathArg: 'design/x.md' } })).status, 200);
     assert.equal((await call(deps, { path: `${prefix}/ping`, body: {} })).status, 200);
     assert.equal((await call(deps, { path: `${prefix}/views/list`, body: {} })).status, 200);
-    assert.deepEqual(runs.map((r) => [r.req.op, r.graph]), [['show', 'notes.kg'], ['ping', 'main.kg'], ['profileListView', 'main.kg']]);
-    const wrongLevel = [`${prefix}/show`, onGraph('notes.kg', 'ping'), onGraph('notes.kg', 'views/list'), `${prefix}/nothing`, '/v1', `/v1/projects`];
+    assert.deepEqual(runs.map((r) => [r.req.op, r.graph]), [['show', 'notes.kg'], ['ping', undefined], ['profileListView', undefined]], 'a project-level route has no graph of its own: the scope is the field `graph` of the request');
+    const wrongLevel = [onGraph('notes.kg', 'ping'), onGraph('notes.kg', 'views/list'), `${prefix}/nothing`, '/v1', `/v1/projects`];
     for (const path of wrongLevel) {
       const a = await call(deps, { path, body: {} });
       assert.equal(a.status, 404, path);
@@ -97,25 +99,139 @@ describe('the HTTP API handler: the routes', () => {
     assert.deepEqual(runs, []);
   });
 
-  test('every operation is a POST: another method is 405', async () => {
+  test('every operation is a POST, ping is a GET too: another method is 405 with the methods of the path', async () => {
     const { deps, runs } = makeDeps();
-    const a = await call(deps, { method: 'GET', path: `${prefix}/ping` });
-    assert.equal(a.status, 405);
-    assert.equal(a.headers?.allow, 'POST');
-    assert.equal(errorOf(a).code, 'method_not_allowed');
+    for (const path of [`${prefix}/show`, `${prefix}/reload`, onGraph('main.kg', 'show')]) {
+      const a = await call(deps, { method: 'GET', path });
+      assert.equal(a.status, 405, path);
+      assert.equal(a.headers?.allow, 'POST', path);
+      assert.equal(errorOf(a).code, 'method_not_allowed', path);
+    }
+    const put = await call(deps, { method: 'PUT', path: `${prefix}/ping` });
+    assert.equal(put.status, 405);
+    assert.equal(put.headers?.allow, 'GET, POST');
     assert.deepEqual(runs, []);
   });
 
-  test('an operation on a path of the files (track, trackReverse, ingest, project) is refused 422 on a graph that is not the default one, and runs on the default one', async () => {
+  test('an operation on a path of the files (track, trackReverse, ingest, project) runs on the graph the route names, and is refused 422 on a graph that has no files folder', async () => {
     const { deps, runs } = makeDeps();
     for (const [op, body] of [['track', { paths: ['a.md'] }], ['trackReverse', {}], ['ingest', { paths: ['a.md'] }], ['project', { path: 'a.md' }]] as const) {
-      const refused = await call(deps, { path: onGraph('notes.kg', op), body });
+      const refused = await call(deps, { path: onGraph('bare.kg', op), body });
       assert.equal(refused.status, 422, op);
       assert.equal(errorOf(refused).code, 'refused', op);
+      assert.match(errorOf(refused).message, /"bare\.kg" has no files folder/);
       assert.match(errorOf(refused).message, /Nothing was changed/);
       assert.equal((await call(deps, { path: onGraph('main.kg', op), body })).status, 200, op);
+      assert.equal((await call(deps, { path: onGraph('notes.kg', op), body })).status, 200, op);
     }
-    assert.deepEqual(runs.map((r) => r.graph), ['main.kg', 'main.kg', 'main.kg', 'main.kg']);
+    assert.deepEqual(runs.map((r) => r.graph), ['main.kg', 'notes.kg', 'main.kg', 'notes.kg', 'main.kg', 'notes.kg', 'main.kg', 'notes.kg']);
+  });
+
+  test('every route on a graph has a project-level twin with an optional graph: it runs with no graph of its own, carries the field `graph` in its request, and the per-graph route takes no such field', async () => {
+    assert.deepEqual(PROJECT_TWINS.map((r) => r.op).sort(), ROUTES.filter((r) => r.level === 'graph').map((r) => r.op).sort(), 'one twin for each route on a graph, no other');
+    assert.ok(PROJECT_TWINS.every((r) => r.level === 'project' && 'graph' in r.fields && r.fields.graph!.required !== true));
+    const { deps, runs } = makeDeps();
+    const bodies: Record<string, Record<string, unknown>> = {
+      track: { paths: ['a.md'] }, trackReverse: {}, ingest: { paths: ['a.md'] }, unfold: { ref: 'a' }, fold: { ref: 'a' }, zoom: { ref: 'a' }, resolve: { paths: ['a'] }, insert: { path: 'a' }, update: { path: 'a', markdown: 'x' }, remove: { path: 'a' },
+      revive: { path: 'a' }, retype: { path: 'a', to: 'h2' }, project: { path: 'a.md' }, tree: {}, path: { idArg: 'a' }, backlinks: { pathArg: 'a' }, show: { pathArg: 'a' }, search: { query: 'q' },
+    };
+    assert.deepEqual(Object.keys(bodies).sort(), PROJECT_TWINS.map((r) => r.op).sort());
+    for (const [op, body] of Object.entries(bodies)) {
+      assert.equal((await call(deps, { path: `${prefix}/${op}`, body })).status, 200, `${op} with no graph`);
+      assert.equal((await call(deps, { path: `${prefix}/${op}`, body: { ...body, graph: 'notes.kg' } })).status, 200, `${op} with a graph`);
+      const refused = await call(deps, { path: onGraph('notes.kg', op), body: { ...body, graph: 'notes.kg' } });
+      assert.equal(refused.status, 400, `${op}: the route names the graph`);
+      assert.match(errorOf(refused).message, /has no field "graph"/);
+    }
+    assert.ok(runs.every((r) => r.graph === undefined), 'a project-level route has no graph of its own');
+    assert.deepEqual(runs.map((r) => (r.req as { graph?: string }).graph), Object.keys(bodies).flatMap(() => [undefined, 'notes.kg']), 'the request carries the field graph, or none');
+    assert.equal(runs.length, Object.keys(bodies).length * 2, 'the refused calls ran nothing');
+  });
+
+  test('the twin of a file operation has no required paths (a sweep), and is no refusal at the handler for a graph the service refuses itself; resolve still needs its paths', async () => {
+    const { deps, runs } = makeDeps();
+    assert.equal((await call(deps, { path: `${prefix}/track`, body: {} })).status, 200);
+    assert.equal((await call(deps, { path: `${prefix}/ingest`, body: { graph: 'bare.kg' } })).status, 200, 'the service words the refusal for a graph with no files folder, once, for the socket and this route');
+    assert.equal((await call(deps, { path: onGraph('main.kg', 'track'), body: {} })).status, 400, 'on a per-graph route the paths stay required');
+    assert.equal((await call(deps, { path: `${prefix}/resolve`, body: {} })).status, 400);
+    assert.deepEqual(runs.map((r) => r.req), [{ op: 'track', force: false, flush: false, reload: false }, { op: 'ingest', track: false, force: false, flush: false, reload: false, graph: 'bare.kg' }]);
+  });
+
+  test('flush and reload are fields of the operations that have them in their request: both, reload alone, or neither, the others are 400 unknown', async () => {
+    const { deps, runs } = makeDeps();
+    const bothOps = ['track', 'ingest', 'unfold', 'fold', 'zoom', 'resolve', 'insert', 'update', 'remove', 'revive', 'retype', 'project'];
+    const reloadOps = ['trackReverse', 'tree', 'path', 'backlinks', 'show'];
+    for (const spec of ROUTES) {
+      const has = (name: string): boolean => name in spec.fields;
+      if (bothOps.includes(spec.op)) assert.deepEqual([has('flush'), has('reload')], [true, true], spec.op);
+      else if (reloadOps.includes(spec.op)) assert.deepEqual([has('flush'), has('reload')], [false, true], spec.op);
+    }
+    assert.ok(ROUTES.filter((r) => ['ping', 'reload', 'perf', 'search'].includes(r.op)).every((r) => !('flush' in r.fields) && !('reload' in r.fields)));
+    await call(deps, { path: onGraph('main.kg', 'insert'), body: { path: 'a', markdown: 'x', flush: true } });
+    await call(deps, { path: `${prefix}/show`, body: { pathArg: 'a', reload: true } });
+    await call(deps, { path: `${prefix}/profiles/list`, body: { reload: true } });
+    await call(deps, { path: `${prefix}/checkLinks`, body: { repair: true, flush: true, reload: true } });
+    assert.deepEqual(runs.map((r) => r.req), [
+      { op: 'insert', path: 'a', markdown: 'x', flush: true, reload: false },
+      { op: 'show', pathArg: 'a', reload: true },
+      { op: 'profileList', reload: true },
+      { op: 'checkLinks', repair: true, flush: true, reload: true },
+    ]);
+    const refused = await call(deps, { path: `${prefix}/tree`, body: { flush: true } });
+    assert.equal(refused.status, 400);
+    assert.match(errorOf(refused).message, /tree has no field "flush"/);
+    assert.equal((await call(deps, { path: `${prefix}/search`, body: { query: 'q', reload: true } })).status, 400);
+  });
+
+  test('GET ping runs the ping with no body, as the POST with {} does; the browser token holds neither, and a body is not read on GET', async () => {
+    const { deps, runs } = makeDeps();
+    let read = false;
+    const get = await handleApi({ method: 'GET', pathname: `${prefix}/ping`, headers: bearer(), transport: 'tcp', readBody: async () => { read = true; return ''; } }, deps);
+    assert.equal(get.status, 200);
+    assert.equal(read, false);
+    assert.equal((await call(deps, { path: `${prefix}/ping`, body: {} })).status, 200);
+    assert.deepEqual(runs.map((r) => r.req), [{ op: 'ping' }, { op: 'ping' }]);
+    assert.equal((await call(deps, { method: 'GET', path: `${prefix}/ping`, headers: browser() })).status, 403);
+    assert.equal((await call(deps, { method: 'GET', path: onGraph('main.kg', 'ping') })).status, 404);
+  });
+
+  test('POST handshake hands the client of the body to the service and answers what it says, in the envelope; a malformed client is 400, the browser token 403, another method 405, a service not ready 503', async () => {
+    const mine = { projectId: PROJECT, pairs: [{ apeiron: '/p/A', artifacts: '/p/a' }], protocol: PROTOCOL, storedShape: STORED_SHAPE, ops: [...SERVICE_OPS] };
+    const seen: unknown[] = [];
+    const answers: HandshakeResult[] = [{ status: 'ready' }, { status: 'refused', kind: 'stale', reason: 'the reason, restart' }, { status: 'refused', kind: 'other', reason: 'another project' }];
+    const { deps, runs } = makeDeps({ handshake: (client) => { seen.push(client); return answers.shift()!; } });
+    const path = `${prefix}/handshake`;
+    for (const expected of [answers[0]!, answers[1]!, answers[2]!]) {
+      const a = await call(deps, { path, body: mine });
+      assert.equal(a.status, 200);
+      assert.deepEqual(a.body, { ok: true, result: expected });
+    }
+    assert.deepEqual(seen, [mine, mine, mine], 'the service is handed the client as sent');
+    for (const bad of [{ ...mine, projectId: 3 }, { ...mine, pairs: [{ apeiron: 'a' }] }, { ...mine, pairs: 'x' }, { ...mine, protocol: '5' }, { ...mine, storedShape: null }, { ...mine, ops: [1] }, { ...mine, more: 1 }, { projectId: PROJECT }]) {
+      assert.equal((await call(deps, { path, body: bad })).status, 400, JSON.stringify(bad));
+    }
+    assert.equal((await call(deps, { path, body: [] })).status, 400);
+    assert.equal((await call(deps, { path, body: mine, headers: browser() })).status, 403);
+    assert.equal((await call(deps, { path, body: mine, headers: tcp() })).status, 401);
+    assert.equal((await call(deps, { path, body: mine, headers: {}, transport: 'socket' })).status, 200, 'the socket holds the backend scope');
+    const get = await call(deps, { method: 'GET', path });
+    assert.equal(get.status, 405);
+    assert.equal(get.headers?.allow, 'POST');
+    assert.equal((await call(makeDeps({ ready: () => false }).deps, { path, body: mine })).status, 503);
+    assert.equal((await call(deps, { path: onGraph('main.kg', 'handshake'), body: mine })).status, 404, 'it is a project-level route');
+    assert.deepEqual(runs, [], 'it is no operation of the service');
+  });
+
+  test('flush takes an optional graph, a string; another type is 400, and the call carries it; reload takes none and a graph is 400', async () => {
+    const { deps, runs } = makeDeps();
+    assert.equal((await call(deps, { path: `${prefix}/flush`, body: { graph: 'notes.kg' } })).status, 200);
+    assert.equal((await call(deps, { path: `${prefix}/reload`, body: { graph: 'bare.kg' } })).status, 400, 'reload has no graph field');
+    assert.equal((await call(deps, { path: `${prefix}/flush`, body: { graph: 3 } })).status, 400);
+    assert.equal((await call(deps, { path: `${prefix}/reload`, body: {} })).status, 200);
+    assert.deepEqual(runs.map((r) => r.req), [
+      { op: 'flush', clobber: false, graph: 'notes.kg' },
+      { op: 'reload', discard: false },
+    ]);
   });
 });
 
@@ -190,7 +306,7 @@ describe('the HTTP API handler: the credentials and their scopes', () => {
     assert.deepEqual((runs as Run[]).map((r) => (r.req as { textOnly?: boolean }).textOnly), [true, true]);
     const tree = await call(deps, { path: onGraph('main.kg', 'tree'), body: { pathArg: 'a/b', maxDepth: 2 }, headers: browser() });
     assert.equal(tree.status, 200);
-    assert.deepEqual((runs as Run[])[2]!.req, { op: 'tree', viewRef: 'default', noHolders: false, showTombstoned: false, pathArg: 'a/b', maxDepth: 2, flush: false, reload: false });
+    assert.deepEqual((runs as Run[])[2]!.req, { op: 'tree', viewRef: 'default', noHolders: false, showTombstoned: false, pathArg: 'a/b', maxDepth: 2, reload: false });
   });
 
   test('the browser token on a call with a valid Bearer is not mixed: a wrong Bearer is 401 even beside a valid token', async () => {
@@ -251,7 +367,7 @@ describe('the HTTP API handler: the credentials and their scopes', () => {
 });
 
 describe('the HTTP API handler: the request, the envelope and the errors', () => {
-  test('a body becomes the request of the operation: view is viewRef, defaults are filled, flush and reload are false, and an operation without those fields gets none', async () => {
+  test('a body becomes the request of the operation: view is viewRef, defaults are filled, flush and reload are false where the operation has them, and an operation without those fields gets none', async () => {
     const { deps, runs } = makeDeps();
     await call(deps, { path: onGraph('notes.kg', 'unfold'), body: { ref: 'a', view: 'v' } });
     await call(deps, { path: onGraph('notes.kg', 'insert'), body: { path: 'a', markdown: '' } });
@@ -277,7 +393,7 @@ describe('the HTTP API handler: the request, the envelope and the errors', () =>
       ['wrong type', { path: onGraph('main.kg', 'show'), body: { pathArg: 3 } }],
       ['wrong list', { path: onGraph('main.kg', 'resolve'), body: { paths: [1] } }],
       ['wrong enum', { path: onGraph('main.kg', 'search'), body: { query: 'x', mode: 'xml' } }],
-      ['the dropped format field of tree', { path: onGraph('main.kg', 'tree'), body: { format: 'render-tree' } }],
+      ['the field format of tree without render', { path: onGraph('main.kg', 'tree'), body: { format: 'render-tree' } }],
       ['wrong flag', { path: onGraph('main.kg', 'unfold'), body: { ref: 'x', peek: 'yes' } }],
     ];
     for (const [what, c] of bad) {
@@ -524,10 +640,11 @@ describe('the HTTP API handler: the batch', () => {
       assert.deepEqual([batchError(a).completed, batchError(a).flushed], [[], false], what);
     }
     const files = await call(deps, { path: batchPath, body: { ops: [ok, { op: 'track', paths: ['x'] }] } });
-    assert.deepEqual([files.status, batchError(files).index], [422, 1], 'an operation of the files on a graph that is not the default one is refused, as its own route does');
+    assert.equal(files.status, 200, 'an operation of the files on a graph that has a files folder runs');
+    runs.length = 0;
+    const bare = await call(deps, { path: onGraph('bare.kg', 'batch'), body: { ops: [ok, { op: 'track', paths: ['x'] }] } });
+    assert.deepEqual([bare.status, batchError(bare).index], [422, 1], 'an operation of the files on a graph that has no files folder is refused, as its own route does');
     assert.deepEqual(runs, []);
-    const onDefault = await call(deps, { path: onGraph('main.kg', 'batch'), body: { ops: [{ op: 'track', paths: ['x'] }] } });
-    assert.equal(onDefault.status, 200, 'and on the default graph it runs');
   });
 
   test('the browser scope does not reach it, even with an entry the browser could send alone: 403, and nothing runs; no credential is 401; the socket and the secret are backend', async () => {
@@ -632,5 +749,102 @@ describe('the HTTP API handler: the catalog of graphs', () => {
     assert.deepEqual([starting.status, errorOf(starting).code], [503, 'starting']);
     const busy = await call(makeDeps({ queueWaitMs: 20, enqueue: () => new Promise(() => {}) }).deps, { method: 'GET', path: catalogPath });
     assert.deepEqual([busy.status, errorOf(busy).code], [503, 'busy']);
+  });
+});
+
+describe('the HTTP API handler: ready-made lines', () => {
+  const asked = { render: true };
+
+  test('render answers { ok, lines, errLines, exit } in place of result, the standing conditions and the notes of a write in errLines, in the order the CLI prints them; the field is no part of the request the service gets', async () => {
+    const { deps, runs } = makeDeps({
+      answer: {
+        result: { id: 'BlockNode:AAAAAAAAAAAAA', linkBreakage: [{ blockId: 'BlockNode:BBBBBBBBBBBBB', blockTitle: 'B', code: 'GGGGGGGGGGGGG' }], threadSize: { count: 90, cap: 80, artifactPath: '.threads/coder.md' } },
+        conflict: { content: 'main.kg diverged' },
+        linkWarning: '3 links broke',
+      },
+    });
+    const a = await call(deps, { path: onGraph('main.kg', 'remove'), body: { path: 'design/x.md/A', ...asked } });
+    assert.equal(a.status, 200);
+    assert.deepEqual(a.body, {
+      ok: true,
+      lines: ["[aperas remove] Tombstoned 'design/x.md/A' (BlockNode:AAAAAAAAAAAAA)."],
+      errLines: [
+        '[ApeironNgn service] UNRESOLVED CONFLICT (content mirror): main.kg diverged',
+        `[ApeironNgn service] ${CONFLICT_RESOLUTION_HINT}`,
+        '[ApeironNgn service] LINK INTEGRITY: 3 links broke',
+        "[ApeironNgn service] LINK INTEGRITY: this write resolved 1 link(s) that are still missing from '.links' afterward:",
+        "  • BlockNode:BBBBBBBBBBBBB — 'GGGGGGGGGGGGG' (B)",
+        "  Re-running the identical write has fixed this before; 'aperas check-links --repair' also re-resolves. See issues/linking.md.",
+        "[ApeironNgn service] THREAD SIZE: '.threads/coder.md' has 90 live block(s), over its cap of 80 — prune finished tasks whose content has been promoted.",
+      ],
+      exit: 0,
+    });
+    assert.deepEqual(runs.map((r) => r.req), [{ op: 'remove', path: 'design/x.md/A', flush: false, reload: false }], 'the service is asked the operation and nothing of the field');
+  });
+
+  test('the data stays the default: without render, or with render false, the answer is the result, as before', async () => {
+    const { deps } = makeDeps({ answer: { result: { id: 'BlockNode:AAAAAAAAAAAAA' } } });
+    for (const body of [{ path: 'x' }, { path: 'x', render: false }]) {
+      assert.deepEqual((await call(deps, { path: onGraph('main.kg', 'remove'), body })).body, { ok: true, result: { id: 'BlockNode:AAAAAAAAAAAAA' } }, JSON.stringify(body));
+    }
+  });
+
+  test('the project-level twins and the project-level routes take it too: flush and reload, and tree with a graph', async () => {
+    const { deps, runs } = makeDeps({ answer: { result: { clobbered: false, prunedTombstones: 2 } } });
+    const flush = await call(deps, { path: `${prefix}/flush`, body: { ...asked } });
+    assert.deepEqual(flush.body, { ok: true, lines: ['[aperas flush] Flushed (2 unreachable tombstone(s) pruned).'], errLines: [], exit: 0 });
+    const reload = await call(makeDeps({ answer: { result: { recordCount: 5, documentCount: 3, prunedTombstones: 0, tombstonedContainers: 1 } } }).deps, { path: `${prefix}/reload`, body: { ...asked } });
+    assert.deepEqual(reload.body, { ok: true, lines: ['[aperas reload] Reloaded 5 record(s), 3 document(s). GC: 1 vacuous container(s) tombstoned.'], errLines: [], exit: 0 });
+    const path = await call(makeDeps({ answer: { result: { id: 'BlockNode:AAAAAAAAAAAAA', address: 'aperas://main.kg/design/x.md' } } }).deps, { path: `${prefix}/path`, body: { idArg: 'x', graph: 'notes.kg', ...asked } });
+    assert.deepEqual(path.body, { ok: true, lines: ['aperas://main.kg/design/x.md'], errLines: [], exit: 0 });
+    assert.deepEqual(runs.map((r) => r.req), [{ op: 'flush', clobber: false }]);
+  });
+
+  test('the options of the verb, format of tree and text of show, go with render and are no field of the request: without render they are 400; the structured render needs a view', async () => {
+    const tree = { path: 'design/x.md', address: 'aperas://main.kg/design/x.md', tree: { id: 'ArtifactNode:CCCCCCCCCCCCC' } };
+    const { deps, runs } = makeDeps({ answer: { result: tree } });
+    const structured = await call(deps, { path: onGraph('main.kg', 'tree'), body: { pathArg: 'design/x.md', view: 'v1', format: 'render-tree', ...asked } });
+    assert.deepEqual((structured.body as { lines: string[] }).lines, JSON.stringify({ path: tree.path, tree: tree.tree }, null, 2).split('\n'));
+    assert.deepEqual(runs[0]!.req, { op: 'tree', pathArg: 'design/x.md', viewRef: 'v1', noHolders: false, showTombstoned: false, reload: false });
+    const noView = await call(deps, { path: onGraph('main.kg', 'tree'), body: { pathArg: 'design/x.md', format: 'render-tree', ...asked } });
+    assert.equal(errorOf(noView).code, 'refused');
+    assert.match(errorOf(noView).message, /requires '--view <viewRef>'/);
+    const shown = await call(makeDeps({ answer: { result: { '@id': 'BlockNode:AAAAAAAAAAAAA', text: 'one\ntwo' } } }).deps, { path: onGraph('main.kg', 'show'), body: { pathArg: 'x', text: true, ...asked } });
+    assert.deepEqual((shown.body as { lines: string[] }).lines, ['one', 'two']);
+    for (const [op, body] of [['tree', { format: 'text' }], ['show', { pathArg: 'x', text: true }]] as const) {
+      const a = await call(deps, { path: onGraph('main.kg', op), body });
+      assert.deepEqual([a.status, errorOf(a).code], [400, 'bad_request'], op);
+      assert.match(errorOf(a).message, /goes with "render": true/, op);
+    }
+  });
+
+  test('a refusal in the lines is an error answer as the operation\'s own is: resolve of a path that names no node ends in its first refusal', async () => {
+    const { deps } = makeDeps({ answer: { result: { nodes: [{ id: 'BlockNode:AAAAAAAAAAAAA', label: 'heading', title: '# A' }, { input: 'x/nowhere.md', refusal: "'x/nowhere.md' isn't a tracked artifact/folder path, deep path, bare node code, or full node id." }] } } });
+    const a = await call(deps, { path: onGraph('main.kg', 'resolve'), body: { paths: ['x', 'x/nowhere.md'], ...asked } });
+    assert.deepEqual([a.status, errorOf(a).code], [404, 'not_found']);
+    assert.match(errorOf(a).message, /^'x\/nowhere\.md' isn't a tracked/);
+  });
+
+  test('the browser\'s credential cannot ask for lines (403, nothing runs), and a batch refuses the field on any of its operations (400 naming the index)', async () => {
+    const { deps, runs } = makeDeps();
+    for (const [op, body] of [['tree', { render: true }], ['show', { pathArg: 'x', render: true }], ['update', { path: 'x', markdown: 'y', render: true }], ['fold', { ref: 'x', render: true }]] as const) {
+      const a = await call(deps, { path: onGraph('main.kg', op), body, headers: browser() });
+      assert.deepEqual([a.status, errorOf(a).code], [403, 'forbidden'], op);
+    }
+    assert.deepEqual(runs, []);
+    for (const entry of [{ op: 'show', pathArg: 'x', render: true }, { op: 'tree', format: 'text' }]) {
+      const a = await call(deps, { path: onGraph('main.kg', 'batch'), body: { ops: [{ op: 'show', pathArg: 'y' }, entry] } });
+      assert.deepEqual([a.status, errorOf(a).code, (errorOf(a) as { index?: number }).index], [400, 'bad_request', 1], JSON.stringify(entry));
+      assert.match(errorOf(a).message, /a batch answers the results of its operations, not their lines/);
+    }
+    assert.deepEqual(runs, [], 'a malformed batch ran nothing');
+  });
+
+  test('every operation with ready-made lines has the field in its route, on the graph and at the project level, and no other operation has it', () => {
+    const withRender = [...ROUTES, ...PROJECT_TWINS].filter((r) => 'render' in r.fields).map((r) => `${r.level}:${r.route}`).sort();
+    const verbs = ['tree', 'unfold', 'resolve', 'insert', 'path', 'fold', 'zoom', 'remove', 'revive', 'update', 'backlinks', 'retype', 'show', 'track', 'trackReverse', 'ingest', 'project'];
+    const project = ['flush', 'reload', 'checkLinks', 'profiles/create', 'profiles/list', 'profiles/remove', 'views/create', 'views/list', 'views/remove'];
+    assert.deepEqual(withRender, [...verbs.flatMap((v) => [`graph:${v}`, `project:${v}`]), ...project.map((r) => `project:${r}`)].sort());
+    for (const [op, entry] of Object.entries(BROWSER_SCOPE)) for (const field of ['render', 'format', 'text', 'json', 'verbose', 'confirmed']) assert.ok(!entry!.allowed.includes(field), `${op} ${field}`);
   });
 });

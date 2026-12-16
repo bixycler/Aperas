@@ -43,6 +43,8 @@ import { computeFileHash } from '@aperas/core/artifacts';
 import { createLineReader } from './lineReader';
 import { ensureServiceRunning, request } from './service/serviceClient';
 import { wantsHelp, printHelp } from './kgHelp';
+import { takeGraphFlag } from './graphFlag';
+import { printLines, projectOutput } from './service/cliLines';
 
 export function runProject(store: Db, pathArg: string, dryRun: boolean, force: boolean = false) {
   const { graph, path: graphPath } = graphPathArgument(store, pathArg, `projecting ${pathArg}`);
@@ -121,11 +123,12 @@ export function runProject(store: Db, pathArg: string, dryRun: boolean, force: b
 }
 
 export async function main(): Promise<void> {
-  const rawArgs = process.argv.slice(2);
+  const { graph, rest: rawArgs } = takeGraphFlag(process.argv.slice(2));
   if (wantsHelp(rawArgs)) {
     printHelp({
+      graph: true,
       description: "Serialize a tracked ArtifactNode/FolderNode's tree back to Markdown.",
-      usage: 'aperas project <path> [--dry-run] [--force] [--reload]',
+      usage: 'aperas project <path> [--dry-run] [--force] [--reload] [--graph <id>]',
       args: [
         { name: '<path>', description: 'Tracked artifact or folder path to serialize. An artifact writes back to the same path; a folder writes to its README.' },
       ],
@@ -149,44 +152,34 @@ export async function main(): Promise<void> {
   }
 
   await ensureServiceRunning();
-  let result = await request<ReturnType<typeof runProject>>({ op: 'project', path, dryRun, force, flush, reload });
+  let out = projectOutput(path, await request<ReturnType<typeof runProject>>({ op: 'project', graph, path, dryRun, force, flush, reload }), dryRun);
+  printLines(out);
 
-  if ('conflict' in result) {
-    console.log(`\n[aperas project] '${path}' has changed on disk since this artifact/folder's last known content (a hand-edit, an external tool, or it was never read from disk at all) — projecting now would overwrite it.`);
+  // A file that changed on disk is a question: on yes the call is made again with `force`.
+  if (out.afterNo !== undefined) {
     const rl = createInterface({ input: process.stdin, output: process.stdout });
     const lines = createLineReader(rl);
     process.stdout.write('Overwrite anyway? [yes/NO]: ');
     const raw = await lines.next();
     rl.close();
     const answer = (raw ?? '').trim().toLowerCase();
-    if (answer === 'yes' || answer === 'y') {
-      result = await request<ReturnType<typeof runProject>>({ op: 'project', path, dryRun, force: true, flush, reload: false });
-    } else {
-      console.log('[aperas project] Skipped — nothing was written. Re-run with --force, or answer yes, to overwrite.');
+    if (answer !== 'yes' && answer !== 'y') {
+      printLines({ lines: out.afterNo });
       return;
     }
+    out = projectOutput(path, await request<ReturnType<typeof runProject>>({ op: 'project', graph, path, dryRun, force: true, flush, reload: false }), dryRun);
+    // Unreachable in practice (the retry always sends force: true), but keeps what follows honest.
+    if (out.afterNo !== undefined) throw new Error(`Unexpected: '${path}' still conflicted after a forced retry.`);
+    printLines(out);
   }
 
-  if ('conflict' in result) {
-    // Unreachable in practice (the retry above always sends force: true), but keeps the type
-    // narrowing below honest without a cast.
-    throw new Error(`Unexpected: '${path}' still conflicted after a forced retry.`);
-  }
-
-  const { markdown, targetFile } = result;
-  if (dryRun) {
-    console.log(markdown);
-  } else {
-    // Confirmed live: a promoted Folder/Artifact's own directory may never have existed on disk
-    // (it was a holder, minted purely in-graph) — writeFileSync doesn't create parent directories,
-    // and the server has already committed the (o) promotion bookkeeping (`.holder` cleared,
-    // fileHash/ingestedHash set from this exact markdown) by the time this runs, on the assumption
-    // that the write about to happen here will succeed. Create the directory first so that
-    // assumption actually holds, rather than leaving the node believing it's file-backed when the
-    // write silently failed.
-    mkdirSync(dirname(targetFile), { recursive: true });
-    writeFileSync(targetFile, markdown, 'utf-8');
-    console.log(`[aperas project] Projected '${path}' to '${targetFile}'.`);
+  if (out.write !== undefined) {
+    // A promoted Folder/Artifact's own directory may never have existed on disk (it was a holder, minted purely in-graph), and the service has already committed the promotion bookkeeping (`.holder` cleared, fileHash/ingestedHash set from this exact markdown) on the assumption that this
+    // write succeeds: the directory is made first so that assumption holds, and the line that says it is done is printed only after the write.
+    const { file, markdown, afterWrite } = out.write;
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, markdown, 'utf-8');
+    printLines({ lines: afterWrite });
   }
 }
 

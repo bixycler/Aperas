@@ -4,7 +4,7 @@
 //   npm run verify -- [--suite <name|path>] [--group <dir[,dir]>] [--case <name>] [--list]
 //                     [--concurrency N] [--timeout MS] [--help]
 //
-// With no `--suite`, `--group` or `--case`, it runs the `commit` suite, then the `processes` and `caches` suites (when the tests directory has it), each with its own header, budget and SUMMARY line, and exits with the worst status.
+// With no `--suite`, `--group` or `--case`, it runs the `commit` suite, then the `graphops`, `processes`, `caches` and `client` suites (when the tests directory has it), each with its own header, budget and SUMMARY line, and exits with the worst status.
 //
 // `--help` (or `-h`) prints the usage, the suites found in `suites/` and the groups, and exits 0. Every other
 // run except `--list` prints a header line first (suite or group, budget, file count, concurrency, timeout);
@@ -33,7 +33,7 @@ const NOT_GROUPS = new Set(['suites', 'support', 'legacy']);
 const USAGE = 'usage: run.mjs [--suite <name|path>] [--group <dir[,dir]>] [--case <name>] [--list] [--concurrency N] [--timeout MS] [--help]';
 const DEFAULT_SUITE = 'commit';
 /** What a bare `npm run verify` runs, in this order: the first always, the others when the tests directory has the suite. */
-const DEFAULT_SUITES = ['commit', 'processes', 'caches'];
+const DEFAULT_SUITES = ['commit', 'graphops', 'processes', 'caches', 'client'];
 const DEFAULT_CONCURRENCY = 2;
 const TIMEOUT_BUDGETED_MS = 120000;
 const TIMEOUT_UNBUDGETED_MS = 900000;
@@ -170,7 +170,7 @@ async function helpText(testsDir) {
   if (groups.length === 0) out.push('  (none found)');
   out.push('',
     'examples:',
-    '  npm run verify                          the commit suite, then the processes suite, then the caches suite',
+    '  npm run verify                          the commit suite, then the graphops, processes, caches and client suites (`--suite compare` runs the comparison of the client with the Node CLI)',
     '  npm run verify -- --suite essential     the few-seconds suite',
     '  npm run verify -- --group links         one group');
   return out.join('\n');

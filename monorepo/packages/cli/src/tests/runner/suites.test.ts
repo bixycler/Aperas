@@ -1,6 +1,6 @@
-// The real suites against the real test files: every test file outside `corpus/` is in exactly one of `commit`, `models`,
-// `service`, `servicestate`, `caches`, `processes`, `tools`, `cutover` and `differential`; the corpus files are in none of the nine and only in `demand`; `essential` is inside `commit`; `demand`
-// lists the nine and the corpus files. Reads the suites through the runner's `--list`; runs no test.
+// The real suites against the real test files: every test file outside `corpus/` is in exactly one of `commit`, `graphops`, `models`,
+// `service`, `servicestate`, `caches`, `processes`, `client`, `compare`, `tools`, `cutover` and `differential`; the corpus files are in none of the twelve and only in `demand`; `essential` is inside `commit`; `demand`
+// lists the twelve and the corpus files. Reads the suites through the runner's `--list`; runs no test.
 import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readdirSync, statSync } from 'node:fs';
@@ -36,7 +36,10 @@ describe('suites', () => {
   const service = listed('service');
   const servicestate = listed('servicestate');
   const caches = listed('caches');
+  const graphops = listed('graphops');
   const processes = listed('processes');
+  const client = listed('client');
+  const compare = listed('compare');
   const tools = listed('tools');
   const cutover = listed('cutover');
   const differential = listed('differential');
@@ -45,36 +48,36 @@ describe('suites', () => {
   const disk = onDisk();
   const corpus = disk.filter((f) => f.startsWith('corpus/'));
 
-  test('every test file outside the corpus is in exactly one of commit, models, service, servicestate, caches, processes, tools, cutover and differential', () => {
+  test('every test file outside the corpus is in exactly one of commit, graphops, models, service, servicestate, caches, processes, client, compare, tools, cutover and differential', () => {
     for (const f of disk.filter((f) => !f.startsWith('corpus/'))) {
-      const homes = [['commit', commit], ['models', models], ['service', service], ['servicestate', servicestate], ['caches', caches], ['processes', processes], ['tools', tools], ['cutover', cutover], ['differential', differential]].filter(([, list]) => (list as string[]).includes(f)).map(([n]) => n);
-      assert.equal(homes.length, 1, `${f} is in ${homes.length === 0 ? 'none of commit, models, service, servicestate, caches, processes, tools, cutover and differential' : homes.join(' and ')}`);
+      const homes = [['commit', commit], ['graphops', graphops], ['models', models], ['service', service], ['servicestate', servicestate], ['caches', caches], ['processes', processes], ['client', client], ['compare', compare], ['tools', tools], ['cutover', cutover], ['differential', differential]].filter(([, list]) => (list as string[]).includes(f)).map(([n]) => n);
+      assert.equal(homes.length, 1, `${f} is in ${homes.length === 0 ? 'none of commit, graphops, models, service, servicestate, caches, processes, client, compare, tools, cutover and differential' : homes.join(' and ')}`);
     }
   });
 
-  test('the corpus files are in none of commit, models, service, servicestate, caches, processes, tools, cutover and differential, and every one is in demand', () => {
+  test('the corpus files are in none of commit, graphops, models, service, servicestate, caches, processes, client, compare, tools, cutover and differential, and every one is in demand', () => {
     assert.ok(corpus.length > 0);
     for (const f of corpus) {
-      for (const [name, list] of [['commit', commit], ['models', models], ['service', service], ['servicestate', servicestate], ['caches', caches], ['processes', processes], ['tools', tools], ['cutover', cutover], ['differential', differential]] as const) assert.ok(!list.includes(f), `${f} is in ${name}`);
+      for (const [name, list] of [['commit', commit], ['graphops', graphops], ['models', models], ['service', service], ['servicestate', servicestate], ['caches', caches], ['processes', processes], ['client', client], ['compare', compare], ['tools', tools], ['cutover', cutover], ['differential', differential]] as const) assert.ok(!list.includes(f), `${f} is in ${name}`);
       assert.ok(demand.includes(f), `${f} is not in demand`);
     }
   });
 
   test('no suite names a file that is not on disk, and essential is inside commit', () => {
     const all = new Set(disk);
-    for (const f of [...commit, ...models, ...service, ...servicestate, ...caches, ...processes, ...tools, ...cutover, ...differential, ...demand, ...essential]) assert.ok(all.has(f), `${f} is not a test file on disk`);
+    for (const f of [...commit, ...graphops, ...models, ...service, ...servicestate, ...caches, ...processes, ...client, ...compare, ...tools, ...cutover, ...differential, ...demand, ...essential]) assert.ok(all.has(f), `${f} is not a test file on disk`);
     for (const f of essential) assert.ok(commit.includes(f), `${f} is in essential and not in commit`);
   });
 
-  test('a bare run is commit, then processes, then caches: its selection is the three lists, in that order', () => {
+  test('a bare run is commit, then graphops, processes, caches and client: its selection is the five lists, in that order', () => {
     const env = { ...process.env };
     delete env.NODE_TEST_CONTEXT;
     const r = spawnSync(process.execPath, [RUNNER, '--list'], { encoding: 'utf8', env, timeout: 30000 });
     assert.equal(r.status, 0, r.stderr);
-    assert.deepEqual(r.stdout.split('\n').filter(Boolean), [...commit, ...processes, ...caches]);
+    assert.deepEqual(r.stdout.split('\n').filter(Boolean), [...commit, ...graphops, ...processes, ...caches, ...client]);
   });
 
-  test('demand is exactly the nine suites and the corpus files', () => {
-    assert.deepEqual([...demand].sort(), [...new Set([...commit, ...models, ...service, ...servicestate, ...caches, ...processes, ...tools, ...cutover, ...differential, ...corpus])].sort());
+  test('demand is exactly the eleven suites and the corpus files', () => {
+    assert.deepEqual([...demand].sort(), [...new Set([...commit, ...graphops, ...models, ...service, ...servicestate, ...caches, ...processes, ...client, ...compare, ...tools, ...cutover, ...differential, ...corpus])].sort());
   });
 });

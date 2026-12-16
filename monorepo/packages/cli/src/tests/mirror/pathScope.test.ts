@@ -63,12 +63,12 @@ describe('a path scoped to a graph', () => {
     assert.equal(resolveDeepPath(db, 'design/notes.kg-only.md'), null);
   });
 
-  test('the address of the scoped graph is read, the address of the default graph keeps its meaning, the address of a third graph is still refused, and an id works as it always did', () => {
-    assert.throws(() => resolveDeepPath(db, `aperas://${NOTES_ID}/design/x.md`), /not designed yet/, 'no scope: refused, as the command line has it');
+  test('the address of any content mirror is read, scoped or not, the address of the default graph keeps its meaning, and an id works as it always did', () => {
+    assert.equal(resolveDeepPath(db, `aperas://${NOTES_ID}/design/x.md`), notes.artifact, 'no scope: the address names the graph');
     withPathGraph(db, NOTES_ID, () => {
       assert.equal(resolveDeepPath(db, `aperas://${NOTES_ID}/design/x.md`), notes.artifact);
       assert.equal(resolveDeepPath(db, `aperas://${MAIN_ID}/design/x.md`), main.artifact);
-      assert.throws(() => resolveDeepPath(db, `aperas://${THIRD_ID}/design/x.md`), (e: Error) => /not designed yet/.test(e.message) && e.message.includes(JSON.stringify(THIRD_ID)));
+      assert.equal(resolveDeepPath(db, `aperas://${THIRD_ID}/design/x.md`), third.artifact, 'the address of a third mirror names that mirror');
       assert.equal(resolveDeepPath(db, third.artifact), third.artifact);
     });
   });

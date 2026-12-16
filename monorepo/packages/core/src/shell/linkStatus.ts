@@ -21,7 +21,7 @@ import { getProp, type HasProps } from '../props';
 import { collectLinkCodesFiltered, type LinkOccurrence } from '../astParser';
 
 /** The version of the code that decides what a link is and how a code resolves, kept by hand: raise it when a change to one of the pinned files changes what the sweep finds. */
-export const LINK_STATUS_CODE_VERSION = 1;
+export const LINK_STATUS_CODE_VERSION = 2;
 /** The version of the layout of the cache file. */
 export const LINK_STATUS_FORMAT = 1;
 

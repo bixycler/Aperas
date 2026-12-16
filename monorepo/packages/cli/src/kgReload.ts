@@ -20,6 +20,7 @@
 
 import { ensureServiceRunning, request } from './service/serviceClient';
 import { wantsHelp, printHelp } from './kgHelp';
+import { reloadLines, type ReloadResult } from './service/cliLines';
 
 export async function main(): Promise<void> {
   const rawArgs = process.argv.slice(2);
@@ -37,21 +38,8 @@ export async function main(): Promise<void> {
   const discard = rawArgs.includes('--discard');
   const startAnyway = rawArgs.includes('--start-anyway');
   await ensureServiceRunning();
-  const { recordCount, documentCount, prunedTombstones, tombstonedContainers } = await request<{
-    recordCount: number;
-    documentCount: number;
-    prunedTombstones: number;
-    tombstonedContainers: number;
-  }>({ op: 'reload', discard, startAnyway });
-
-  const gcParts: string[] = [];
-  if (prunedTombstones) gcParts.push(`${prunedTombstones} unreachable tombstone(s) pruned`);
-  if (tombstonedContainers) gcParts.push(`${tombstonedContainers} vacuous container(s) tombstoned`);
-
-  console.log(
-    `[aperas reload] Reloaded ${recordCount} record(s), ${documentCount} document(s).` +
-      (gcParts.length > 0 ? ` GC: ${gcParts.join(', ')}.` : '')
-  );
+  const result = await request<ReloadResult>({ op: 'reload', discard, startAnyway });
+  for (const line of reloadLines(result)) console.log(line);
 }
 
 if (process.argv[1]?.endsWith('kgReload.ts')) {

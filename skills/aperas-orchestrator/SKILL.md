@@ -199,7 +199,7 @@ In Step 7, verifying the Coder's work is the Orchestrator's responsibility. You 
 1. **Inspect the Code Diff**:
    - Run `git diff` in the code repo to examine exact line changes.
 2. **Run and Validate Tests (Strict Scope Separation)**:
-   - **For Code/Engine changes**: Execute `npm run verify` from `monorepo/`, which runs the `commit` suite and then the `processes` suite, each against its own budget (60 and 30 seconds); the reporter prints a warning once a run is past its suite's budget.
+   - **For Code/Engine changes**: Execute `npm run verify` from `monorepo/`, which runs the `commit`, `graphops`, `processes`, `caches` and `client` suites in that order, each against its own budget; the reporter prints a warning once a run is past its suite's budget.
      If a suite passes its budget, stop and report to the user: the suite has outgrown its budget and needs a split. Do not keep waiting.
      `npm run verify -- --suite demand` runs the corpus checks on a copy of the real mirror and takes more than a minute, with no budget and no warning; run it only when the user asks for it.
    - **`aperas check-links` in code work**: The orchestrator does not run it as routine. Every write reports link breakage itself, and the Grapher runs the sweep at its finishing turn. Run it once only when a report's claim is doubtful, or to confirm a fix on the real service after a refresh and restart, and record the result.

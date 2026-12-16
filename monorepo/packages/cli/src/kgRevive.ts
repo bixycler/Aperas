@@ -11,6 +11,8 @@ import { reviveNode } from '@aperas/core/shell/node';
 import { nodeKindFromId } from '@aperas/core/shell/nodeIds';
 import { ensureServiceRunning, request } from './service/serviceClient';
 import { wantsHelp, printHelp } from './kgHelp';
+import { takeGraphFlag } from './graphFlag';
+import { reviveLines } from './service/cliLines';
 
 export interface ReviveReq {
   path: string;
@@ -40,11 +42,12 @@ export function runRevive(store: Db, req: ReviveReq): { id: string; parent: stri
 }
 
 export async function main(): Promise<void> {
-  const rawArgs = process.argv.slice(2);
+  const { graph, rest: rawArgs } = takeGraphFlag(process.argv.slice(2));
   if (wantsHelp(rawArgs)) {
     printHelp({
+      graph: true,
       description: 'Make a tombstoned block live again with its own id. Only the block returns: its children stay tombstones, each revived on its own afterwards.',
-      usage: 'aperas revive [--base <path>] [--after <sibling>] <id>',
+      usage: 'aperas revive [--base <path>] [--after <sibling>] <id> [--graph <id>]',
       args: [
         { name: '<id>', description: 'The tombstoned block: its full id (`BlockNode:<code>` or `aperas://id/BlockNode:<code>`) or bare node code.' },
       ],
@@ -76,9 +79,8 @@ export async function main(): Promise<void> {
   }
 
   await ensureServiceRunning();
-  const { id, parent, skipped } = await request<ReturnType<typeof runRevive>>({ op: 'revive', path, base, after, flush, reload });
-  console.log(`[aperas revive] Revived '${path}' (${id}) under ${parent}. Its links are made again from its text; its props are not restored (the tombstone released them, so whether it had any cannot be told).`);
-  for (const s of skipped ?? []) console.log(`[aperas revive] Link skipped — "${s.link}" ${s.reason}.`);
+  const result = await request<ReturnType<typeof runRevive>>({ op: 'revive', graph, path, base, after, flush, reload });
+  for (const line of reviveLines(path, result)) console.log(line);
 }
 
 if (process.argv[1]?.endsWith('kgRevive.ts')) {

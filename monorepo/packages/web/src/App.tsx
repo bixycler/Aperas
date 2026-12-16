@@ -6,7 +6,7 @@ import { callApi, pageInfo } from './apiFetch';
 import './App.css';
 
 async function fetchViews(): Promise<ViewInfo[]> {
-  const result = await callApi<{ views: Array<{ name: string; profileHandle?: string }> }>('views/list', {}, 'project');
+  const result = await callApi<{ views: Array<{ name: string; profileHandle?: string }> }>('views/list', {});
   return result.views.map((v) => ({ name: v.name, profile: v.profileHandle ?? '?' }));
 }
 

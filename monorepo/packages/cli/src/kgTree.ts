@@ -8,9 +8,13 @@
 import type { Db } from '@aperas/core/shell/db';
 import { treeAddressOf } from '@aperas/core/shell/address';
 import { resolveDeepPath } from '@aperas/core/shell/resolve';
-import { wrap, resolveTreeView, buildRenderTree, buildPlainRenderTree, toText, type TreeNode, type TreeView, type RenderNodeItem } from '@aperas/core/shell/node';
+import { wrap, resolveTreeView, buildRenderTree, buildPlainRenderTree, type TreeNode, type TreeView, type RenderNodeItem } from '@aperas/core/shell/node';
 import { ensureServiceRunning, request } from './service/serviceClient';
 import { wantsHelp, printHelp } from './kgHelp';
+import { takeGraphFlag } from './graphFlag';
+import { checkTreeFormat, treeOutput } from './service/cliLines';
+
+export { treeLines } from './service/cliLines';
 
 /** The service's `tree`: the render of a node as data. `tree` is the render tree of `buildRenderTree` (a view is given, or the default one is named) or of `buildPlainRenderTree` (none is), `null` when the node itself is hidden as a tombstone;
  *  `path` is the display path of the node (null for a node with no walkable path) and `address` the address `aperas://<graph id>/<path>` that names it, which the text of the CLI prints as its first line. */
@@ -52,19 +56,13 @@ function renderTree(store: Db, req: TreeReq): TreeResult {
   return { path: node.toDisplayPath(), address: path !== null ? treeAddressOf(store, path, id) : null, tree };
 }
 
-/** The lines of `aperas tree` for a result of `runTree`: the address of the node, when it has one, then the lines of the render. */
-export function treeLines(result: TreeResult): string[] {
-  const lines: string[] = [];
-  if (result.tree) toText([result.tree], lines);
-  return result.address !== null ? [result.address, ...lines] : lines;
-}
-
 export async function main(): Promise<void> {
-  const paths = process.argv.slice(2);
+  const { graph, rest: paths } = takeGraphFlag(process.argv.slice(2));
   if (wantsHelp(paths)) {
     printHelp({
+      graph: true,
       description: 'Render the fractal tree from a resolved node.',
-      usage: 'aperas tree [<path>] [--depth <n>] [--view <viewRef>] [--no-holders] [--tombstoned] [--reload]',
+      usage: 'aperas tree [<path>] [--depth <n>] [--view <viewRef>] [--no-holders] [--tombstoned] [--reload] [--graph <id>]',
       args: [
         { name: '<path>', description: "Tracked artifact/folder path, deep path, bare node code, or full node id to render from. Defaults to '.', the artifacts root." },
       ],
@@ -91,9 +89,7 @@ export async function main(): Promise<void> {
     : withoutFlag0;
   const formatFlagIdx = withoutView.indexOf('--format');
   const format = formatFlagIdx !== -1 ? withoutView[formatFlagIdx + 1] : undefined;
-  if (format !== undefined && format !== 'text' && format !== 'render-tree') {
-    throw new Error(`'--format' must be 'text' or 'render-tree', got '${format}'.`);
-  }
+  checkTreeFormat(format, undefined, true);
   const withoutFlag = formatFlagIdx !== -1
     ? withoutView.filter((_, i) => i !== formatFlagIdx && i !== formatFlagIdx + 1)
     : withoutView;
@@ -114,13 +110,10 @@ export async function main(): Promise<void> {
   if (pathArg === undefined && viewFlagIdx === -1) pathArg = '.';
 
   // `--format` is the CLI's own choice of what to print, not a field of the request: the service answers the same structure either way, and a structured render needs a view.
-  if (format === 'render-tree' && viewRef === undefined) {
-    throw new Error("'--format render-tree' requires '--view <viewRef>' — the structured render only exists for the view-based renderer.");
-  }
+  checkTreeFormat(format, viewRef);
   await ensureServiceRunning();
-  const result = await request<TreeResult>({ op: 'tree', pathArg, maxDepth, noHolders, showTombstoned, viewRef, reload });
-  // `--format render-tree` prints the structured render, `{path, tree}`, as it always has; the default prints the lines.
-  console.log(format === 'render-tree' ? JSON.stringify({ path: result.path, tree: result.tree }, null, 2) : treeLines(result).join('\n'));
+  const result = await request<TreeResult>({ op: 'tree', graph, pathArg, maxDepth, noHolders, showTombstoned, viewRef, reload });
+  for (const line of treeOutput(result, format)) console.log(line);
 }
 
 if (process.argv[1]?.endsWith('kgTree.ts')) {

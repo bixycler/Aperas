@@ -59,8 +59,9 @@ export interface Db {
   readonly changed: Set<GraphName>;
   /** The callbacks told, as each write is made, the id of every node the write named (the write layer's `watch`, whether or not a recording is open). A holder of derived state (the link status of the service) adds its own and settles what it was told when the operation ends; a callback must only note the id. */
   readonly watchers: Array<(id: Id) => void>;
-  /** The graph the operation running now was scoped to by its caller (the route of the HTTP API names one): a path without a graph means that graph's path and not the default graph's. Unset, a path means the default graph, as the command line has it. Only `withPathGraph` sets it. */
-  readonly scope: { pathGraph?: GraphName };
+  /** The graph the operation running now was scoped to by its caller (the route of the HTTP API names one): a path without a graph means that graph's path and not the default graph's. Unset, a path means the default graph, as the command line has it. Only `withPathGraph` sets it.
+   *  `routeGraph` is the graph a route named, the default graph included (where `pathGraph` is then unset): a no-path sweep of the file operations covers that graph alone, and with no route (the command line) every graph that has a files folder. */
+  readonly scope: { pathGraph?: GraphName; routeGraph?: GraphName };
 }
 
 /** The settings of a mirror at `root` with the layout of an implicit project: the main graph at `root`, the threads graph in `.threads/Apeiron` and the views graph in `.views`, in the directory that holds `root`. */
@@ -218,15 +219,34 @@ export function nodeExists(db: Db, id: Id): boolean {
   return graphOfId(db, id) !== undefined;
 }
 
-/** The graphs a path can mean a node of: the default graph and the threads graph, each with the namespace of paths of its own (the threads graph is selected by the alias `.threads`), and not another content mirror
- *  (design/packaging.md, "Several content mirrors and the operations that take a path"). A sweep that covers both is link-by-id (`check-links`); one that compares nodes with the files of an artifacts root takes one graph and its own root. */
-export function pathGraphs(db: Db): GraphName[] {
-  return [db.defaultGraph, db.threadsGraph];
+/** Whether the graph has a files folder (the `artifacts` of its entry in the config), the folder that `track`, `ingest` and `project` read and write by a path. A content mirror has one unless its entry says `"artifacts": ""`; the threads graph has one beside the config;
+ *  the views graph has none. */
+export function hasFilesFolder(db: Db, graph: GraphName): boolean {
+  const settings = db.settings.find((s) => s.graph === graph);
+  if (settings === undefined) return false;
+  if (settings.artifacts === null) return false;
+  return settings.artifacts !== undefined || settings.role !== 'views';
 }
 
-/** Whether a path of the shell can mean a node of this graph: the default graph or the threads graph, not another content mirror. */
+/** The content mirrors that have a files folder, in the order of the config: the graphs that a sweep of the file operations with no path covers. */
+export function filesGraphs(db: Db): GraphName[] {
+  return db.mirrors.filter((m) => hasFilesFolder(db, m.graph)).map((m) => m.graph);
+}
+
+/** The graphs a path can mean a node of: the default graph (with a files folder or not), every other content mirror that has a files folder, and the threads graph, each with the namespace of paths of its own (the threads graph is selected by the alias `.threads`,
+ *  another mirror by the graph the route names or by the address `aperas://<graph id>/<path>`). A sweep that covers all is link-by-id (`check-links`); one that compares nodes with the files of an artifacts root takes one graph and its own root. */
+export function pathGraphs(db: Db): GraphName[] {
+  return [db.defaultGraph, ...filesGraphs(db).filter((g) => g !== db.defaultGraph), db.threadsGraph];
+}
+
+/** Whether a path of the shell can mean a node of this graph: a content mirror that has a files folder, or the threads graph. */
 export function isPathGraph(db: Db, graph: GraphName): boolean {
   return pathGraphs(db).includes(graph);
+}
+
+/** Whether the graph's paths are the shared namespace of display paths (the default graph, and the threads graph with the alias `.threads`), as against a content mirror besides the default one, whose paths are a namespace of its own. */
+export function inSharedNamespace(db: Db, graph: GraphName): boolean {
+  return graph === db.defaultGraph || graph === db.threadsGraph;
 }
 
 /** The ids of a kind in the graphs of the mapping (`graphs`, default: every graph), sorted by id. */

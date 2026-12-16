@@ -10,6 +10,8 @@ import { wrap, type TreeNode } from '@aperas/core/shell/node';
 import { nodeKindFromId } from '@aperas/core/shell/nodeIds';
 import { ensureServiceRunning, request } from './service/serviceClient';
 import { wantsHelp, printHelp } from './kgHelp';
+import { takeGraphFlag } from './graphFlag';
+import { pathLines } from './service/cliLines';
 
 /** The service's `path`: the id of the node and its address, `aperas://<graph id>/<path>`. */
 export interface PathResult { id: string; address: string }
@@ -37,11 +39,12 @@ export function runPath(store: Db, idArg: string): string {
 }
 
 export async function main(): Promise<void> {
-  const rawArgs = process.argv.slice(2);
+  const { graph, rest: rawArgs } = takeGraphFlag(process.argv.slice(2));
   if (wantsHelp(rawArgs)) {
     printHelp({
+      graph: true,
       description: 'Resolve a node to its walkable path.',
-      usage: 'aperas path <ref> [--reload]',
+      usage: 'aperas path <ref> [--reload] [--graph <id>]',
       args: [
         { name: '<ref>', description: 'Tracked artifact/folder path, deep path, bare node code, or full node id to resolve.' },
       ],
@@ -59,8 +62,8 @@ export async function main(): Promise<void> {
   }
 
   await ensureServiceRunning();
-  const result = await request<PathResult>({ op: 'path', idArg, reload });
-  console.log(result.address);
+  const result = await request<PathResult>({ op: 'path', graph, idArg, reload });
+  for (const line of pathLines(result)) console.log(line);
 }
 
 if (process.argv[1]?.endsWith('kgPath.ts')) {

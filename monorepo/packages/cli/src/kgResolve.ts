@@ -11,6 +11,10 @@ import { wrap, type TreeNode } from '@aperas/core/shell/node';
 import { displayLabel } from '@aperas/core/shell/tree';
 import { ensureServiceRunning, request } from './service/serviceClient';
 import { wantsHelp, printHelp } from './kgHelp';
+import { takeGraphFlag } from './graphFlag';
+import { resolveLines } from './service/cliLines';
+
+export { resolveLines } from './service/cliLines';
 
 /** One path of a plain `resolve`, answered: the node it names, or the refusal that says why it names none. */
 export type ResolvedPath =
@@ -58,22 +62,11 @@ export function runResolve(store: Db, req: { paths: string[]; base?: string; cre
   return resolvePlain(store, req.paths, req.base);
 }
 
-/** The lines of `aperas resolve` for a result of `runResolve`. A path that named no node ends the command with its refusal, the first one, and prints nothing, as a plain resolve always did. */
-export function resolveLines(result: ResolveResult): string[] {
-  const lines: string[] = [];
-  for (const entry of result.nodes) {
-    if ('refusal' in entry) throw new Error(entry.refusal);
-    lines.push(entry.created !== undefined
-      ? `aperas://id/${entry.id}  [${entry.label}]  ${entry.title}  ${entry.created ? '(created holder)' : '(existing)'}`
-      : `aperas://id/${entry.id}  [${entry.label}]  ${entry.title}`);
-  }
-  return lines;
-}
-
 export async function main(): Promise<void> {
-  const rawArgs = process.argv.slice(2);
+  const { graph, rest: rawArgs } = takeGraphFlag(process.argv.slice(2));
   if (wantsHelp(rawArgs)) {
     printHelp({
+      graph: true,
       description: 'Resolve one or more deep paths to node ids.',
       usage: [
         'aperas resolve [--base <path>] <path> [<path>...]',
@@ -121,7 +114,7 @@ export async function main(): Promise<void> {
   }
 
   await ensureServiceRunning();
-  const result = await request<ResolveResult>({ op: 'resolve', paths: rest, base, createHolder, titles, flush, reload });
+  const result = await request<ResolveResult>({ op: 'resolve', graph, paths: rest, base, createHolder, titles, flush, reload });
   for (const line of resolveLines(result)) console.log(line);
 }
 

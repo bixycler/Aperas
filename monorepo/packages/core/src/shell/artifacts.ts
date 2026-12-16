@@ -10,7 +10,7 @@
 import { readFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { artifactsRootOf, graphOfId, nodeExists, liveDocumentIdsOfKind, pathGraphs, type Db } from './db';
-import { aliasedPath, graphPathOfLink } from './address';
+import { aliasedPath, graphPathOfLink, shownPath, withFilesGraph } from './address';
 import type { GraphName } from '@aperas/core/apeironNgn/interface';
 import { wrap, createNode, tombstoneLiveSubtree, findEnclosingArtifactId } from './node';
 import type { ArtifactNode, FolderNode, BlockNode, TreeNode, Link, ApeironNode, IngestResult } from './node';
@@ -419,16 +419,16 @@ export interface ArtifactSweepStats {
  *  removal step — a real `ArtifactNode` whose file disappeared from disk is left alone (not
  *  tombstoned) and its path reported via `pendingRemovals` instead, unless `force` is true. Renames
  *  are unaffected — only the removal step itself is gated. */
-export function trackAllArtifacts(store: Db, force: boolean = false): { results: TrackResult[]; sweep: ArtifactSweepStats; pendingRemovals: string[] } {
-  const artifactsDir = artifactsRootOf(store);
+export function trackAllArtifacts(store: Db, force: boolean = false, graph: GraphName = store.defaultGraph): { results: TrackResult[]; sweep: ArtifactSweepStats; pendingRemovals: string[] } {
+  const artifactsDir = artifactsRootOf(store, graph);
   const files = listArtifactFiles(artifactsDir);
   const diskSet = new Set(files);
 
-  // Only the nodes of the default graph are compared with the files of its artifacts root: the paths of every other graph (the threads graph, another content mirror) are relative to a root of its own, and a sweep that took
+  // Only the nodes of `graph` are compared with the files of its artifacts root: the paths of every other graph (the threads graph, another content mirror) are relative to a root of its own, and a sweep that took
   // one for a removed file would tombstone it or move it to a path of this tree.
-  const liveIds = liveDocumentIdsOfKind(store, 'ArtifactNode', [store.defaultGraph]);
+  const liveIds = liveDocumentIdsOfKind(store, 'ArtifactNode', [graph]);
 
-  const diskOnlyPaths = files.filter((f) => store.maps.liveAtPath(f, { kind: 'ArtifactNode' }) === undefined);
+  const diskOnlyPaths = files.filter((f) => store.maps.liveAtPath(f, { graph, kind: 'ArtifactNode' }) === undefined);
   // Aperas-crud-design.md §6: same fix as ingestFolderTree's own dbOnlyPaths — a holder-flagged
   // ArtifactNode not found on disk is never evidence of removal, so it's excluded here before it
   // can ever reach `removedCandidates` below and get tombstoned by this sweep.
@@ -454,7 +454,7 @@ export function trackAllArtifacts(store: Db, force: boolean = false): { results:
     const node = wrap(store, oldId) as unknown as ArtifactNode;
     console.log(`[ApeironNgn Artifacts] Detected rename '${derivedPathOf(store, oldId)}' -> '${newPath}'`);
     node.trackFromDisk(newPath);
-    attachArtifact(store, oldId, newPath, store.defaultGraph);
+    attachArtifact(store, oldId, newPath, graph);
     sweep.renamed++;
   }
 
@@ -475,7 +475,7 @@ export function trackAllArtifacts(store: Db, force: boolean = false): { results:
   const results: TrackResult[] = [];
   for (const file of files) {
     if (renamedIntoPaths.has(file)) continue; // already fully handled by the rename write above
-    results.push(trackArtifact(store, file));
+    results.push(trackArtifact(store, file, graph));
   }
 
   return { results, sweep, pendingRemovals };
@@ -873,10 +873,10 @@ export function resolveBlockLinks(
  * chain of three or more artifacts each newly unblocking the next is vanishingly unlikely in
  * practice, and not worth the added complexity to cover today.
  */
-export function retryDanglingRefs(store: Db, force: boolean = false): { reingested: string[]; failed: IngestFailure[] } {
+export function retryDanglingRefs(store: Db, force: boolean = false, graphs: readonly GraphName[] = pathGraphs(store)): { reingested: string[]; failed: IngestFailure[] } {
   const reingested: string[] = [];
   const failed: IngestFailure[] = [];
-  for (const id of liveDocumentIdsOfKind(store, 'ArtifactNode', pathGraphs(store))) {
+  for (const id of liveDocumentIdsOfKind(store, 'ArtifactNode', graphs)) {
     const artifact = wrap(store, id) as unknown as ArtifactNode;
     const danglingCodes = getProps(artifact as unknown as any, DANGLING_REF_PROP);
     if (danglingCodes.length === 0) continue;
@@ -886,7 +886,7 @@ export function retryDanglingRefs(store: Db, force: boolean = false): { reingest
     const referencePath = aliasedPath(store, graph, artifactPath);
     const hasNewlyResolvable = danglingCodes.some((code) => {
       try {
-        return resolveOneCode(store, code, referencePath, referencePath) !== null;
+        return withFilesGraph(store, graph, () => resolveOneCode(store, code, referencePath, referencePath)) !== null;
       } catch {
         return false;
       }
@@ -895,10 +895,10 @@ export function retryDanglingRefs(store: Db, force: boolean = false): { reingest
     // Same isolate-per-file fix as `ingestOne` above, and the same reason: one artifact's retry
     // failing here must not abort every other artifact still queued in this same pass.
     try {
-      const result = ingestArtifact(store, artifactPath, force, true, graph);
-      if (result && !result.pendingConfirmation) reingested.push(referencePath);
+      const result = withFilesGraph(store, graph, () => ingestArtifact(store, artifactPath, force, true, graph));
+      if (result && !result.pendingConfirmation) reingested.push(shownPath(store, graph, artifactPath));
     } catch (err: any) {
-      failed.push({ path: referencePath, error: err?.message ?? String(err) });
+      failed.push({ path: shownPath(store, graph, artifactPath), error: err?.message ?? String(err) });
     }
   }
   return { reingested, failed };
@@ -968,18 +968,18 @@ function ingestOne(store: Db, file: string, force: boolean, ingested: Array<{ pa
  *  `kg:ingest`) to pick it up. `untracked` is returned rather than logged directly because this
  *  runs inside the shared service process, spawned with `stdio: 'ignore'` (`serviceClient.ts`) —
  *  anything printed here is discarded; only the CLI client that issued the request can surface it. */
-export function ingestAllArtifacts(store: Db, force: boolean = false): { ingested: Array<{ path: string } & SingleIngestResult>; untracked: string[]; failed: IngestFailure[] } {
-  const files = listArtifactFiles(artifactsRootOf(store));
+export function ingestAllArtifacts(store: Db, force: boolean = false, graph: GraphName = store.defaultGraph): { ingested: Array<{ path: string } & SingleIngestResult>; untracked: string[]; failed: IngestFailure[] } {
+  const files = listArtifactFiles(artifactsRootOf(store, graph));
   const ingested: Array<{ path: string } & SingleIngestResult> = [];
   const untracked: string[] = [];
   const failed: IngestFailure[] = [];
-  const run = planIngestRun(store, store.defaultGraph, files);
+  const run = planIngestRun(store, graph, files);
   for (const file of files) {
-    if (store.maps.liveAtPath(file, { kind: 'ArtifactNode' }) === undefined) {
+    if (store.maps.liveAtPath(file, { graph, kind: 'ArtifactNode' }) === undefined) {
       untracked.push(file);
       continue;
     }
-    ingestOne(store, file, force, ingested, failed, store.defaultGraph, run);
+    ingestOne(store, file, force, ingested, failed, graph, run);
   }
   return { ingested, untracked, failed };
 }

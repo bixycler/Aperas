@@ -13,7 +13,7 @@
  */
 
 import { readLock, mirrorLockPath, getLockPath, isProcessAlive, clearLock, claimLock, recordStartingPid, resolveHttpPort, getRunDir } from './service/serviceLock';
-import { ping, pingAnswer, spawnService, waitForReady, projectIdentityOf, sameProject, lockIdentity, assertLockIsMine, perfSnapshot, searchSnapshot } from './service/serviceClient';
+import { ping, pingAnswer, spawnService, clientIdentity, waitForReady, projectIdentityOf, sameProject, lockIdentity, assertLockIsMine, perfSnapshot, searchSnapshot } from './service/serviceClient';
 import type { SearchAnswer } from './service/searchAnswer';
 import type { PerfSnapshot, Tally } from './service/perfAccount';
 import { hasProjectIdentity, sortedPairs, type GraphPair } from './service/serviceProtocol';
@@ -340,6 +340,13 @@ export function formatStatus(st: ServiceStatus): string {
   return lines.join('\n');
 }
 
+/** Prints what a client of the project says of itself in a handshake besides its project id and protocol, `pairs`, `storedShape` and `ops`, as one JSON object on one line: the values `clientIdentity` gives every request of this process. It reads the config and no service, so it answers with the service stopped. */
+export function runClientIdentity(): number {
+  const { pairs, storedShape, ops } = clientIdentity();
+  console.log(JSON.stringify({ pairs, storedShape, ops }));
+  return 0;
+}
+
 /** Prints the status (`json`: one JSON object on one line) and returns the exit code of its state. */
 export async function runStatus(options: { json?: boolean } = {}): Promise<number> {
   const st = await serviceStatus();
@@ -352,7 +359,7 @@ export async function main(): Promise<void> {
   if (wantsHelp(rawArgs)) {
     printHelp({
       description: 'Direct control over the shared ApeironNgn service process.',
-      usage: 'aperas service {start|stop|restart|status} [--start-anyway] [--json]',
+      usage: 'aperas service {start|stop|restart|status} [--start-anyway] [--json] [--client-identity]',
       args: [
         { name: 'start', description: "Start the service if none is already running, binding it to the project of the aperas.config.json found from the caller's directory (APERAS_CWD, else the working directory, and the directories above it) for its whole lifetime. Refuses, creating nothing, when no config is found or a mirror directory it names does not exist (run `aperas init` first). A no-op (with a status line naming the bound project and graphs) if one of the same project is already running; an error, exit 1, when the run directory's service serves another project or runs older code, and when another service already serves this mirror (`Apeiron/.state/service.lock`)." },
         { name: 'stop', description: "Gracefully stop the running service (flushes if dirty, same as SIGTERM/Ctrl-C) — the explicit counterpart to finding its pid and killing it by hand. A no-op if none is running. Refuses, exit 1, when the lock names another project than this command resolved." },
@@ -362,6 +369,7 @@ export async function main(): Promise<void> {
       flags: [
         { name: '--start-anyway', description: "`start` and `restart` only. Start even when the load of the mirror did not read it in full (an id carried by more than one document, or a document the engine refused): the service works on the unaffected parts, and copies the documents it skipped to a side file next to their file (`<file>.rejected-<stamp>.json`) before anything can flush over them. Without it the service refuses to start and its log names the files and ids." },
         { name: '--json', description: '`status` only. Print the same as one JSON object on one line, the state word under `state`, the lock of the run directory as parsed under `lock` and, under `mirrorLocks`, an array with one `{ graph, path, lock }` for each mirror of the project in the order of the config (`lock` the file parsed, null when the mirror has none).' },
+        { name: '--client-identity', description: "`status` only. Print, instead of the status, the three facts of the handshake a client of this project sends besides its project id and protocol, as one JSON object on one line: `pairs`, `storedShape` and `ops`, the values this code sends in its own handshake. It reads the config and asks no service, so it answers with none running (exit 0)." },
       ],
     });
     return;
@@ -372,6 +380,7 @@ export async function main(): Promise<void> {
   if (subcommand === 'stop') return runStop();
   if (subcommand === 'restart') return runRestart(startAnyway);
   if (subcommand === 'status') {
+    if (rawArgs.includes('--client-identity')) { process.exitCode = runClientIdentity(); return; }
     process.exitCode = await runStatus({ json: rawArgs.includes('--json') });
     return;
   }

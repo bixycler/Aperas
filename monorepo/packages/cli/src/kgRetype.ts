@@ -51,6 +51,8 @@ import { getProp, type HasProps, type PropEntry } from '@aperas/core/props';
 import type { ApeironNode } from '@aperas/core/shell/node';
 import { ensureServiceRunning, request } from './service/serviceClient';
 import { wantsHelp, printHelp } from './kgHelp';
+import { takeGraphFlag } from './graphFlag';
+import { retypeLines } from './service/cliLines';
 
 /** Every block type this command will convert to. `list` is deliberately absent: it's a bare
  *  wrapper with no text of its own (effectively unused since the list-consumption migration), so
@@ -264,11 +266,12 @@ export function runRetype(store: Db, req: RetypeReq): RetypeResult {
 }
 
 export async function main(): Promise<void> {
-  const rawArgs = process.argv.slice(2);
+  const { graph, rest: rawArgs } = takeGraphFlag(process.argv.slice(2));
   if (wantsHelp(rawArgs)) {
     printHelp({
+      graph: true,
       description: "Change an existing block's type in place, preserving its identity — a refactoring/migration channel, not part of ordinary editing. Crossing the heading/non-heading boundary automatically migrates the title along with it (folded into/cut back out of the lead-in term).",
-      usage: 'aperas retype [--base <path>] <path> --to <type>',
+      usage: 'aperas retype [--base <path>] <path> --to <type> [--graph <id>]',
       args: [
         { name: '<path>', description: 'The existing BlockNode to convert.' },
       ],
@@ -300,21 +303,8 @@ export async function main(): Promise<void> {
   }
 
   await ensureServiceRunning();
-  const r = await request<RetypeResult>({ op: 'retype', path, base, to, flush, reload });
-  console.log(`[aperas retype] ${r.id}: ${r.fromType} -> ${r.toType}`);
-  console.log(`  was: ${r.fromTitle}`);
-  console.log(`  now: ${r.toTitle}`);
-  if (r.toText !== undefined) {
-    console.log(`  text now: ${r.toText}`);
-  }
-  if (r.droppedProps.length > 0) {
-    console.log(`  dropped ${r.fromType}-only prop(s): ${r.droppedProps.join(', ')}`);
-  }
-  if (r.untitled) {
-    console.log(`  WARNING: no title could be derived, so it now reads as its own id — nothing to fold/cut was found.`);
-    console.log(`  Supply the words with a follow-up:`);
-    console.log(`    printf '**<term>**: <text>' | aperas update ${r.id} --text-only`);
-  }
+  const r = await request<RetypeResult>({ op: 'retype', graph, path, base, to, flush, reload });
+  for (const line of retypeLines(r)) console.log(line);
 }
 
 if (process.argv[1]?.endsWith('kgRetype.ts')) {

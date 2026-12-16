@@ -5,15 +5,16 @@
  * It builds into `.built/next/` — the esbuild call of `build.mjs` (`bundle.mjs`), the webapp's `vite build` copied to `next/web/` (unless `--no-web`), the skills and agent definitions beside
  * the bundle as in `dist/`, a `package.json` with the version, a `build.json` with the time and the source hash of the build — runs `node next/aperas.js --version` as a smoke test, and swaps
  * with two renames (`current` to `previous`, `next` to `current`, since a directory does not replace a non-empty directory in one rename). A build, a web build or a smoke test that fails
- * fails the whole refresh: `next/` is discarded and `current` stays as it was. It also writes the shim of the built copy to `.built/aperas.built`, never to the shim the real `aperas` uses.
+ * fails the whole refresh: `next/` is discarded and `current` stays as it was. The client, the Rust binary of `packages/client`, is built in release mode and copied to `next/aperas`, beside the bundle: it is the one entry `aperas`,
+ * and runs `aperas.js` from its own directory for the verbs that need Node. It is the file to install as `aperas` (a symbolic link to `.built/current/aperas`, since the client looks for `aperas.js` beside the path it runs from, links followed).
  *
  * A running service holds its bundle open and reads only `web/` by path, so a refresh changes nothing it runs; `--restart` adds `aperas service restart` (given only after the user's yes).
  */
 import { execFileSync, spawnSync } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync, chmodSync } from 'node:fs';
+import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { BUNDLED_SKILLS, builtPackageJson, copyAgentFiles, shimText, shipsFromSkill, sourceTreeHash } from './buildPlan.mjs';
+import { BUNDLED_SKILLS, builtPackageJson, copyAgentFiles, shipsFromSkill, sourceTreeHash } from './buildPlan.mjs';
 import { bundleCli } from './bundle.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -25,19 +26,32 @@ function cleanEnv() {
   return env;
 }
 
-/** The default smoke test: the new bundle runs and prints its own version. */
+/** The default client build: `cargo build --release` of `packages/client` (through its own script, which finds cargo) and the binary `aperas` copied to `<nextDir>/aperas`. Throws when there is no cargo or the build fails. */
+export function buildClient(monorepoDir, nextDir) {
+  const clientDir = join(monorepoDir, 'packages', 'client');
+  const r = spawnSync(process.execPath, [join(clientDir, 'scripts', 'cargo.mjs'), 'build', '--release', '--locked'], { encoding: 'utf8', env: cleanEnv(), timeout: 600_000, killSignal: 'SIGKILL' });
+  if (r.status !== 0) throw new Error(`the build of the client failed (exit ${r.status}): ${(r.stderr || r.stdout).trim().split('\n').slice(-8).join('\n')}`);
+  copyFileSync(join(clientDir, 'target', 'release', 'aperas'), join(nextDir, 'aperas'));
+  chmodSync(join(nextDir, 'aperas'), 0o755);
+}
+
+/** The default smoke test: the new bundle runs and prints its own version, and so does the client beside it (its own, the crate's version, which a test keeps equal to the package's). */
 export function smokeTest(nextDir, version) {
   const r = spawnSync(process.execPath, [join(nextDir, 'aperas.js'), '--version'], { encoding: 'utf8', env: cleanEnv(), timeout: 30_000, killSignal: 'SIGKILL' });
   if (r.status !== 0) throw new Error(`the smoke test failed: node ${join(nextDir, 'aperas.js')} --version exited ${r.status}: ${(r.stderr || r.stdout).trim()}`);
   if (!r.stdout.includes(version)) throw new Error(`the smoke test failed: node aperas.js --version printed "${r.stdout.trim()}", not the version ${version}`);
+  if (existsSync(join(nextDir, 'aperas'))) {
+    const c = spawnSync(join(nextDir, 'aperas'), ['--version'], { encoding: 'utf8', env: cleanEnv(), timeout: 30_000, killSignal: 'SIGKILL' });
+    if (c.status !== 0 || !c.stdout.includes(version)) throw new Error(`the smoke test failed: ${join(nextDir, 'aperas')} --version exited ${c.status} and printed "${c.stdout.trim()}", not the version ${version}`);
+  }
 }
 
 /**
  * Builds `<builtDir>/next`, smoke-tests it and swaps it in. Options, all but `monorepoDir` optional (the rest are for a test on a scratch directory):
  * `builtDir` (default `<monorepoDir>/.built`); `web` (default true: build the webapp); `webCommand` (default `npm run build` in `packages/web`, a `[file, ...args]`) and `webDir`; `entry` (the bundle's entry file);
- * `smoke(nextDir, version)`; `log(line)`. Gives `{ builtAt, sourceHash, version, seconds: { bundle, web, total }, builtDir }`; throws, with `next/` discarded and `current` as it was, when a step fails.
+ * `client(monorepoDir, nextDir)` (default `buildClient`: puts the client binary at `<nextDir>/aperas`); `smoke(nextDir, version)`; `log(line)`. Gives `{ builtAt, sourceHash, version, seconds: { bundle, web, total }, builtDir }`; throws, with `next/` discarded and `current` as it was, when a step fails.
  */
-export async function refreshBuilt({ monorepoDir, builtDir = join(monorepoDir, '.built'), web = true, webCommand = ['npm', 'run', 'build'], webDir = join(monorepoDir, 'packages', 'web'), entry, smoke = smokeTest, log = console.log }) {
+export async function refreshBuilt({ monorepoDir, builtDir = join(monorepoDir, '.built'), web = true, webCommand = ['npm', 'run', 'build'], webDir = join(monorepoDir, 'packages', 'web'), entry, client = buildClient, smoke = smokeTest, log = console.log }) {
   const cliDir = join(monorepoDir, 'packages', 'cli');
   const repoRoot = join(monorepoDir, '..');
   const nextDir = join(builtDir, 'next');
@@ -55,6 +69,9 @@ export async function refreshBuilt({ monorepoDir, builtDir = join(monorepoDir, '
     await bundleCli(cliDir, join(nextDir, 'aperas.js'), { ...(entry ? { entry } : {}), logLevel: 'warning' });
     seconds.bundle = (Date.now() - t0) / 1000;
     log(`[refresh:built] bundle built in ${seconds.bundle.toFixed(1)} s`);
+    const tc = Date.now();
+    client(monorepoDir, nextDir);
+    log(`[refresh:built] client built in ${((Date.now() - tc) / 1000).toFixed(1)} s`);
     if (web) {
       const tw = Date.now();
       execFileSync(webCommand[0], webCommand.slice(1), { cwd: webDir, stdio: 'inherit', env: cleanEnv() });
@@ -83,9 +100,6 @@ export async function refreshBuilt({ monorepoDir, builtDir = join(monorepoDir, '
     rmSync(nextDir, { recursive: true, force: true });
     throw err;
   }
-  const shimPath = join(builtDir, 'aperas.built');
-  writeFileSync(shimPath, shimText(monorepoDir, builtDir));
-  chmodSync(shimPath, 0o755);
   seconds.total = (Date.now() - t0) / 1000;
   log(`[refresh:built] ${currentDir} is now the build of ${info.builtAt} (source ${info.sourceHash}), refreshed in ${seconds.total.toFixed(1)} s${hadCurrent ? `; the build before is in ${previousDir}` : ''}`);
   return { ...info, seconds, builtDir };

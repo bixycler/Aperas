@@ -25,13 +25,15 @@
 
 import { artifactsRootOf, type Db } from '@aperas/core/shell/db';
 import { expandArtifactPaths, isReadmeFilename } from '@aperas/core/artifacts';
-import { aliasedPath, graphPathArgument } from '@aperas/core/shell/address';
+import { aliasedPath, graphPathArgument, pathScopeGraph, shownPath, sweepGraphs, withFilesGraph } from '@aperas/core/shell/address';
 import { runTrack, type TrackResult } from './kgTrack';
 import { ingestAllArtifacts, ingestArtifacts, trackArtifact, retryDanglingRefs, refuseUnderivablePath } from '@aperas/core/shell/artifacts';
 import { ingestFolderTree } from '@aperas/core/shell/folders';
 import { confirmRemoval } from './removalPrompt';
 import { ensureServiceRunning, request } from './service/serviceClient';
 import { wantsHelp, printHelp } from './kgHelp';
+import { takeGraphFlag } from './graphFlag';
+import { ingestOutput, printLines } from './service/cliLines';
 
 /** `force` (Aperas-crud-design.md §14): threaded into both destructive-removal sites this
  *  orchestrates — the per-artifact content reconciliation (`ingestArtifact`/`ingestFromDisk`) and
@@ -52,30 +54,49 @@ export function runIngest(store: Db, pathArgs: string[] = [], track: boolean = f
   // brand-new file's own containing folder wouldn't be attached into the tree in time for its own
   // wikilinks (resolved during the content-ingestion step further down) to see a consistent tree.
   for (const graph of graphsOfPaths) {
-    for (const path of expandArtifactPaths(pathsOf(graph), artifactsRootOf(store, graph))) {
-      if (store.maps.liveAtPath(path, { graph, kind: 'ArtifactNode' }) === undefined) {
-        refuseUnderivablePath(store, graph, path); // a node of that name whose chain does not reach the root is refused, not tracked again as a duplicate
-        trackArtifact(store, path, graph);
+    withFilesGraph(store, graph, () => {
+      for (const path of expandArtifactPaths(pathsOf(graph), artifactsRootOf(store, graph))) {
+        if (store.maps.liveAtPath(path, { graph, kind: 'ArtifactNode' }) === undefined) {
+          refuseUnderivablePath(store, graph, path); // a node of that name whose chain does not reach the root is refused, not tracked again as a duplicate
+          trackArtifact(store, path, graph);
+        }
       }
-    }
+    });
   }
 
-  const { folderCount, sweep, pendingRemovals, droppedGivenIds: droppedInFolders } = ingestFolderTree(store, force);
+  // The folder step is one pass for each graph that has a files folder: the graphs of the paths (the threads graph has no folder step of its own: a path of it, as before, leaves the folders of the graph the call is scoped to), and with no path the graphs the sweep covers.
+  // No graph is rebuilt that the call does not name: on a route that is the route's graph alone.
+  const contentOfPaths = graphsOfPaths.filter((g) => g !== store.threadsGraph);
+  const folderGraphs = places.length === 0 ? sweepGraphs(store) : contentOfPaths.length > 0 ? contentOfPaths : [pathScopeGraph(store)];
+  let folderCount = 0;
+  const sweep = { renamed: 0, removed: 0 };
+  const pendingRemovals: string[] = [];
+  const droppedInFolders: ReturnType<typeof ingestFolderTree>['droppedGivenIds'] = [];
+  for (const graph of folderGraphs) {
+    const folders = withFilesGraph(store, graph, () => ingestFolderTree(store, force, graph));
+    folderCount += folders.folderCount;
+    sweep.renamed += folders.sweep.renamed;
+    sweep.removed += folders.sweep.removed;
+    pendingRemovals.push(...folders.pendingRemovals.map((p) => shownPath(store, graph, p)));
+    droppedInFolders.push(...folders.droppedGivenIds.map((d) => ({ ...d, path: shownPath(store, graph, d.path) })));
+  }
 
   const ingestedAll: Array<Awaited<ReturnType<typeof ingestArtifacts>>['ingested'][number]> = [];
   const failedAll: Array<Awaited<ReturnType<typeof ingestArtifacts>>['failed'][number]> = [];
-  let untracked: string[] = [];
+  const untracked: string[] = [];
   if (places.length > 0) {
     for (const graph of graphsOfPaths) {
-      const { ingested, failed } = ingestArtifacts(store, pathsOf(graph), force, graph);
+      const { ingested, failed } = withFilesGraph(store, graph, () => ingestArtifacts(store, pathsOf(graph), force, graph));
       ingestedAll.push(...ingested);
       failedAll.push(...failed);
     }
   } else {
-    const all = ingestAllArtifacts(store, force);
-    ingestedAll.push(...all.ingested);
-    failedAll.push(...all.failed);
-    untracked = all.untracked;
+    for (const graph of folderGraphs) {
+      const all = withFilesGraph(store, graph, () => ingestAllArtifacts(store, force, graph));
+      ingestedAll.push(...all.ingested);
+      failedAll.push(...all.failed);
+      untracked.push(...all.untracked.map((p) => shownPath(store, graph, p)));
+    }
   }
 
   // Cross-artifact dangling-reference retry (AperasKG/artifacts/history/linking.md's Milestones):
@@ -83,43 +104,25 @@ export function runIngest(store: Db, pathArgs: string[] = [], track: boolean = f
   // couldn't resolve last time stays stale even after whatever it was looking for comes into
   // existence elsewhere in this same run. Runs last, once the folder tree and every explicitly-
   // requested artifact are both already settled, so it sees the fullest possible picture.
-  const { reingested: retriedDanglingRefs, failed: retryFailed } = retryDanglingRefs(store, force);
+  // It covers the graphs this run touched, and the threads graph with the default graph, as it always did.
+  const touched = [...new Set([...folderGraphs, ...graphsOfPaths])];
+  const retryGraphs = touched.includes(store.defaultGraph) && !touched.includes(store.threadsGraph) ? [...touched, store.threadsGraph] : touched;
+  const { reingested: retriedDanglingRefs, failed: retryFailed } = retryDanglingRefs(store, force, retryGraphs);
 
   return { trackResult, droppedGivenIds: droppedInFolders, ingested: ingestedAll, untracked, failed: [...failedAll, ...retryFailed], folderCount, skippedReadmes, renamed: sweep.renamed, removed: sweep.removed, pendingFolderRemovals: pendingRemovals, retriedDanglingRefs };
 }
 
-type IngestResponse = Awaited<ReturnType<typeof runIngest>>;
-
-function printCommitted(ingested: Array<IngestResponse['ingested'][number]>, result: IngestResponse): void {
-  if (ingested.length === 0) {
-    console.log('[aperas ingest] No artifacts required ingestion.');
-  } else {
-    for (const r of ingested) {
-      const recon = r.reconciliation;
-      const reconSummary = recon ? ` (reconciled: ${recon.matched} matched, ${recon.moved} moved, ${recon.changed} changed, ${recon.added} added, ${recon.removed} removed)` : '';
-      console.log(`[aperas ingest] Ingested '${r.path}' fractal tree (${r.blockCount} blocks)${reconSummary}.`);
-      for (const d of r.droppedGivenIds ?? []) console.log(`[aperas ingest]   The anchor of '${d.title}' [${d.type}] names ${d.id}, which it does not keep: ${d.reason}. The block gets a new id.`);
-      const links = r.linkResolution;
-      if (links.resolved + links.dangling > 0) {
-        console.log(`[aperas ingest]   Links: ${links.resolved} resolved, ${links.dangling} dangling, ${links.changed} changed.`);
-      }
-    }
-  }
-  for (const d of result.droppedGivenIds) console.log(`[aperas ingest]   The anchor of '${d.title}' [${d.type}] in '${d.path}' names ${d.id}, which it does not keep: ${d.reason}. The block gets a new id.`);
-  console.log(`[aperas ingest] Rebuilt FolderNode structural tree (${result.folderCount} folder(s), ${result.renamed} renamed, ${result.removed} removed).`);
-  if (result.retriedDanglingRefs.length > 0) {
-    console.log(`[aperas ingest] Re-resolved links in ${result.retriedDanglingRefs.length} artifact(s) whose own text didn't change but a target they reference just did: ${result.retriedDanglingRefs.join(', ')}.`);
-  }
-}
+export type IngestResponse = Awaited<ReturnType<typeof runIngest>>;
 
 export async function main(): Promise<void> {
-  const rawArgs = process.argv.slice(2);
+  const { graph, rest: rawArgs } = takeGraphFlag(process.argv.slice(2));
   if (wantsHelp(rawArgs)) {
     printHelp({
+      graph: true,
       description: "AST-parse and commit changed tracked artifacts' fractal trees, then rebuild the FolderNode structural tree.",
-      usage: 'aperas ingest [<path>...] [--track] [--force] [--no-prompt] [--flush] [--reload]',
+      usage: 'aperas ingest [<path>...] [--track] [--force] [--no-prompt] [--flush] [--reload] [--graph <id>]',
       args: [
-        { name: '<path>...', description: "Files or directories to ingest, tracking each one first if it isn't tracked yet. Omit to sweep every already-tracked artifact." },
+        { name: '<path>...', description: "Files or directories to ingest, tracking each one first if it isn't tracked yet. A path is relative to the files folder of the graph it means (a plain path is the default graph's, aperas://<graph id>/<path> names another graph). Omit to sweep every already-tracked artifact of every content mirror that has a files folder." },
       ],
       flags: [
         { name: '--track', description: "Run an aperas track refresh against the same paths first (or a full sweep, given none) — without it, an on-disk edit to an already-tracked file is invisible to ingestion until something else re-reads it." },
@@ -138,56 +141,17 @@ export async function main(): Promise<void> {
   const noPrompt = rawArgs.includes('--no-prompt');
   const paths = rawArgs.filter((p) => p !== '--flush' && p !== '--reload' && p !== '--track' && p !== '--force' && p !== '--no-prompt');
   await ensureServiceRunning();
-  let result = await request<IngestResponse>({ op: 'ingest', paths, flush, reload, track, force });
+  let out = ingestOutput(await request<IngestResponse>({ op: 'ingest', graph, paths, flush, reload, track, force }), force);
+  printLines(out);
 
-  for (const p of result.skippedReadmes) {
-    console.warn(`[aperas ingest] '${p}' is a README — it's absorbed into its FolderNode, not tracked as an ordinary artifact. Skipping.`);
-  }
-  if (result.trackResult) {
-    const extra = result.trackResult.renamed !== undefined ? `, ${result.trackResult.renamed} renamed, ${result.trackResult.removed} removed` : '';
-    console.log(`[aperas ingest] Tracked ${result.trackResult.trackedCount} artifact(s), skipped ${result.trackResult.skippedCount} unchanged${extra}.`);
-  }
-  for (const p of result.untracked) {
-    console.warn(`[aperas ingest] '${p}' is not tracked yet — skipping (run aperas track, or pass --track, or pass it directly to aperas ingest).`);
-  }
-  // One file failing mid-batch no longer aborts the rest — every other file in this run still
-  // ingested (or was attempted), and this is the full account of what didn't (issues/core.md's
-  // "multi-artifact kg:ingest isn't transactional").
-  for (const f of result.failed) {
-    console.warn(`[aperas ingest] '${f.path}' failed to ingest — ${f.error}`);
-  }
-
-  const pendingArtifacts = result.ingested.filter((r) => r.pendingConfirmation);
-  const committedArtifacts = result.ingested.filter((r) => !r.pendingConfirmation);
-  const pendingTrackedRemovals = result.trackResult?.pendingRemovals ?? [];
-
-  if (!force && (pendingArtifacts.length > 0 || result.pendingFolderRemovals.length > 0 || pendingTrackedRemovals.length > 0)) {
-    console.log('\n[aperas ingest] The following would be permanently removed:');
-    for (const r of pendingArtifacts) {
-      console.log(`  '${r.path}':`);
-      const preview = r.pendingConfirmation!.slice(0, 10);
-      for (const t of preview) console.log(`    - [${t.type ?? '?'}] ${t.title ?? t.blockId}`);
-      if (r.pendingConfirmation!.length > preview.length) {
-        console.log(`    ...and ${r.pendingConfirmation!.length - preview.length} more`);
-      }
-    }
-    for (const p of result.pendingFolderRemovals) {
-      console.log(`  '${p}' (folder)`);
-    }
-    for (const p of pendingTrackedRemovals) {
-      console.log(`  '${p}' (untracked from disk)`);
-    }
-
+  // The removals a run holds back are a question: on yes the call is made again with `force`, and what that call committed is printed; on no, what the first call committed.
+  if (out.afterNo !== undefined) {
     if (await confirmRemoval({ noPrompt })) {
-      result = await request<IngestResponse>({ op: 'ingest', paths, flush, reload: false, track: false, force: true });
+      printLines(ingestOutput(await request<IngestResponse>({ op: 'ingest', graph, paths, flush, reload: false, track: false, force: true }), true, true));
     } else {
-      console.log('[aperas ingest] Skipped — nothing was removed. Re-run with --force, or answer yes, to apply.');
-      printCommitted(committedArtifacts, result);
-      return;
+      printLines({ lines: out.afterNo });
     }
   }
-
-  printCommitted(result.ingested.filter((r) => !r.pendingConfirmation), result);
 }
 
 if (process.argv[1]?.endsWith('kgIngest.ts')) {

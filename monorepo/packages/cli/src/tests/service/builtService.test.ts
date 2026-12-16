@@ -34,7 +34,7 @@ describe('the service of a built copy', () => {
   let around: string;
   const fakeWeb = ['node', '-e', "require('fs').mkdirSync('dist',{recursive:true});require('fs').writeFileSync('dist/index.html','<html>web</html>')"];
 
-  const refresh = (): Promise<{ builtAt: string }> => refreshBuilt({ monorepoDir: MONOREPO, builtDir, webCommand: fakeWeb, webDir: join(scratch, 'web'), log: () => {} });
+  const refresh = (): Promise<{ builtAt: string }> => refreshBuilt({ monorepoDir: MONOREPO, builtDir, webCommand: fakeWeb, webDir: join(scratch, 'web'), client: () => {}, log: () => {} });
   /** Runs `aperas <args>` as the user would, in the scratch project and its scratch environment: through the bundle, or through the source under `tsx`. */
   function cli(kind: 'built' | 'source', args: string[]): { status: number | null; stdout: string; stderr: string } {
     assertIsolated(iso);

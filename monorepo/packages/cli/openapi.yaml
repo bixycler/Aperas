@@ -4,7 +4,9 @@ info:
   version: v1
   description: |
     One versioned JSON-over-HTTP API, RPC-style with one POST per operation (the catalog of graphs uses GET, POST and DELETE), answered by one handler on the unix socket and on TCP.
-    Every route carries the project id. A graph is named in the path of a call on content. Additions keep v1.
+    Every route carries the project id. There are two kinds of route for an operation on a graph's content. A per-graph route, `/graphs/{graphId}/<op>`, serves its graph alone: a path means a path of that graph, and an argument that resolves by itself to another graph (an address `aperas://<graphId>/<path>`, the alias `.threads/`, a node id) is rejected with 422 naming both graphs. A project-level route, `/<op>`, is the twin of it: the optional field `graph` scopes a path that has no graph of its own (with no `graph`, the default graph), and an argument that resolves by itself is followed to its graph. The command line sends every verb to the project-level route. Additions keep v1.
+    The fields `flush` and `reload` of a request are the ones the operation has on the socket: a write flushes what it changed at once, a call starts from the mirrors.
+    The field `render` of the operations the command line prints (every operation the command line prints: tree, unfold, resolve, insert, path, fold, zoom, remove, revive, update, backlinks, retype, flush, reload, show, track, trackReverse, ingest, project, checkLinks and the six of the profiles and views) asks for the lines the command prints in place of `result`: the answer is `{ ok, lines, errLines, exit }`, and the data stays the default. It is the backend scope's, and a batch refuses it.
     The browser scope (the per-run token in X-Aperas-Token) holds eight operations (tree, unfold, fold, zoom, show, backlinks, update, views/list) with a narrower set of fields; every other operation, and the catalog of graphs, is the backend scope's (the unix socket, or Authorization: Bearer).
 servers:
   - url: http://127.0.0.1:{port}
@@ -15,6 +17,17 @@ security:
   - browserToken: []
 paths:
   /v1/projects/{projectId}/ping:
+    get:
+      operationId: pingGet
+      summary: ping (GET)
+      description: "The identity of the service, as POST does, with no parameters and no body: project, version, protocol, stored shape, operations and code fingerprint, with `pong`. Backend scope only."
+      parameters:
+        - $ref: '#/components/parameters/projectId'
+      responses:
+        '200':
+          $ref: '#/components/responses/Ok'
+        default:
+          $ref: '#/components/responses/Error'
     post:
       operationId: ping
       summary: ping
@@ -34,11 +47,63 @@ paths:
           $ref: '#/components/responses/Ok'
         default:
           $ref: '#/components/responses/Error'
+  /v1/projects/{projectId}/handshake:
+    post:
+      operationId: handshake
+      summary: handshake
+      description: "Whether this service can serve the caller. The caller sends the project id, the pairs of its graphs, the protocol, the stored shape and the operations it speaks; the answer is `{status: ready}` or `{status: refused, kind, reason}`, `kind` being `other` for a different project or graph set and `stale` for a different protocol, stored shape or list of operations, and `reason` the text to print. Both are 200: a refusal is an answer of the handshake. Backend scope only."
+      parameters:
+        - $ref: '#/components/parameters/projectId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [projectId, pairs, protocol, storedShape, ops]
+              properties:
+                projectId:
+                  type: string
+                pairs:
+                  type: array
+                  items:
+                    type: object
+                    required: [apeiron, artifacts]
+                    properties:
+                      apeiron: { type: string }
+                      artifacts: { type: string }
+                protocol:
+                  type: number
+                storedShape:
+                  type: number
+                ops:
+                  type: array
+                  items: { type: string }
+      responses:
+        '200':
+          description: "The answer of the handshake, in the envelope of every answer."
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, result]
+                properties:
+                  ok: { type: boolean, enum: [true] }
+                  result:
+                    type: object
+                    required: [status]
+                    properties:
+                      status: { type: string, enum: [ready, refused] }
+                      kind: { type: string, enum: [other, stale] }
+                      reason: { type: string }
+        default:
+          $ref: '#/components/responses/Error'
   /v1/projects/{projectId}/reload:
     post:
       operationId: reload
       summary: reload
-      description: "Reloads the graphs from their mirrors, or discards the service's changes with `discard`. Backend scope only."
+      description: "Reloads the graphs from their mirrors, or discards the service's changes with `discard`. The graphs are read together, so the call takes no `graph`. Backend scope only."
       parameters:
         - $ref: '#/components/parameters/projectId'
       requestBody:
@@ -54,6 +119,9 @@ paths:
                   default: false
                 startAnyway:
                   type: boolean
+                render:
+                  type: boolean
+                  description: "Ask for the lines the command line prints in place of `result`: the answer is `{ ok, lines, errLines, exit }` (the `Rendered` schema), `errLines` holding the standing conflict and link warning and the notes of a write, which then are not beside it. Backend scope only; a batch refuses it."
       responses:
         '200':
           $ref: '#/components/responses/Ok'
@@ -63,7 +131,7 @@ paths:
     post:
       operationId: flush
       summary: flush
-      description: "Writes every graph written since the last flush to its mirror. Backend scope only."
+      description: "Writes every graph written since the last flush to its mirror. With `graph` it writes that graph alone, a graph of the project whether or not it has a files folder; a graph the project does not have is 404. Backend scope only."
       parameters:
         - $ref: '#/components/parameters/projectId'
       requestBody:
@@ -77,6 +145,12 @@ paths:
                 clobber:
                   type: boolean
                   default: false
+                graph:
+                  type: string
+                  description: "The graph the call is limited to."
+                render:
+                  type: boolean
+                  description: "Ask for the lines the command line prints in place of `result`: the answer is `{ ok, lines, errLines, exit }` (the `Rendered` schema), `errLines` holding the standing conflict and link warning and the notes of a write, which then are not beside it. Backend scope only; a batch refuses it."
       responses:
         '200':
           $ref: '#/components/responses/Ok'
@@ -86,7 +160,7 @@ paths:
     post:
       operationId: track
       summary: track
-      description: "Starts tracking the files of the artifacts directory under the given paths. The default graph's alone. Backend scope only."
+      description: "Starts tracking the files of the graph's files folder (its `artifacts` in the config) under the given paths, which are relative to that folder, or `aperas://<graphId>/<path>`. With no path it sweeps the graph the route names alone. A graph with no files folder (`\"artifacts\": \"\"`) is refused with 422. Backend scope only. An argument that resolves to another graph is rejected with 422, naming both graphs; the project-level route of the same name follows it to its graph."
       parameters:
         - $ref: '#/components/parameters/projectId'
         - $ref: '#/components/parameters/graphId'
@@ -105,6 +179,20 @@ paths:
                 force:
                   type: boolean
                   default: false
+                flush:
+                  type: boolean
+                  default: false
+                  description: "Write what this call changed to the mirrors before answering."
+                reload:
+                  type: boolean
+                  default: false
+                  description: "Read the graphs from their mirrors before the operation runs."
+                confirmed:
+                  type: boolean
+                  description: "With `render`: this is the call that follows a yes to the question of the call before it (sent with `force`); the warnings that call printed are not printed again."
+                render:
+                  type: boolean
+                  description: "Ask for the lines the command line prints in place of `result`: the answer is `{ ok, lines, errLines, exit }` (the `Rendered` schema), `errLines` holding the standing conflict and link warning and the notes of a write, which then are not beside it. Backend scope only; a batch refuses it."
       responses:
         '200':
           $ref: '#/components/responses/Ok'
@@ -114,7 +202,7 @@ paths:
     post:
       operationId: trackReverse
       summary: trackReverse
-      description: "Lists the nodes of the graph that have no file. The default graph's alone. Backend scope only."
+      description: "Lists the nodes of the graph that have no file, against the graph's own files folder. A graph with no files folder is refused with 422. Backend scope only. An argument that resolves to another graph is rejected with 422, naming both graphs; the project-level route of the same name follows it to its graph."
       parameters:
         - $ref: '#/components/parameters/projectId'
         - $ref: '#/components/parameters/graphId'
@@ -125,7 +213,14 @@ paths:
             schema:
               type: object
               additionalProperties: false
-              properties: {}
+              properties:
+                reload:
+                  type: boolean
+                  default: false
+                  description: "Read the graphs from their mirrors before the operation runs."
+                render:
+                  type: boolean
+                  description: "Ask for the lines the command line prints in place of `result`: the answer is `{ ok, lines, errLines, exit }` (the `Rendered` schema), `errLines` holding the standing conflict and link warning and the notes of a write, which then are not beside it. Backend scope only; a batch refuses it."
       responses:
         '200':
           $ref: '#/components/responses/Ok'
@@ -135,7 +230,7 @@ paths:
     post:
       operationId: ingest
       summary: ingest
-      description: "Reads the markdown files under the given paths into the graph. The default graph's alone. Backend scope only."
+      description: "Reads the markdown files under the given paths, relative to the graph's files folder, into the graph. With no path it sweeps the graph the route names alone. A graph with no files folder is refused with 422. Backend scope only. An argument that resolves to another graph is rejected with 422, naming both graphs; the project-level route of the same name follows it to its graph."
       parameters:
         - $ref: '#/components/parameters/projectId'
         - $ref: '#/components/parameters/graphId'
@@ -157,6 +252,20 @@ paths:
                 force:
                   type: boolean
                   default: false
+                flush:
+                  type: boolean
+                  default: false
+                  description: "Write what this call changed to the mirrors before answering."
+                reload:
+                  type: boolean
+                  default: false
+                  description: "Read the graphs from their mirrors before the operation runs."
+                confirmed:
+                  type: boolean
+                  description: "With `render`: this is the call that follows a yes to the question of the call before it (sent with `force`); the warnings that call printed are not printed again."
+                render:
+                  type: boolean
+                  description: "Ask for the lines the command line prints in place of `result`: the answer is `{ ok, lines, errLines, exit }` (the `Rendered` schema), `errLines` holding the standing conflict and link warning and the notes of a write, which then are not beside it. Backend scope only; a batch refuses it."
       responses:
         '200':
           $ref: '#/components/responses/Ok'
@@ -166,7 +275,7 @@ paths:
     post:
       operationId: unfold
       summary: unfold
-      description: "Unfolds a node into a view, or peeks at it. Browser scope: fields ref, view."
+      description: "Unfolds a node into a view, or peeks at it. Browser scope: fields ref, view. An argument that resolves to another graph is rejected with 422, naming both graphs; the project-level route of the same name follows it to its graph."
       parameters:
         - $ref: '#/components/parameters/projectId'
         - $ref: '#/components/parameters/graphId'
@@ -188,6 +297,17 @@ paths:
                 showTombstoned:
                   type: boolean
                   default: false
+                flush:
+                  type: boolean
+                  default: false
+                  description: "Write what this call changed to the mirrors before answering."
+                reload:
+                  type: boolean
+                  default: false
+                  description: "Read the graphs from their mirrors before the operation runs."
+                render:
+                  type: boolean
+                  description: "Ask for the lines the command line prints in place of `result`: the answer is `{ ok, lines, errLines, exit }` (the `Rendered` schema), `errLines` holding the standing conflict and link warning and the notes of a write, which then are not beside it. Backend scope only; a batch refuses it."
       responses:
         '200':
           $ref: '#/components/responses/Ok'
@@ -197,7 +317,7 @@ paths:
     post:
       operationId: fold
       summary: fold
-      description: "Folds a node in a view. Browser scope: fields ref, view."
+      description: "Folds a node in a view. Browser scope: fields ref, view. An argument that resolves to another graph is rejected with 422, naming both graphs; the project-level route of the same name follows it to its graph."
       parameters:
         - $ref: '#/components/parameters/projectId'
         - $ref: '#/components/parameters/graphId'
@@ -214,6 +334,17 @@ paths:
                   type: string
                 view:
                   type: string
+                flush:
+                  type: boolean
+                  default: false
+                  description: "Write what this call changed to the mirrors before answering."
+                reload:
+                  type: boolean
+                  default: false
+                  description: "Read the graphs from their mirrors before the operation runs."
+                render:
+                  type: boolean
+                  description: "Ask for the lines the command line prints in place of `result`: the answer is `{ ok, lines, errLines, exit }` (the `Rendered` schema), `errLines` holding the standing conflict and link warning and the notes of a write, which then are not beside it. Backend scope only; a batch refuses it."
       responses:
         '200':
           $ref: '#/components/responses/Ok'
@@ -223,7 +354,7 @@ paths:
     post:
       operationId: zoom
       summary: zoom
-      description: "Re-roots a view onto a node. Browser scope: fields ref, view."
+      description: "Re-roots a view onto a node. Browser scope: fields ref, view. An argument that resolves to another graph is rejected with 422, naming both graphs; the project-level route of the same name follows it to its graph."
       parameters:
         - $ref: '#/components/parameters/projectId'
         - $ref: '#/components/parameters/graphId'
@@ -240,6 +371,17 @@ paths:
                   type: string
                 view:
                   type: string
+                flush:
+                  type: boolean
+                  default: false
+                  description: "Write what this call changed to the mirrors before answering."
+                reload:
+                  type: boolean
+                  default: false
+                  description: "Read the graphs from their mirrors before the operation runs."
+                render:
+                  type: boolean
+                  description: "Ask for the lines the command line prints in place of `result`: the answer is `{ ok, lines, errLines, exit }` (the `Rendered` schema), `errLines` holding the standing conflict and link warning and the notes of a write, which then are not beside it. Backend scope only; a batch refuses it."
       responses:
         '200':
           $ref: '#/components/responses/Ok'
@@ -249,7 +391,7 @@ paths:
     post:
       operationId: resolve
       summary: resolve
-      description: "Resolves paths and titles to node ids. Backend scope only."
+      description: "Resolves paths and titles to node ids. Backend scope only. An argument that resolves to another graph is rejected with 422, naming both graphs; the project-level route of the same name follows it to its graph."
       parameters:
         - $ref: '#/components/parameters/projectId'
         - $ref: '#/components/parameters/graphId'
@@ -273,6 +415,17 @@ paths:
                 titles:
                   type: array
                   items: { type: string }
+                flush:
+                  type: boolean
+                  default: false
+                  description: "Write what this call changed to the mirrors before answering."
+                reload:
+                  type: boolean
+                  default: false
+                  description: "Read the graphs from their mirrors before the operation runs."
+                render:
+                  type: boolean
+                  description: "Ask for the lines the command line prints in place of `result`: the answer is `{ ok, lines, errLines, exit }` (the `Rendered` schema), `errLines` holding the standing conflict and link warning and the notes of a write, which then are not beside it. Backend scope only; a batch refuses it."
       responses:
         '200':
           $ref: '#/components/responses/Ok'
@@ -282,7 +435,7 @@ paths:
     post:
       operationId: insert
       summary: insert
-      description: "Inserts markdown under a node, after or before a sibling; with no markdown, moves the node. Backend scope only."
+      description: "Inserts markdown under a node, after or before a sibling; with no markdown, moves the node. Backend scope only. An argument that resolves to another graph is rejected with 422, naming both graphs; the project-level route of the same name follows it to its graph."
       parameters:
         - $ref: '#/components/parameters/projectId'
         - $ref: '#/components/parameters/graphId'
@@ -305,6 +458,17 @@ paths:
                   type: string
                 before:
                   type: string
+                flush:
+                  type: boolean
+                  default: false
+                  description: "Write what this call changed to the mirrors before answering."
+                reload:
+                  type: boolean
+                  default: false
+                  description: "Read the graphs from their mirrors before the operation runs."
+                render:
+                  type: boolean
+                  description: "Ask for the lines the command line prints in place of `result`: the answer is `{ ok, lines, errLines, exit }` (the `Rendered` schema), `errLines` holding the standing conflict and link warning and the notes of a write, which then are not beside it. Backend scope only; a batch refuses it."
       responses:
         '200':
           $ref: '#/components/responses/Ok'
@@ -314,7 +478,7 @@ paths:
     post:
       operationId: update
       summary: update
-      description: "Replaces the markdown of a node, or only its text with `textOnly`. Browser scope: fields path, markdown."
+      description: "Replaces the markdown of a node, or only its text with `textOnly`. Browser scope: fields path, markdown. An argument that resolves to another graph is rejected with 422, naming both graphs; the project-level route of the same name follows it to its graph."
       parameters:
         - $ref: '#/components/parameters/projectId'
         - $ref: '#/components/parameters/graphId'
@@ -336,6 +500,17 @@ paths:
                 textOnly:
                   type: boolean
                   default: false
+                flush:
+                  type: boolean
+                  default: false
+                  description: "Write what this call changed to the mirrors before answering."
+                reload:
+                  type: boolean
+                  default: false
+                  description: "Read the graphs from their mirrors before the operation runs."
+                render:
+                  type: boolean
+                  description: "Ask for the lines the command line prints in place of `result`: the answer is `{ ok, lines, errLines, exit }` (the `Rendered` schema), `errLines` holding the standing conflict and link warning and the notes of a write, which then are not beside it. Backend scope only; a batch refuses it."
       responses:
         '200':
           $ref: '#/components/responses/Ok'
@@ -345,7 +520,7 @@ paths:
     post:
       operationId: remove
       summary: remove
-      description: "Removes a node and its subtree (tombstones it). Backend scope only."
+      description: "Removes a node and its subtree (tombstones it). Backend scope only. An argument that resolves to another graph is rejected with 422, naming both graphs; the project-level route of the same name follows it to its graph."
       parameters:
         - $ref: '#/components/parameters/projectId'
         - $ref: '#/components/parameters/graphId'
@@ -362,6 +537,17 @@ paths:
                   type: string
                 base:
                   type: string
+                flush:
+                  type: boolean
+                  default: false
+                  description: "Write what this call changed to the mirrors before answering."
+                reload:
+                  type: boolean
+                  default: false
+                  description: "Read the graphs from their mirrors before the operation runs."
+                render:
+                  type: boolean
+                  description: "Ask for the lines the command line prints in place of `result`: the answer is `{ ok, lines, errLines, exit }` (the `Rendered` schema), `errLines` holding the standing conflict and link warning and the notes of a write, which then are not beside it. Backend scope only; a batch refuses it."
       responses:
         '200':
           $ref: '#/components/responses/Ok'
@@ -371,7 +557,7 @@ paths:
     post:
       operationId: revive
       summary: revive
-      description: "Brings a removed node back. Backend scope only."
+      description: "Brings a removed node back. Backend scope only. An argument that resolves to another graph is rejected with 422, naming both graphs; the project-level route of the same name follows it to its graph."
       parameters:
         - $ref: '#/components/parameters/projectId'
         - $ref: '#/components/parameters/graphId'
@@ -390,6 +576,17 @@ paths:
                   type: string
                 after:
                   type: string
+                flush:
+                  type: boolean
+                  default: false
+                  description: "Write what this call changed to the mirrors before answering."
+                reload:
+                  type: boolean
+                  default: false
+                  description: "Read the graphs from their mirrors before the operation runs."
+                render:
+                  type: boolean
+                  description: "Ask for the lines the command line prints in place of `result`: the answer is `{ ok, lines, errLines, exit }` (the `Rendered` schema), `errLines` holding the standing conflict and link warning and the notes of a write, which then are not beside it. Backend scope only; a batch refuses it."
       responses:
         '200':
           $ref: '#/components/responses/Ok'
@@ -399,7 +596,7 @@ paths:
     post:
       operationId: retype
       summary: retype
-      description: "Changes the type of a block. Backend scope only."
+      description: "Changes the type of a block. Backend scope only. An argument that resolves to another graph is rejected with 422, naming both graphs; the project-level route of the same name follows it to its graph."
       parameters:
         - $ref: '#/components/parameters/projectId'
         - $ref: '#/components/parameters/graphId'
@@ -418,6 +615,17 @@ paths:
                   type: string
                 to:
                   type: string
+                flush:
+                  type: boolean
+                  default: false
+                  description: "Write what this call changed to the mirrors before answering."
+                reload:
+                  type: boolean
+                  default: false
+                  description: "Read the graphs from their mirrors before the operation runs."
+                render:
+                  type: boolean
+                  description: "Ask for the lines the command line prints in place of `result`: the answer is `{ ok, lines, errLines, exit }` (the `Rendered` schema), `errLines` holding the standing conflict and link warning and the notes of a write, which then are not beside it. Backend scope only; a batch refuses it."
       responses:
         '200':
           $ref: '#/components/responses/Ok'
@@ -427,7 +635,7 @@ paths:
     post:
       operationId: project
       summary: project
-      description: "Writes the projection of an artifact to its file. The default graph's alone. Backend scope only."
+      description: "Writes the projection of an artifact to its file in the graph's files folder. A graph with no files folder is refused with 422. Backend scope only. An argument that resolves to another graph is rejected with 422, naming both graphs; the project-level route of the same name follows it to its graph."
       parameters:
         - $ref: '#/components/parameters/projectId'
         - $ref: '#/components/parameters/graphId'
@@ -448,6 +656,17 @@ paths:
                 force:
                   type: boolean
                   default: false
+                flush:
+                  type: boolean
+                  default: false
+                  description: "Write what this call changed to the mirrors before answering."
+                reload:
+                  type: boolean
+                  default: false
+                  description: "Read the graphs from their mirrors before the operation runs."
+                render:
+                  type: boolean
+                  description: "Ask for the lines the command line prints in place of `result`: the answer is `{ ok, lines, errLines, exit }` (the `Rendered` schema), `errLines` holding the standing conflict and link warning and the notes of a write, which then are not beside it. Backend scope only; a batch refuses it."
       responses:
         '200':
           $ref: '#/components/responses/Ok'
@@ -457,7 +676,7 @@ paths:
     post:
       operationId: tree
       summary: tree
-      description: "The tree under a node or the lens of a view, as structured data. Browser scope: fields pathArg, view, maxDepth."
+      description: "The tree under a node or the lens of a view, as structured data. Browser scope: fields pathArg, view, maxDepth. An argument that resolves to another graph is rejected with 422, naming both graphs; the project-level route of the same name follows it to its graph."
       parameters:
         - $ref: '#/components/parameters/projectId'
         - $ref: '#/components/parameters/graphId'
@@ -481,6 +700,17 @@ paths:
                   default: false
                 view:
                   type: string
+                reload:
+                  type: boolean
+                  default: false
+                  description: "Read the graphs from their mirrors before the operation runs."
+                render:
+                  type: boolean
+                  description: "Ask for the lines the command line prints in place of `result`: the answer is `{ ok, lines, errLines, exit }` (the `Rendered` schema), `errLines` holding the standing conflict and link warning and the notes of a write, which then are not beside it. Backend scope only; a batch refuses it."
+                format:
+                  type: string
+                  enum: [text, render-tree]
+                  description: "With `render`: `render-tree` prints the structured render, `{path, tree}`, as JSON text and needs `view`; `text` (the default) the lines of the tree."
       responses:
         '200':
           $ref: '#/components/responses/Ok'
@@ -490,7 +720,7 @@ paths:
     post:
       operationId: path
       summary: path
-      description: "The path of a node: its ancestors. Backend scope only."
+      description: "The path of a node: its ancestors. Backend scope only. An argument that resolves to another graph is rejected with 422, naming both graphs; the project-level route of the same name follows it to its graph."
       parameters:
         - $ref: '#/components/parameters/projectId'
         - $ref: '#/components/parameters/graphId'
@@ -505,6 +735,13 @@ paths:
               properties:
                 idArg:
                   type: string
+                reload:
+                  type: boolean
+                  default: false
+                  description: "Read the graphs from their mirrors before the operation runs."
+                render:
+                  type: boolean
+                  description: "Ask for the lines the command line prints in place of `result`: the answer is `{ ok, lines, errLines, exit }` (the `Rendered` schema), `errLines` holding the standing conflict and link warning and the notes of a write, which then are not beside it. Backend scope only; a batch refuses it."
       responses:
         '200':
           $ref: '#/components/responses/Ok'
@@ -514,7 +751,7 @@ paths:
     post:
       operationId: backlinks
       summary: backlinks
-      description: "The nodes that link to a node. Browser scope: fields pathArg."
+      description: "The nodes that link to a node. Browser scope: fields pathArg. An argument that resolves to another graph is rejected with 422, naming both graphs; the project-level route of the same name follows it to its graph."
       parameters:
         - $ref: '#/components/parameters/projectId'
         - $ref: '#/components/parameters/graphId'
@@ -532,6 +769,13 @@ paths:
                 includeText:
                   type: boolean
                   default: false
+                reload:
+                  type: boolean
+                  default: false
+                  description: "Read the graphs from their mirrors before the operation runs."
+                render:
+                  type: boolean
+                  description: "Ask for the lines the command line prints in place of `result`: the answer is `{ ok, lines, errLines, exit }` (the `Rendered` schema), `errLines` holding the standing conflict and link warning and the notes of a write, which then are not beside it. Backend scope only; a batch refuses it."
       responses:
         '200':
           $ref: '#/components/responses/Ok'
@@ -541,7 +785,7 @@ paths:
     post:
       operationId: show
       summary: show
-      description: "The stored record of a node. Browser scope: fields pathArg."
+      description: "The stored record of a node. Browser scope: fields pathArg. An argument that resolves to another graph is rejected with 422, naming both graphs; the project-level route of the same name follows it to its graph."
       parameters:
         - $ref: '#/components/parameters/projectId'
         - $ref: '#/components/parameters/graphId'
@@ -556,6 +800,16 @@ paths:
               properties:
                 pathArg:
                   type: string
+                reload:
+                  type: boolean
+                  default: false
+                  description: "Read the graphs from their mirrors before the operation runs."
+                render:
+                  type: boolean
+                  description: "Ask for the lines the command line prints in place of `result`: the answer is `{ ok, lines, errLines, exit }` (the `Rendered` schema), `errLines` holding the standing conflict and link warning and the notes of a write, which then are not beside it. Backend scope only; a batch refuses it."
+                text:
+                  type: boolean
+                  description: "With `render`: the lines are the node's stored `text` alone, undecorated, in place of the JSON text of the document."
       responses:
         '200':
           $ref: '#/components/responses/Ok'
@@ -583,6 +837,17 @@ paths:
                   type: string
                 kind:
                   type: string
+                flush:
+                  type: boolean
+                  default: false
+                  description: "Write what this call changed to the mirrors before answering."
+                reload:
+                  type: boolean
+                  default: false
+                  description: "Read the graphs from their mirrors before the operation runs."
+                render:
+                  type: boolean
+                  description: "Ask for the lines the command line prints in place of `result`: the answer is `{ ok, lines, errLines, exit }` (the `Rendered` schema), `errLines` holding the standing conflict and link warning and the notes of a write, which then are not beside it. Backend scope only; a batch refuses it."
       responses:
         '200':
           $ref: '#/components/responses/Ok'
@@ -605,6 +870,13 @@ paths:
               properties:
                 handle:
                   type: string
+                reload:
+                  type: boolean
+                  default: false
+                  description: "Read the graphs from their mirrors before the operation runs."
+                render:
+                  type: boolean
+                  description: "Ask for the lines the command line prints in place of `result`: the answer is `{ ok, lines, errLines, exit }` (the `Rendered` schema), `errLines` holding the standing conflict and link warning and the notes of a write, which then are not beside it. Backend scope only; a batch refuses it."
       responses:
         '200':
           $ref: '#/components/responses/Ok'
@@ -628,6 +900,17 @@ paths:
               properties:
                 handle:
                   type: string
+                flush:
+                  type: boolean
+                  default: false
+                  description: "Write what this call changed to the mirrors before answering."
+                reload:
+                  type: boolean
+                  default: false
+                  description: "Read the graphs from their mirrors before the operation runs."
+                render:
+                  type: boolean
+                  description: "Ask for the lines the command line prints in place of `result`: the answer is `{ ok, lines, errLines, exit }` (the `Rendered` schema), `errLines` holding the standing conflict and link warning and the notes of a write, which then are not beside it. Backend scope only; a batch refuses it."
       responses:
         '200':
           $ref: '#/components/responses/Ok'
@@ -653,6 +936,17 @@ paths:
                   type: string
                 profileHandle:
                   type: string
+                flush:
+                  type: boolean
+                  default: false
+                  description: "Write what this call changed to the mirrors before answering."
+                reload:
+                  type: boolean
+                  default: false
+                  description: "Read the graphs from their mirrors before the operation runs."
+                render:
+                  type: boolean
+                  description: "Ask for the lines the command line prints in place of `result`: the answer is `{ ok, lines, errLines, exit }` (the `Rendered` schema), `errLines` holding the standing conflict and link warning and the notes of a write, which then are not beside it. Backend scope only; a batch refuses it."
       responses:
         '200':
           $ref: '#/components/responses/Ok'
@@ -675,6 +969,13 @@ paths:
               properties:
                 name:
                   type: string
+                reload:
+                  type: boolean
+                  default: false
+                  description: "Read the graphs from their mirrors before the operation runs."
+                render:
+                  type: boolean
+                  description: "Ask for the lines the command line prints in place of `result`: the answer is `{ ok, lines, errLines, exit }` (the `Rendered` schema), `errLines` holding the standing conflict and link warning and the notes of a write, which then are not beside it. Backend scope only; a batch refuses it."
       responses:
         '200':
           $ref: '#/components/responses/Ok'
@@ -698,6 +999,17 @@ paths:
               properties:
                 name:
                   type: string
+                flush:
+                  type: boolean
+                  default: false
+                  description: "Write what this call changed to the mirrors before answering."
+                reload:
+                  type: boolean
+                  default: false
+                  description: "Read the graphs from their mirrors before the operation runs."
+                render:
+                  type: boolean
+                  description: "Ask for the lines the command line prints in place of `result`: the answer is `{ ok, lines, errLines, exit }` (the `Rendered` schema), `errLines` holding the standing conflict and link warning and the notes of a write, which then are not beside it. Backend scope only; a batch refuses it."
       responses:
         '200':
           $ref: '#/components/responses/Ok'
@@ -723,6 +1035,23 @@ paths:
                   default: false
                 full:
                   type: boolean
+                flush:
+                  type: boolean
+                  default: false
+                  description: "Write what this call changed to the mirrors before answering."
+                reload:
+                  type: boolean
+                  default: false
+                  description: "Read the graphs from their mirrors before the operation runs."
+                json:
+                  type: boolean
+                  description: "With `render`: the report, or the result of a repair, as JSON text in place of the report the command prints."
+                verbose:
+                  type: boolean
+                  description: "With `render`: the report adds the text and the links of each discrepancy."
+                render:
+                  type: boolean
+                  description: "Ask for the lines the command line prints in place of `result`: the answer is `{ ok, lines, errLines, exit }` (the `Rendered` schema), `errLines` holding the standing conflict and link warning and the notes of a write, which then are not beside it. Backend scope only; a batch refuses it."
       responses:
         '200':
           $ref: '#/components/responses/Ok'
@@ -772,6 +1101,728 @@ paths:
                 mode:
                   type: string
                   enum: [off, text, vector, hybrid]
+      responses:
+        '200':
+          $ref: '#/components/responses/Ok'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/projects/{projectId}/track:
+    post:
+      operationId: trackOfProject
+      summary: track
+      description: "Starts tracking the files of a graph's files folder under the given paths, which are relative to the folder of the graph they mean (a bare path means the graph `graph` names, else the default graph; an address `aperas://<graphId>/<path>` or the alias `.threads/` names its graph). With no path and no `graph` it sweeps every graph that has a files folder and answers once with the sums; with `graph` it sweeps that graph alone. A graph with no files folder (`\"artifacts\": \"\"`) is refused with 422. Backend scope only."
+      parameters:
+        - $ref: '#/components/parameters/projectId'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                paths:
+                  type: array
+                  items: { type: string }
+                force:
+                  type: boolean
+                  default: false
+                flush:
+                  type: boolean
+                  default: false
+                  description: "Write what this call changed to the mirrors before answering."
+                reload:
+                  type: boolean
+                  default: false
+                  description: "Read the graphs from their mirrors before the operation runs."
+                graph:
+                  type: string
+                  description: "The graph a path with no graph of its own means."
+                confirmed:
+                  type: boolean
+                  description: "With `render`: this is the call that follows a yes to the question of the call before it (sent with `force`); the warnings that call printed are not printed again."
+                render:
+                  type: boolean
+                  description: "Ask for the lines the command line prints in place of `result`: the answer is `{ ok, lines, errLines, exit }` (the `Rendered` schema), `errLines` holding the standing conflict and link warning and the notes of a write, which then are not beside it. Backend scope only; a batch refuses it."
+      responses:
+        '200':
+          $ref: '#/components/responses/Ok'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/projects/{projectId}/trackReverse:
+    post:
+      operationId: trackReverseOfProject
+      summary: trackReverse
+      description: "Lists the nodes that have no file, against the files folder of every graph that has one, or of the graph `graph` names alone. A graph with no files folder is refused with 422. Backend scope only."
+      parameters:
+        - $ref: '#/components/parameters/projectId'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                reload:
+                  type: boolean
+                  default: false
+                  description: "Read the graphs from their mirrors before the operation runs."
+                graph:
+                  type: string
+                  description: "The graph a path with no graph of its own means."
+                render:
+                  type: boolean
+                  description: "Ask for the lines the command line prints in place of `result`: the answer is `{ ok, lines, errLines, exit }` (the `Rendered` schema), `errLines` holding the standing conflict and link warning and the notes of a write, which then are not beside it. Backend scope only; a batch refuses it."
+      responses:
+        '200':
+          $ref: '#/components/responses/Ok'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/projects/{projectId}/ingest:
+    post:
+      operationId: ingestOfProject
+      summary: ingest
+      description: "Reads the markdown files under the given paths, relative to the folder of the graph they mean (a bare path means the graph `graph` names, else the default graph), into the graph. With no path and no `graph` it sweeps every graph that has a files folder and answers once with the sums; with `graph` it sweeps that graph alone. A graph with no files folder is refused with 422. Backend scope only."
+      parameters:
+        - $ref: '#/components/parameters/projectId'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                paths:
+                  type: array
+                  items: { type: string }
+                track:
+                  type: boolean
+                  default: false
+                force:
+                  type: boolean
+                  default: false
+                flush:
+                  type: boolean
+                  default: false
+                  description: "Write what this call changed to the mirrors before answering."
+                reload:
+                  type: boolean
+                  default: false
+                  description: "Read the graphs from their mirrors before the operation runs."
+                graph:
+                  type: string
+                  description: "The graph a path with no graph of its own means."
+                confirmed:
+                  type: boolean
+                  description: "With `render`: this is the call that follows a yes to the question of the call before it (sent with `force`); the warnings that call printed are not printed again."
+                render:
+                  type: boolean
+                  description: "Ask for the lines the command line prints in place of `result`: the answer is `{ ok, lines, errLines, exit }` (the `Rendered` schema), `errLines` holding the standing conflict and link warning and the notes of a write, which then are not beside it. Backend scope only; a batch refuses it."
+      responses:
+        '200':
+          $ref: '#/components/responses/Ok'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/projects/{projectId}/unfold:
+    post:
+      operationId: unfoldOfProject
+      summary: unfold
+      description: "Unfolds a node into a view, or peeks at it. Browser scope: fields ref, view. Project-level twin of the route of a graph: the field `graph` scopes a path that has no graph of its own (else the default graph); an address, the alias `.threads/` or a node id names its graph and is followed to it."
+      parameters:
+        - $ref: '#/components/parameters/projectId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [ref]
+              properties:
+                ref:
+                  type: string
+                view:
+                  type: string
+                peek:
+                  type: boolean
+                showTombstoned:
+                  type: boolean
+                  default: false
+                flush:
+                  type: boolean
+                  default: false
+                  description: "Write what this call changed to the mirrors before answering."
+                reload:
+                  type: boolean
+                  default: false
+                  description: "Read the graphs from their mirrors before the operation runs."
+                graph:
+                  type: string
+                  description: "The graph a path with no graph of its own means."
+                render:
+                  type: boolean
+                  description: "Ask for the lines the command line prints in place of `result`: the answer is `{ ok, lines, errLines, exit }` (the `Rendered` schema), `errLines` holding the standing conflict and link warning and the notes of a write, which then are not beside it. Backend scope only; a batch refuses it."
+      responses:
+        '200':
+          $ref: '#/components/responses/Ok'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/projects/{projectId}/fold:
+    post:
+      operationId: foldOfProject
+      summary: fold
+      description: "Folds a node in a view. Browser scope: fields ref, view. Project-level twin of the route of a graph: the field `graph` scopes a path that has no graph of its own (else the default graph); an address, the alias `.threads/` or a node id names its graph and is followed to it."
+      parameters:
+        - $ref: '#/components/parameters/projectId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [ref]
+              properties:
+                ref:
+                  type: string
+                view:
+                  type: string
+                flush:
+                  type: boolean
+                  default: false
+                  description: "Write what this call changed to the mirrors before answering."
+                reload:
+                  type: boolean
+                  default: false
+                  description: "Read the graphs from their mirrors before the operation runs."
+                graph:
+                  type: string
+                  description: "The graph a path with no graph of its own means."
+                render:
+                  type: boolean
+                  description: "Ask for the lines the command line prints in place of `result`: the answer is `{ ok, lines, errLines, exit }` (the `Rendered` schema), `errLines` holding the standing conflict and link warning and the notes of a write, which then are not beside it. Backend scope only; a batch refuses it."
+      responses:
+        '200':
+          $ref: '#/components/responses/Ok'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/projects/{projectId}/zoom:
+    post:
+      operationId: zoomOfProject
+      summary: zoom
+      description: "Re-roots a view onto a node. Browser scope: fields ref, view. Project-level twin of the route of a graph: the field `graph` scopes a path that has no graph of its own (else the default graph); an address, the alias `.threads/` or a node id names its graph and is followed to it."
+      parameters:
+        - $ref: '#/components/parameters/projectId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [ref]
+              properties:
+                ref:
+                  type: string
+                view:
+                  type: string
+                flush:
+                  type: boolean
+                  default: false
+                  description: "Write what this call changed to the mirrors before answering."
+                reload:
+                  type: boolean
+                  default: false
+                  description: "Read the graphs from their mirrors before the operation runs."
+                graph:
+                  type: string
+                  description: "The graph a path with no graph of its own means."
+                render:
+                  type: boolean
+                  description: "Ask for the lines the command line prints in place of `result`: the answer is `{ ok, lines, errLines, exit }` (the `Rendered` schema), `errLines` holding the standing conflict and link warning and the notes of a write, which then are not beside it. Backend scope only; a batch refuses it."
+      responses:
+        '200':
+          $ref: '#/components/responses/Ok'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/projects/{projectId}/resolve:
+    post:
+      operationId: resolveOfProject
+      summary: resolve
+      description: "Resolves paths and titles to node ids. Backend scope only. Project-level twin of the route of a graph: the field `graph` scopes a path that has no graph of its own (else the default graph); an address, the alias `.threads/` or a node id names its graph and is followed to it."
+      parameters:
+        - $ref: '#/components/parameters/projectId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [paths]
+              properties:
+                paths:
+                  type: array
+                  items: { type: string }
+                base:
+                  type: string
+                createHolder:
+                  type: boolean
+                  default: false
+                titles:
+                  type: array
+                  items: { type: string }
+                flush:
+                  type: boolean
+                  default: false
+                  description: "Write what this call changed to the mirrors before answering."
+                reload:
+                  type: boolean
+                  default: false
+                  description: "Read the graphs from their mirrors before the operation runs."
+                graph:
+                  type: string
+                  description: "The graph a path with no graph of its own means."
+                render:
+                  type: boolean
+                  description: "Ask for the lines the command line prints in place of `result`: the answer is `{ ok, lines, errLines, exit }` (the `Rendered` schema), `errLines` holding the standing conflict and link warning and the notes of a write, which then are not beside it. Backend scope only; a batch refuses it."
+      responses:
+        '200':
+          $ref: '#/components/responses/Ok'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/projects/{projectId}/insert:
+    post:
+      operationId: insertOfProject
+      summary: insert
+      description: "Inserts markdown under a node, after or before a sibling; with no markdown, moves the node. Backend scope only. Project-level twin of the route of a graph: the field `graph` scopes a path that has no graph of its own (else the default graph); an address, the alias `.threads/` or a node id names its graph and is followed to it."
+      parameters:
+        - $ref: '#/components/parameters/projectId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [path]
+              properties:
+                path:
+                  type: string
+                base:
+                  type: string
+                markdown:
+                  type: string
+                after:
+                  type: string
+                before:
+                  type: string
+                flush:
+                  type: boolean
+                  default: false
+                  description: "Write what this call changed to the mirrors before answering."
+                reload:
+                  type: boolean
+                  default: false
+                  description: "Read the graphs from their mirrors before the operation runs."
+                graph:
+                  type: string
+                  description: "The graph a path with no graph of its own means."
+                render:
+                  type: boolean
+                  description: "Ask for the lines the command line prints in place of `result`: the answer is `{ ok, lines, errLines, exit }` (the `Rendered` schema), `errLines` holding the standing conflict and link warning and the notes of a write, which then are not beside it. Backend scope only; a batch refuses it."
+      responses:
+        '200':
+          $ref: '#/components/responses/Ok'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/projects/{projectId}/update:
+    post:
+      operationId: updateOfProject
+      summary: update
+      description: "Replaces the markdown of a node, or only its text with `textOnly`. Browser scope: fields path, markdown. Project-level twin of the route of a graph: the field `graph` scopes a path that has no graph of its own (else the default graph); an address, the alias `.threads/` or a node id names its graph and is followed to it."
+      parameters:
+        - $ref: '#/components/parameters/projectId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [path, markdown]
+              properties:
+                path:
+                  type: string
+                base:
+                  type: string
+                markdown:
+                  type: string
+                textOnly:
+                  type: boolean
+                  default: false
+                flush:
+                  type: boolean
+                  default: false
+                  description: "Write what this call changed to the mirrors before answering."
+                reload:
+                  type: boolean
+                  default: false
+                  description: "Read the graphs from their mirrors before the operation runs."
+                graph:
+                  type: string
+                  description: "The graph a path with no graph of its own means."
+                render:
+                  type: boolean
+                  description: "Ask for the lines the command line prints in place of `result`: the answer is `{ ok, lines, errLines, exit }` (the `Rendered` schema), `errLines` holding the standing conflict and link warning and the notes of a write, which then are not beside it. Backend scope only; a batch refuses it."
+      responses:
+        '200':
+          $ref: '#/components/responses/Ok'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/projects/{projectId}/remove:
+    post:
+      operationId: removeOfProject
+      summary: remove
+      description: "Removes a node and its subtree (tombstones it). Backend scope only. Project-level twin of the route of a graph: the field `graph` scopes a path that has no graph of its own (else the default graph); an address, the alias `.threads/` or a node id names its graph and is followed to it."
+      parameters:
+        - $ref: '#/components/parameters/projectId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [path]
+              properties:
+                path:
+                  type: string
+                base:
+                  type: string
+                flush:
+                  type: boolean
+                  default: false
+                  description: "Write what this call changed to the mirrors before answering."
+                reload:
+                  type: boolean
+                  default: false
+                  description: "Read the graphs from their mirrors before the operation runs."
+                graph:
+                  type: string
+                  description: "The graph a path with no graph of its own means."
+                render:
+                  type: boolean
+                  description: "Ask for the lines the command line prints in place of `result`: the answer is `{ ok, lines, errLines, exit }` (the `Rendered` schema), `errLines` holding the standing conflict and link warning and the notes of a write, which then are not beside it. Backend scope only; a batch refuses it."
+      responses:
+        '200':
+          $ref: '#/components/responses/Ok'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/projects/{projectId}/revive:
+    post:
+      operationId: reviveOfProject
+      summary: revive
+      description: "Brings a removed node back. Backend scope only. Project-level twin of the route of a graph: the field `graph` scopes a path that has no graph of its own (else the default graph); an address, the alias `.threads/` or a node id names its graph and is followed to it."
+      parameters:
+        - $ref: '#/components/parameters/projectId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [path]
+              properties:
+                path:
+                  type: string
+                base:
+                  type: string
+                after:
+                  type: string
+                flush:
+                  type: boolean
+                  default: false
+                  description: "Write what this call changed to the mirrors before answering."
+                reload:
+                  type: boolean
+                  default: false
+                  description: "Read the graphs from their mirrors before the operation runs."
+                graph:
+                  type: string
+                  description: "The graph a path with no graph of its own means."
+                render:
+                  type: boolean
+                  description: "Ask for the lines the command line prints in place of `result`: the answer is `{ ok, lines, errLines, exit }` (the `Rendered` schema), `errLines` holding the standing conflict and link warning and the notes of a write, which then are not beside it. Backend scope only; a batch refuses it."
+      responses:
+        '200':
+          $ref: '#/components/responses/Ok'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/projects/{projectId}/retype:
+    post:
+      operationId: retypeOfProject
+      summary: retype
+      description: "Changes the type of a block. Backend scope only. Project-level twin of the route of a graph: the field `graph` scopes a path that has no graph of its own (else the default graph); an address, the alias `.threads/` or a node id names its graph and is followed to it."
+      parameters:
+        - $ref: '#/components/parameters/projectId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [path, to]
+              properties:
+                path:
+                  type: string
+                base:
+                  type: string
+                to:
+                  type: string
+                flush:
+                  type: boolean
+                  default: false
+                  description: "Write what this call changed to the mirrors before answering."
+                reload:
+                  type: boolean
+                  default: false
+                  description: "Read the graphs from their mirrors before the operation runs."
+                graph:
+                  type: string
+                  description: "The graph a path with no graph of its own means."
+                render:
+                  type: boolean
+                  description: "Ask for the lines the command line prints in place of `result`: the answer is `{ ok, lines, errLines, exit }` (the `Rendered` schema), `errLines` holding the standing conflict and link warning and the notes of a write, which then are not beside it. Backend scope only; a batch refuses it."
+      responses:
+        '200':
+          $ref: '#/components/responses/Ok'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/projects/{projectId}/project:
+    post:
+      operationId: projectOfProject
+      summary: project
+      description: "Writes the projection of an artifact to its file in the graph's files folder. A graph with no files folder is refused with 422. Backend scope only. Project-level twin of the route of a graph: the field `graph` scopes a path that has no graph of its own (else the default graph); an address, the alias `.threads/` or a node id names its graph and is followed to it."
+      parameters:
+        - $ref: '#/components/parameters/projectId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [path]
+              properties:
+                path:
+                  type: string
+                dryRun:
+                  type: boolean
+                  default: false
+                force:
+                  type: boolean
+                  default: false
+                flush:
+                  type: boolean
+                  default: false
+                  description: "Write what this call changed to the mirrors before answering."
+                reload:
+                  type: boolean
+                  default: false
+                  description: "Read the graphs from their mirrors before the operation runs."
+                graph:
+                  type: string
+                  description: "The graph a path with no graph of its own means."
+                render:
+                  type: boolean
+                  description: "Ask for the lines the command line prints in place of `result`: the answer is `{ ok, lines, errLines, exit }` (the `Rendered` schema), `errLines` holding the standing conflict and link warning and the notes of a write, which then are not beside it. Backend scope only; a batch refuses it."
+      responses:
+        '200':
+          $ref: '#/components/responses/Ok'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/projects/{projectId}/tree:
+    post:
+      operationId: treeOfProject
+      summary: tree
+      description: "The tree under a node or the lens of a view, as structured data. Browser scope: fields pathArg, view, maxDepth. Project-level twin of the route of a graph: the field `graph` scopes a path that has no graph of its own (else the default graph); an address, the alias `.threads/` or a node id names its graph and is followed to it."
+      parameters:
+        - $ref: '#/components/parameters/projectId'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                pathArg:
+                  type: string
+                maxDepth:
+                  type: number
+                noHolders:
+                  type: boolean
+                  default: false
+                showTombstoned:
+                  type: boolean
+                  default: false
+                view:
+                  type: string
+                reload:
+                  type: boolean
+                  default: false
+                  description: "Read the graphs from their mirrors before the operation runs."
+                graph:
+                  type: string
+                  description: "The graph a path with no graph of its own means."
+                render:
+                  type: boolean
+                  description: "Ask for the lines the command line prints in place of `result`: the answer is `{ ok, lines, errLines, exit }` (the `Rendered` schema), `errLines` holding the standing conflict and link warning and the notes of a write, which then are not beside it. Backend scope only; a batch refuses it."
+                format:
+                  type: string
+                  enum: [text, render-tree]
+                  description: "With `render`: `render-tree` prints the structured render, `{path, tree}`, as JSON text and needs `view`; `text` (the default) the lines of the tree."
+      responses:
+        '200':
+          $ref: '#/components/responses/Ok'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/projects/{projectId}/path:
+    post:
+      operationId: pathOfProject
+      summary: path
+      description: "The path of a node: its ancestors. Backend scope only. Project-level twin of the route of a graph: the field `graph` scopes a path that has no graph of its own (else the default graph); an address, the alias `.threads/` or a node id names its graph and is followed to it."
+      parameters:
+        - $ref: '#/components/parameters/projectId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [idArg]
+              properties:
+                idArg:
+                  type: string
+                reload:
+                  type: boolean
+                  default: false
+                  description: "Read the graphs from their mirrors before the operation runs."
+                graph:
+                  type: string
+                  description: "The graph a path with no graph of its own means."
+                render:
+                  type: boolean
+                  description: "Ask for the lines the command line prints in place of `result`: the answer is `{ ok, lines, errLines, exit }` (the `Rendered` schema), `errLines` holding the standing conflict and link warning and the notes of a write, which then are not beside it. Backend scope only; a batch refuses it."
+      responses:
+        '200':
+          $ref: '#/components/responses/Ok'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/projects/{projectId}/backlinks:
+    post:
+      operationId: backlinksOfProject
+      summary: backlinks
+      description: "The nodes that link to a node. Browser scope: fields pathArg. Project-level twin of the route of a graph: the field `graph` scopes a path that has no graph of its own (else the default graph); an address, the alias `.threads/` or a node id names its graph and is followed to it."
+      parameters:
+        - $ref: '#/components/parameters/projectId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [pathArg]
+              properties:
+                pathArg:
+                  type: string
+                includeText:
+                  type: boolean
+                  default: false
+                reload:
+                  type: boolean
+                  default: false
+                  description: "Read the graphs from their mirrors before the operation runs."
+                graph:
+                  type: string
+                  description: "The graph a path with no graph of its own means."
+                render:
+                  type: boolean
+                  description: "Ask for the lines the command line prints in place of `result`: the answer is `{ ok, lines, errLines, exit }` (the `Rendered` schema), `errLines` holding the standing conflict and link warning and the notes of a write, which then are not beside it. Backend scope only; a batch refuses it."
+      responses:
+        '200':
+          $ref: '#/components/responses/Ok'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/projects/{projectId}/show:
+    post:
+      operationId: showOfProject
+      summary: show
+      description: "The stored record of a node. Browser scope: fields pathArg. Project-level twin of the route of a graph: the field `graph` scopes a path that has no graph of its own (else the default graph); an address, the alias `.threads/` or a node id names its graph and is followed to it."
+      parameters:
+        - $ref: '#/components/parameters/projectId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [pathArg]
+              properties:
+                pathArg:
+                  type: string
+                reload:
+                  type: boolean
+                  default: false
+                  description: "Read the graphs from their mirrors before the operation runs."
+                graph:
+                  type: string
+                  description: "The graph a path with no graph of its own means."
+                render:
+                  type: boolean
+                  description: "Ask for the lines the command line prints in place of `result`: the answer is `{ ok, lines, errLines, exit }` (the `Rendered` schema), `errLines` holding the standing conflict and link warning and the notes of a write, which then are not beside it. Backend scope only; a batch refuses it."
+                text:
+                  type: boolean
+                  description: "With `render`: the lines are the node's stored `text` alone, undecorated, in place of the JSON text of the document."
+      responses:
+        '200':
+          $ref: '#/components/responses/Ok'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/projects/{projectId}/search:
+    post:
+      operationId: searchOfProject
+      summary: search
+      description: "Searches the graph. Answers `{search, indexBuilt, moduleLoaded, hits, notBuilt}`; with search off, `{search: \"off\", hits: []}`. Backend scope only. Project-level twin of the route of a graph: the field `graph` scopes a path that has no graph of its own (else the default graph); an address, the alias `.threads/` or a node id names its graph and is followed to it."
+      parameters:
+        - $ref: '#/components/parameters/projectId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [query]
+              properties:
+                query:
+                  type: string
+                limit:
+                  type: number
+                mode:
+                  type: string
+                  enum: [off, text, vector, hybrid]
+                graph:
+                  type: string
+                  description: "The graph a path with no graph of its own means."
       responses:
         '200':
           $ref: '#/components/responses/Ok'
@@ -962,19 +2013,39 @@ components:
             index: { type: integer, description: "A failed batch: the position of the failing operation." }
             completed: { type: array, items: {}, description: "A failed batch: the results of the operations that ran before it." }
             flushed: { type: boolean, description: "A failed batch: whether what ran was flushed." }
+    Rendered:
+      type: object
+      description: "The answer of a call that asked for ready-made lines with `render`: what the command line prints for the same call, byte for byte. `lines` are the lines of standard output and `errLines` those of standard error, each an element the caller prints followed by a newline; the order between the two streams is not kept. `errLines` hold the standing conflict and link warning, then the notes of a write (the links it resolved that are still missing, the thread over its size cap), which a data answer carries beside `result`. `exit` is the exit status of the command. `track`, `ingest` and `project` may add what only the caller can do: `afterNo`, the lines to print when the caller asked the question the lines end in and the answer was no (the caller answers yes with the same call again with `force` and `confirmed`), and `write`, the file `project` leaves to the caller to write, with the line to print once it is written. A refusal is an error answer, as for a data call."
+      required: [ok, lines, errLines, exit]
+      properties:
+        ok: { type: boolean, enum: [true] }
+        lines: { type: array, items: { type: string } }
+        errLines: { type: array, items: { type: string } }
+        exit: { type: integer, enum: [0, 1] }
+        afterNo: { type: array, items: { type: string }, description: "The lines the caller prints when it asks the question the lines end in and the answer is no (or when it does not ask)." }
+        write:
+          type: object
+          description: "The file the caller writes: `markdown` to `file`, its directories made first; the lines of `afterWrite` are printed once the write succeeded."
+          required: [file, markdown, afterWrite]
+          properties:
+            file: { type: string }
+            markdown: { type: string }
+            afterWrite: { type: array, items: { type: string } }
   responses:
     Ok:
-      description: The result of the operation, with the standing conflict and link warning when there are any.
+      description: The result of the operation, with the standing conflict and link warning when there are any; or, for a call that asked for ready-made lines with `render`, the lines.
       content:
         application/json:
           schema:
-            type: object
-            required: [ok, result]
-            properties:
-              ok: { type: boolean, enum: [true] }
-              result: {}
-              conflict: { $ref: "#/components/schemas/Conflict" }
-              linkWarning: { type: string }
+            oneOf:
+              - type: object
+                required: [ok, result]
+                properties:
+                  ok: { type: boolean, enum: [true] }
+                  result: {}
+                  conflict: { $ref: "#/components/schemas/Conflict" }
+                  linkWarning: { type: string }
+              - $ref: "#/components/schemas/Rendered"
     Error:
       description: "An HTTP status and the error. 400 bad_request, 401 unauthorized, 403 forbidden, 404 not_found or project_mismatch, 405 method_not_allowed (Allow: the methods of the path), 408 bad_request, 409 conflict or graph_in_use, 413 too_large, 422 refused, 503 starting or busy (Retry-After), 500 internal."
       content:

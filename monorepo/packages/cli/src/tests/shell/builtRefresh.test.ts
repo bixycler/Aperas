@@ -1,10 +1,10 @@
 // The refresh of the built copy of the service (`refreshBuilt.mjs`, `buildPlan.mjs`; design/packaging.md, "The built copy of the service"), on scratch directories only: never the real `.built/`.
 // A refresh builds into `next`, runs the smoke test and swaps: `current` holds `aperas.js`, `package.json`, `build.json` and `web/` (and the skills and agents the bundle's `skill install` reads), `previous` holds the build before;
-// a bundle, a web build or a smoke test that fails fails the whole refresh and leaves `current` and `previous` as they were with no `next`. The shim of the built copy sets `APERAS_CWD` as the source shim does, unsets
-// `LD_LIBRARY_PATH`, and with no `current` exits non-zero with the message and runs nothing. The web build is a stand-in command here (a real `vite build` is measured by hand and reported); the bundle is the real one.
+// a bundle, a client build, a web build or a smoke test that fails fails the whole refresh and leaves `current` and `previous` as they were with no `next`. `current` holds the client, the binary `aperas`, beside the bundle, and no shim is written.
+// The web build and the client build are stand-ins here (a real `vite build` is measured by hand and reported, and the real client build is the `client` suite's: `client/cargo.test.ts`); the bundle is the real one.
 import { describe, test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, chmodSync, readdirSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, chmodSync, readdirSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -20,7 +20,6 @@ interface Refresh {
 }
 interface Plan {
   sourceTreeHash(dir: string): string;
-  shimText(monorepoDir: string, builtDir?: string): string;
   BUILT_FILES: string[];
 }
 const { refreshBuilt } = (await import(pathToFileURL(join(CLI_DIR, 'refreshBuilt.mjs')).href)) as Refresh;
@@ -33,8 +32,14 @@ describe('the refresh of the built copy', () => {
   const quiet = (): void => {};
   /** A web build that is a stand-in: it writes `dist/index.html` in the scratch web directory. */
   const fakeWeb = ['node', '-e', "require('fs').mkdirSync('dist',{recursive:true});require('fs').writeFileSync('dist/index.html','<html>web</html>')"];
+  /** A client build that is a stand-in: an executable `aperas` that prints the version, as the client does. */
+  const fakeClient = (_monorepo: string, next: string): void => {
+    const version = (JSON.parse(readFileSync(join(CLI_DIR, 'package.json'), 'utf-8')) as { version: string }).version;
+    writeFileSync(join(next, 'aperas'), `#!/bin/sh\necho 'aperas ${version}'\n`);
+    chmodSync(join(next, 'aperas'), 0o755);
+  };
   const fresh = (): string => join(scratch, `built${n++}`);
-  const run = (builtDir: string, over: Record<string, unknown> = {}): Promise<Result> => refreshBuilt({ monorepoDir: MONOREPO, builtDir, webCommand: fakeWeb, webDir, log: quiet, ...over });
+  const run = (builtDir: string, over: Record<string, unknown> = {}): Promise<Result> => refreshBuilt({ monorepoDir: MONOREPO, builtDir, webCommand: fakeWeb, webDir, client: fakeClient, log: quiet, ...over });
   const buildJson = (builtDir: string, which = 'current'): Built => JSON.parse(readFileSync(join(builtDir, which, 'build.json'), 'utf-8')) as Built;
 
   before(() => {
@@ -47,7 +52,8 @@ describe('the refresh of the built copy', () => {
   test('a refresh builds into next, smoke-tests and swaps: current holds the bundle, package.json, build.json and web; the second refresh leaves the build before in previous', async () => {
     const dir = fresh();
     const first = await run(dir);
-    assert.deepEqual(readdirSync(dir).sort(), ['aperas.built', 'current'], 'no next, no previous after the first refresh');
+    assert.deepEqual(readdirSync(dir).sort(), ['current'], 'no next, no previous, no shim after the first refresh');
+    assert.ok((statSync(join(dir, 'current', 'aperas')).mode & 0o111) !== 0, 'the client is executable');
     for (const name of plan.BUILT_FILES) assert.ok(existsSync(join(dir, 'current', name)), `current/${name}`);
     assert.equal(readFileSync(join(dir, 'current', 'web', 'index.html'), 'utf-8'), '<html>web</html>');
     const cliVersion = (JSON.parse(readFileSync(join(CLI_DIR, 'package.json'), 'utf-8')) as { version: string }).version;
@@ -67,6 +73,7 @@ describe('the refresh of the built copy', () => {
 
   for (const [what, over] of [
     ['a bundle that fails to build', { entry: '/nonexistent/entry.ts' }],
+    ['a client build that fails', { client: () => { throw new Error('the build of the client failed (made to)'); } }],
     ['a web build that fails', { webCommand: ['node', '-e', 'process.exit(3)'] }],
     ['a smoke test that fails', { smoke: () => { throw new Error('the smoke test failed (made to)'); } }],
   ] as const) {
@@ -102,32 +109,5 @@ describe('the refresh of the built copy', () => {
     assert.equal(plan.sourceTreeHash(root), h, 'a test is not in the hash');
     writeFileSync(join(root, 'packages/web/src/c.tsx'), 'changed');
     assert.notEqual(plan.sourceTreeHash(root), h);
-  });
-
-  test('the shim of the built copy: APERAS_CWD is the caller\'s directory unless set, LD_LIBRARY_PATH is unset, there is no cd, and with no current it says a refresh is needed, exits non-zero and runs nothing', () => {
-    const dir = join(scratch, 'shim');
-    mkdirSync(join(dir, 'current'), { recursive: true });
-    writeFileSync(join(dir, 'current', 'aperas.js'), 'console.log(JSON.stringify({ cwd: process.env.APERAS_CWD, ld: process.env.LD_LIBRARY_PATH ?? null, argv: process.argv.slice(2) }));\n');
-    const shim = join(dir, 'aperas.built');
-    const text = plan.shimText(MONOREPO, dir);
-    writeFileSync(shim, text);
-    chmodSync(shim, 0o755);
-    assert.ok(text.includes('env -u LD_LIBRARY_PATH') && text.includes('APERAS_CWD="${APERAS_CWD:-$here}"'), text);
-    assert.equal(/^\s*cd /m.test(text), false, 'no cd');
-    assert.equal(text.includes('tsx'), false, 'it never names the source');
-    const where = join(scratch, 'caller');
-    mkdirSync(where);
-    const env: NodeJS.ProcessEnv = { ...process.env, LD_LIBRARY_PATH: '/x' };
-    delete env.APERAS_CWD;
-    const a = spawnSync(shim, ['tree', 'a b'], { cwd: where, encoding: 'utf8', env });
-    assert.equal(a.status, 0, a.stderr);
-    assert.deepEqual(JSON.parse(a.stdout), { cwd: where, ld: null, argv: ['tree', 'a b'] });
-    const b = spawnSync(shim, [], { cwd: where, encoding: 'utf8', env: { ...env, APERAS_CWD: '/elsewhere' } });
-    assert.equal(JSON.parse(b.stdout).cwd, '/elsewhere', 'a set APERAS_CWD is kept');
-    rmSync(join(dir, 'current'), { recursive: true });
-    const c = spawnSync(shim, ['tree'], { cwd: where, encoding: 'utf8', env });
-    assert.notEqual(c.status, 0);
-    assert.equal(c.stdout, '', 'nothing ran');
-    assert.match(c.stderr, /no built copy at .*current\/aperas\.js; run: npm run refresh:built/);
   });
 });

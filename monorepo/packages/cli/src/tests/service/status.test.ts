@@ -93,6 +93,14 @@ describe('aperas service status', () => {
     assert.equal(existsSync(getRunDir()), false, 'the command created no run directory');
   });
 
+  test('--client-identity prints the pairs, stored shape and operations this code sends in a handshake, with no service running', () => {
+    const r = cli('--client-identity');
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(r.stdout.trim().split('\n').length, 1);
+    assert.deepEqual(json(r), { pairs: fx.pairs, storedShape: STORED_SHAPE, ops: [...SERVICE_OPS] });
+    assert.equal(existsSync(getRunDir()), false, 'the command created no run directory');
+  });
+
   test('a stale lock (its process is gone): stopped, exit 3, reported as stale, and the lock is left as it was', async () => {
     for (const status of ['ready', 'starting'] as const) {
       const dead = deadPid();

@@ -14,6 +14,8 @@ import { graphOfId } from '@aperas/core/shell/db';
 import { isRootFolder } from '@aperas/core/shell/derivedPath';
 import { ensureServiceRunning, request } from './service/serviceClient';
 import { wantsHelp, printHelp } from './kgHelp';
+import { takeGraphFlag } from './graphFlag';
+import { removeLines } from './service/cliLines';
 
 export interface RemoveReq {
   path: string;
@@ -49,11 +51,12 @@ export function runRemove(store: Db, req: RemoveReq): { id: string } {
 }
 
 export async function main(): Promise<void> {
-  const rawArgs = process.argv.slice(2);
+  const { graph, rest: rawArgs } = takeGraphFlag(process.argv.slice(2));
   if (wantsHelp(rawArgs)) {
     printHelp({
+      graph: true,
       description: 'Recursively (soft) tombstone an arbitrary node.',
-      usage: 'aperas remove [--base <path>] <path>',
+      usage: 'aperas remove [--base <path>] <path> [--graph <id>]',
       args: [
         { name: '<path>', description: 'Node to remove, and everything under it.' },
       ],
@@ -81,8 +84,8 @@ export async function main(): Promise<void> {
   }
 
   await ensureServiceRunning();
-  const { id } = await request<ReturnType<typeof runRemove>>({ op: 'remove', path, base, flush, reload });
-  console.log(`[aperas remove] Tombstoned '${path}' (${id}).`);
+  const result = await request<ReturnType<typeof runRemove>>({ op: 'remove', graph, path, base, flush, reload });
+  for (const line of removeLines(path, result)) console.log(line);
 }
 
 if (process.argv[1]?.endsWith('kgRemove.ts')) {

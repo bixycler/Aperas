@@ -1,0 +1,22 @@
+[package]
+name = "aperas-client"
+version = "0.4.0"
+edition = "2021"
+license = "Unlicense"
+publish = false
+description = "The client of the Aperas service: every verb that acts on the project, over the unix socket; the six verbs that need Node run as a child process."
+
+[[bin]]
+name = "aperas"
+path = "src/main.rs"
+
+# The one crate the client needs: a JSON reader and writer.
+[dependencies]
+serde_json = "1"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

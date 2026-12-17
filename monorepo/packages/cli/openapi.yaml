@@ -11,7 +11,7 @@ info:
 servers:
   - url: http://127.0.0.1:{port}
     variables:
-      port: { default: "0" }
+      port: { default: "2736" }
 security:
   - bearer: []
   - browserToken: []
@@ -1987,7 +1987,7 @@ paths:
           $ref: '#/components/responses/Error'
 components:
   securitySchemes:
-    bearer: { type: http, scheme: bearer, description: The backend scope; the unix socket needs no credential. }
+    bearer: { type: http, scheme: bearer, description: "The backend scope; the unix socket needs no credential. Over TCP the secret is the one the service was started with: APERAS_HTTP_SECRET, else httpSecret of aperas.config.json; with neither set no Bearer credential is accepted." }
     browserToken: { type: apiKey, in: header, name: X-Aperas-Token, description: The browser scope, the per-run token of the page. }
   parameters:
     projectId: { name: projectId, in: path, required: true, schema: { type: string } }

@@ -68,7 +68,7 @@ git clone git@github.com:bixycler/Aperas.git      # or https://github.com/bixycl
 cd Aperas/monorepo
 npm install
 npm run aperas -- --help
-npm run aperas -- --version      # aperas 0.5.0
+npm run aperas -- --version      # aperas 0.5.1
 ```
 
 `npm run aperas -- <verb> <args>` runs `packages/cli/src/aperas.ts` through `tsx`, so every edit to
@@ -170,6 +170,10 @@ aperas serve
 address of the webapp (`http://127.0.0.1:2736` by default). In a checkout the service serves the webapp
 from `monorepo/packages/web/dist`, which `npm run build:web` (from `monorepo/`) builds; until then the
 address answers 404.
+
+The service also answers an HTTP API, version 1, with a Bearer secret for scripts and a unix socket; the
+section "The HTTP API" of `monorepo/packages/cli/README.md` (shipped as the README of the package) gives the
+port, the secret, the bind and the scopes, and `monorepo/packages/cli/openapi.yaml` describes every route.
 
 ## Where the graph is found
 

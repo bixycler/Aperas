@@ -83,7 +83,7 @@ describe('the release packages, packed and installed into scratch prefixes', { s
     for (const t of tarballs) assert.equal(t.version, VERSION);
     assert.deepEqual([...tar('aperas-linux-x64').files].sort(), ['LICENSE', 'bin/aperas', 'package.json']);
     const main = tar('aperas').files;
-    for (const f of ['package.json', 'install.js', 'bin/aperas', 'dist/aperas.js', 'dist/web/index.html', 'dist/skills/aperas/SKILL.md', 'dist/agents/claude/aperas-coder.md', 'README.md', 'LICENSE', 'CHANGELOG.md']) assert.ok(main.includes(f), `${f} is in the main package`);
+    for (const f of ['package.json', 'install.js', 'bin/aperas', 'dist/aperas.js', 'dist/web/index.html', 'dist/skills/aperas/SKILL.md', 'dist/agents/claude/aperas-coder.md', 'README.md', 'openapi.yaml', 'LICENSE', 'CHANGELOG.md']) assert.ok(main.includes(f), `${f} is in the main package`);
     assert.ok(!main.some((f) => f === 'aperas.js' || f.endsWith('.pyc') || f.includes('__pycache__')), 'nothing outside dist/ and the listed files');
     numbers.push(`pack ${packSeconds.toFixed(1)} s`, ...tarballs.map((t) => `${t.name}-${t.version}.tgz ${t.bytes} bytes (${t.unpackedBytes} unpacked, ${t.files.length} files)`));
   });

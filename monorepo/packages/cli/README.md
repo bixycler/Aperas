@@ -25,6 +25,11 @@ need Node (`init`, `identity`, `skill install`, `service`, `serve`, `migrate`) t
 platform, or when scripts are off (`--ignore-scripts`), the command is a small Node script that runs the
 whole CLI, about 150 ms a command; the commands and their output are the same.
 
+A project that installs `aperas` as a dependency (`npm install aperas`) gets the command at
+`node_modules/aperas/bin/aperas`, also reachable as `node_modules/.bin/aperas`. That is the copy to link or
+call. The copy inside `node_modules/aperas-linux-x64/` has no Node CLI beside it: it looks for `aperas.js`
+beside itself, then at `../dist/aperas.js`, and finding neither it fails with "The Node CLI ... was not found".
+
 ## Start a new graph
 
 ```
@@ -122,6 +127,38 @@ and the set of operations of the service. A client of this version that meets a 
 another project, refuses with a message that says what differs and to run `aperas service restart`; the
 service in turn refuses to start on a mirror of another stored shape and names `aperas migrate` for an
 older one.
+
+## The HTTP API
+
+The service answers an HTTP API, version 1, under `/v1/projects/<projectId>` (the project id is the
+`projectId` of `aperas.config.json`). Every operation is one `POST` with a JSON body; `GET .../ping` answers
+the identity of the service. `openapi.yaml`, shipped in the package beside this README, describes every
+route, field and answer.
+
+- **Port**: 2736 by default. The config's `httpPort` changes it, and `APERAS_HTTP_PORT` changes it for one
+  command; the environment wins.
+- **Bind**: `APERAS_HTTP_BIND` over the config's `httpBind` over `127.0.0.1`. A value is an IP address: a
+  non-IP environment value is ignored, and a non-IP config value is an error.
+- **Secret**: `APERAS_HTTP_SECRET` (when set and not empty) over the config's `httpSecret`. With no secret
+  set, no Bearer credential is accepted. The `settings` operation reports where the secret comes from and
+  whether it is set, never its value.
+- **Two scopes**. The backend scope holds every operation: it is the unix socket (`apeironngn.sock` in the run
+  directory, mode 0600, no credential) and TCP with `Authorization: Bearer <secret>`. A Bearer call skips the
+  `Host` and `Origin` checks, because it is no browser, and a wildcard bind can serve it from afar. The
+  browser scope is TCP with the per-run token in `X-Aperas-Token`, which the webapp holds: it has eight
+  operations (`tree`, `unfold`, `fold`, `zoom`, `show`, `backlinks`, `update`, `views/list`) and gets 403
+  `forbidden` for any other (`settings`, `batch`, `handshake`, the catalog of graphs).
+
+```
+export APERAS_HTTP_SECRET=choose-a-long-secret   # before `aperas service start`
+curl -H "Authorization: Bearer $APERAS_HTTP_SECRET" \
+     http://127.0.0.1:2736/v1/projects/<projectId>/ping
+```
+
+An error answer is `{ "ok": false, "error": { "code", "message" } }` with the status 400 `bad_request`, 401
+`unauthorized` (a TCP call with no valid credential), 403 `forbidden`, 404 `not_found` or `project_mismatch`,
+405 `method_not_allowed`, 408, 409 `conflict` or `graph_in_use`, 413 `too_large`, 422 `refused`, 503 `starting`
+or `busy` (with `Retry-After`), or 500 `internal`.
 
 ## Upgrading
 

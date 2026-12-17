@@ -3,7 +3,7 @@
  * `packages/core` is published on its own) into one plain-JS file with no external dependency, `packages/web` is built (`vite build`) and copied to `web/` beside the bundle (`service.ts#resolveWebRoot`
  * looks there first), the end-user-facing skills (`skills/aperas` and its role skills, `skills/kg-doc-ingest`; the repository's other skills are dev-only) go to `skills/`
  * (`kgSkill.ts#resolveSkillsRoot`), the two role agents' definitions of each host to `agents/<host>/` (`resolveAgentsRoot`; a name the list gives and the repository lacks fails the build),
- * and the README, the LICENSE and the CHANGELOG are copied in. Web build failures are fatal, like a CLI build failure: a package with no webapp in it is not the self-contained artifact this promises.
+ * and the README, the `openapi.yaml` of the HTTP API, the LICENSE and the CHANGELOG are copied in. Web build failures are fatal, like a CLI build failure: a package with no webapp in it is not the self-contained artifact this promises.
  * `web: false` leaves the webapp out (for a caller that does not need it); `quiet` keeps the output of the web build off standard output.
  */
 
@@ -32,6 +32,7 @@ export async function buildPayload({ cliDir, distDir, web = true, quiet = false,
   }
 
   cpSync(join(cliDir, 'README.md'), join(distDir, 'README.md'));
+  cpSync(join(cliDir, 'openapi.yaml'), join(distDir, 'openapi.yaml'));
   cpSync(join(repoRoot, 'LICENSE'), join(distDir, 'LICENSE'));
   cpSync(join(repoRoot, 'CHANGELOG.md'), join(distDir, 'CHANGELOG.md'));
 

@@ -10,7 +10,7 @@ import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync } from '
 import { createHash } from 'node:crypto';
 
 /** What the build of the payload (`payload.mjs`, `dist/` of the CLI package) holds, by name: the bundle and what it reads beside itself, and the documents. A stray file left in `dist` cannot reach the registry. */
-export const DIST_FILES = ['aperas.js', 'web', 'skills', 'agents', 'README.md', 'LICENSE', 'CHANGELOG.md'];
+export const DIST_FILES = ['aperas.js', 'web', 'skills', 'agents', 'README.md', 'openapi.yaml', 'LICENSE', 'CHANGELOG.md'];
 
 /** The payload files that go to `dist/` of the package `aperas` (the bundle and what it reads beside itself); the documents go to the package root. */
 export const PAYLOAD_DIR_FILES = ['aperas.js', 'web', 'skills', 'agents'];
@@ -26,7 +26,7 @@ export function platformPackageName({ os, cpu }) {
 const REPOSITORY = { type: 'git', url: 'git+https://github.com/bixycler/Aperas.git' };
 
 /** The files of the package `aperas` (by name, as `files` of its `package.json`): the launcher, the postinstall, the payload in `dist/` and the documents. */
-export const PACKAGE_FILES = ['bin', 'install.js', 'dist', 'README.md', 'LICENSE', 'CHANGELOG.md'];
+export const PACKAGE_FILES = ['bin', 'install.js', 'dist', 'README.md', 'openapi.yaml', 'LICENSE', 'CHANGELOG.md'];
 
 /** The `package.json` of the package `aperas` of version `version`: its command is `bin/aperas` (the launcher of the Node CLI, which `install.js` replaces with the binary of the platform when a platform package is installed), and each platform package is an optional dependency at the same version. */
 export function distPackageJson(version, license) {

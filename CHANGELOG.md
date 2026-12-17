@@ -5,6 +5,24 @@ those of the npm package `aperas` and of the workspace in this repository, which
 
 ## Unreleased
 
+## 0.5.1 - 2026-12-17
+
+Documentation and packaging only: no change to the service, the CLI or the API. There is no migration step
+and no need to restart the service.
+
+### For a user of the package
+
+- **The HTTP API is documented.** The README of the package has a section "The HTTP API": the port (2736, set
+  by `httpPort` or `APERAS_HTTP_PORT`), the secret (`APERAS_HTTP_SECRET` over `httpSecret`; with none set no
+  Bearer credential is accepted), the bind (`APERAS_HTTP_BIND` over `httpBind` over `127.0.0.1`), the
+  backend and browser scopes, the unix socket, a `curl` example and the error statuses.
+- **`openapi.yaml` ships in the package**, at the package root beside the README. Its `servers` entry names
+  the default port 2736, and its `bearer` scheme says how the secret is set.
+- **The README says which copy of the binary to link.** `node_modules/aperas/bin/aperas` (also
+  `node_modules/.bin/aperas`) is the copy to link or call; the one inside `node_modules/aperas-linux-x64/` has no
+  Node CLI beside it and fails with "The Node CLI ... was not found".
+- **The 0.5.0 entry says that the packages are published**: they are on npm; it said "not published yet".
+
 ## 0.5.0 - 2026-12-16
 
 Changes since 0.4.0. There is no migration step: the stored shape of the mirror is still 2. **Stop the
@@ -26,7 +44,7 @@ window and the removal of the webapp's old `/api/*` routes.
   package's `dist/`. **Linux x64 only**: on any other platform, and with `npm install --ignore-scripts`,
   the command stays a small Node launcher script that runs the whole Node CLI as before (nothing is lost
   but the speed). The packages are made by `npm run pack:release -- --out <dir>` from `monorepo/` and are
-  not published yet.
+  published to npm.
 - **`--graph <id>`** on the content verbs and on `flush` names the graph of a project that has several; the
   project-level routes of the API take the same optional `graph`.
 - **Faster start and safer files for a large graph.** The service keeps a per-block cache of broken links,

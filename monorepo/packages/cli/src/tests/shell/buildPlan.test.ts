@@ -45,7 +45,7 @@ describe('the package that the build ships', () => {
     assert.deepEqual(pkg.repository, { type: 'git', url: 'git+https://github.com/bixycler/Aperas.git' });
     assert.equal(pkg.homepage, 'https://github.com/bixycler/Aperas#readme');
     assert.deepEqual(pkg.bugs, { url: 'https://github.com/bixycler/Aperas/issues' });
-    assert.deepEqual(pkg.files, ['bin', 'install.js', 'dist', 'README.md', 'LICENSE', 'CHANGELOG.md']);
+    assert.deepEqual(pkg.files, ['bin', 'install.js', 'dist', 'README.md', 'openapi.yaml', 'LICENSE', 'CHANGELOG.md']);
     assert.notEqual(pkg.files, plan.PACKAGE_FILES, 'a copy, so that a caller cannot change the list');
     assert.equal(plan.distPackageJson('1.2.3').license, 'Unlicense', 'the license defaults');
   });
@@ -99,8 +99,8 @@ describe('the package that the build ships', () => {
     assert.equal(existsSync(join(scratch, 'faildist')), false, 'nothing is copied when one is missing');
   });
 
-  test('the files the build copies from the repository are there: the package README, the license and the changelog', () => {
-    for (const name of ['README.md']) assert.ok(existsSync(join(CLI_DIR, name)), `packages/cli/${name}`);
+  test('the files the build copies from the repository are there: the package README, the openapi.yaml, the license and the changelog', () => {
+    for (const name of ['README.md', 'openapi.yaml']) assert.ok(existsSync(join(CLI_DIR, name)), `packages/cli/${name}`);
     for (const name of ['LICENSE', 'CHANGELOG.md']) assert.ok(existsSync(join(REPO, name)), name);
   });
 });

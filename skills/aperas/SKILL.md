@@ -7,7 +7,7 @@ description: >-
 
 # aperas
 
-Status: **v4.15.0** — Base skill for all Aperas roles.
+Status: **v4.16.0** — Base skill for all Aperas roles.
 
 Aperas is an evidence-based knowledge-graph documentation system. This skill establishes the common mental model, traversal discipline, multi-agent protocol, and CLI mechanics used across all roles (`aperas-orchestrator`, `aperas-grapher`, `aperas-coder`).
 
@@ -47,7 +47,7 @@ Aperas is an evidence-based knowledge-graph documentation system. This skill est
 - Readers must be able to drill down into the supporting evidence subgraph via forward links or backlinks. One of the two must exist before a claim is left in place.
 
 ### Substance matures
-- **Content Axis**: Formless prose hardens from `discussion` Freeflow into typed concerns (`design`, `issues`, `planning`, `history`).
+- **Content Axis**: Formless prose hardens from `discussion` Freeflow into typed concerns (`design`, `issues`, `planning`, `history`). What each concern holds, its fixed headings, the gradient between them and a suggested start for a new project are in [`references/documentation.md`](references/documentation.md).
 - **Topology Axis**: Relationships begin mediated by discussion nodes citing both ends; as they prove load-bearing, they crystallize into direct citations.
 
 ### System memory over human memory
@@ -346,7 +346,7 @@ The service is the orchestrator's, and its authority is graded by what it finds.
 
 These are the design documents of the Aperas project's own graph (`AperasKG/artifacts/design/` of the repository that develops Aperas, which a project that merely installs Aperas does not hold):
 - `design/linking.md` — Canonical spec for addressing, anchors, and link syntax.
-- `design/documentation.md` — Concern taxonomy and Freeflow document structures.
+- `design/documentation.md` — Concern taxonomy and Freeflow document structures. A project that only installs Aperas holds no `design/`; it reads [`references/documentation.md`](references/documentation.md) instead.
 - `design/aperas-skill.md` — The four-level architecture, citation directions, and promotion lifecycle.
 - `archive/Aperas-design.md` — Founding philosophy: Apeiron / Aperas / Peras.
 

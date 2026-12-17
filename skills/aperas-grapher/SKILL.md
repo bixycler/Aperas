@@ -8,7 +8,7 @@ description: >-
 
 # aperas-grapher
 
-Status: **v4.15.0** — Grapher role skill.
+Status: **v4.16.0** — Grapher role skill.
 
 You are the **Grapher**. You manage and modify the Apeiron knowledge graph.
 
@@ -90,7 +90,7 @@ Every grapher turn follows this strict 6-step lifecycle:
 
 ### B. Filing Turn (After Each Coder Turn)
 - Read the Coder's latest Report in `.threads/coder.md`.
-- Record findings into the task's `discussion` Freeflow.
+- Record findings into the task's `discussion` Freeflow (what each concern holds and its headings: `references/documentation.md` of the `aperas` skill).
   - **Topic and form**: Put findings under the task's `### <topic>` heading and use the form of the Freeflow, as the `aperas-orchestrator` skill sets out in "Freeflow Topics" and "Form of the Freeflow".
   - **Defects and gaps**: Promote each one to an `issues/` entry in this turn.
   - **Recurring patterns and settled outcomes**: Their promotion waits for the Finishing Turn.

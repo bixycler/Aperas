@@ -26,10 +26,9 @@ Each topic has one document per concern, kept at `<concern>/<topic>.md` in the g
   - `## Dashboard`: a control panel of links to the formal blocks the topic uses.
   - `## Open Questions`: what is unsettled.
   - `## Settled`: what was decided; an item moves here from Open Questions by a move (`aperas insert <parent> --after <sibling>` with no body), never by removing and inserting, so its links and identity survive.
+  - `## Checkpoints` (optional): a third fixed slot after `## Settled`, a home for what is concern-shaped enough to deserve a fixed place; it is used for a task's progress notes.
   - `## Freeflow`: the dated record of exchanges (section 3).
-  - A fourth slot, `## Checkpoints`, is named by the design of Aperas but not yet defined; do not rely on it.
-- **concepts**: One map for the whole project, `concepts.md`, with `# Concepts` and a `## Lessons` heading under it, each lesson or recurring pattern a lead-in item. Recurring patterns and lessons are filed here. A project names its own sub-sections under `## Lessons`; the Aperas repository uses one called `From Aperas`, which is its own and not a convention to copy.
-- **archive**: A place for superseded documents that are kept and not deleted. It is not yet defined by the design, so treat it as a convention to settle in your project, not a rule.
+- **archive**: Superseded documents, kept for history rather than deleted.
 - **threads**: The working memory of the agents, in the project's threads graph (Git-ignored). The least mature tier (section 4).
 
 A topic is held together by links: the discussion Dashboard links to the design, issues, planning and history blocks the topic uses, and the design `## Context` links back to the other four documents. A decision crystallizes by `aperas update` into the design, planning and history documents.
@@ -131,4 +130,4 @@ No concern document exists yet. To bring Markdown you already have into the grap
 
 1. A `discussion/<topic>.md` for the first topic, with `## Dashboard`, `## Open Questions`, `## Settled` and `## Freeflow`, because the first Ask cites a Freeflow decision.
 2. The first `## <topic>` and `### <task>` in the two threads, made by the orchestrator with the recipe in the base skill (*Step 1 Thread Initialization CLI Recipes*).
-3. `design/<topic>.md`, `issues/<topic>.md` and `history/<topic>.md` as decisions are settled and defects found, each created when it first has something to hold; `planning/<topic>.md` when a plan is worth keeping across sessions; `concepts.md` when the first lesson recurs.
+3. `design/<topic>.md`, `issues/<topic>.md` and `history/<topic>.md` as decisions are settled and defects found, each created when it first has something to hold; `planning/<topic>.md` when a plan is worth keeping across sessions.

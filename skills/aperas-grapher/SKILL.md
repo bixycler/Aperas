@@ -102,7 +102,7 @@ Every grapher turn follows this strict 6-step lifecycle:
 ### C. Finishing Turn (Last Turn of a Task)
 1. **Promote**: Move the Freeflow's finished content up, with provenance at the origin.
    - **Recurring patterns**: They go to `concepts.md`.
-   - **Lessons**: A lesson from the task goes to `Lessons` > `From Aperas` in `artifacts/concepts.md` (`ArtifactNode:00EBW0CE88000`). A role's own-mistake Friction is a lesson and not an issue, because it names no defect in the tool.
+   - **Lessons**: A lesson from the task goes to `Lessons` in the concept map `concepts.md`, under the heading of the project it came from (`From <project>`, created when missing). A role's own-mistake Friction is a lesson and not an issue, because it names no defect in the tool.
    - **Settled outcomes**: They go to design and history.
    - **Defects and gaps**: They were already promoted to `issues/` in the Filing Turn.
 2. **Fold**: After Promote and before Check Links, fold the task's threads into the graph. Only the Grapher folds, and it folds both `.threads/grapher.md` and `.threads/coder.md`. The fold replaces the prune as the way a thread shrinks. Read each turn and write little: the work is mostly reading. Read a task whole with `aperas tree <task-id> --detail long` (one call prints the full text of every node of the subtree; add `--depth <n>` to limit it) before extracting, and never print a whole thread. The design is `design/aperas-skill.md`, *Folding*.

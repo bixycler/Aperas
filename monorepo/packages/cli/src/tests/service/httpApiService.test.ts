@@ -66,6 +66,36 @@ describe('the HTTP API v1 on a service of two content mirrors', () => {
     }
   });
 
+  test('the two document routes answer on the real service with no credential, as the files of the package, and a bad Host is 400', async () => {
+    for (const [path, file, type] of [['/v1/openapi.yaml', 'openapi.yaml', 'application/yaml; charset=utf-8'], ['/v1/docs', 'README.md', 'text/markdown; charset=utf-8']] as const) {
+      const a = await send({ path, method: 'GET' });
+      assert.equal(a.status, 200, path);
+      assert.equal(a.headers['content-type'], type);
+      assert.equal(a.json, readFileSync(join(import.meta.dirname, '..', '..', '..', file), 'utf-8'), `${path} is ${file} of the package`);
+      assert.equal((await send({ path, method: 'GET', headers: { host: 'evil.example' } })).status, 400, `${path}: bad Host`);
+      assert.equal((await send({ path, method: 'POST', body: {} })).status, 405, `${path}: POST`);
+    }
+    assert.equal((await send({ path: `${prefix}/ping`, method: 'GET' })).status, 401, 'another path still needs a credential');
+  });
+
+  test('a file of a projection that fails as a path is refused with its graph and address, when the client sends the caller directory; with no header, from inside the folder or under no root the old message stays', async () => {
+    const asCaller = (dir: string, op: string, body: unknown): Promise<Answer> => send({ path: `${prefix}/${op}`, body, socket: true, headers: { 'x-aperas-caller-directory': dir } });
+    const refused = await asCaller(tm.root, 'show', { pathArg: 'artifacts/design/missing.md' });
+    assert.equal(refused.status, 422, JSON.stringify(refused.json));
+    assert.equal(refused.json.error.message, `'artifacts/design/missing.md' is a file of the projection of graph ${MAIN_ID}; name it by its address: aperas://${MAIN_ID}/design/missing.md`);
+    const notes = await asCaller(tm.root, 'tree', { pathArg: join(tm.notesArtifacts, 'design', 'x.md') });
+    assert.equal(notes.json.error.message, `'${join(tm.notesArtifacts, 'design', 'x.md')}' is a file of the projection of graph ${NOTES_ID}; name it by its address: aperas://${NOTES_ID}/design/x.md`);
+    const inResolve = await asCaller(tm.root, 'resolve', { paths: ['artifacts/design/missing.md', 'design/x.md'] });
+    assert.equal(inResolve.status, 200);
+    assert.match(inResolve.json.result.nodes[0].refusal, /^'artifacts\/design\/missing\.md' is a file of the projection of graph aperas\.kg; name it by its address: aperas:\/\/aperas\.kg\/design\/missing\.md$/);
+    assert.equal(inResolve.json.result.nodes[1].id, tm.main.artifact, 'what resolves is as it was');
+    const old = /isn't a tracked artifact\/folder path/;
+    assert.match((await asCaller(tm.root, 'show', { pathArg: 'nothing/here.md' })).json.error.message, old, 'a path under no root');
+    assert.match((await asCaller(tm.mainArtifacts, 'show', { pathArg: 'design/missing.md' })).json.error.message, old, 'read from inside the folder it is a path of the graph');
+    assert.match((await send({ path: `${prefix}/show`, body: { pathArg: 'artifacts/design/missing.md' }, socket: true })).json.error.message, old, 'no header');
+    assert.equal((await asCaller(tm.root, 'show', { pathArg: 'design/x.md' })).status, 200, 'what resolves is as it was');
+  });
+
   test('a path resolves inside the graph the route names: the same path is a node of each graph, and a path only one graph has is not found on the other', async () => {
     const main = await asBearer(MAIN_ID, 'tree', { pathArg: 'design/x.md' });
     const notes = await asBearer(NOTES_ID, 'tree', { pathArg: 'design/x.md' });

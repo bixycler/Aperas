@@ -7,7 +7,7 @@ description: >-
 
 # aperas
 
-Status: **v4.14.1** — Base skill for all Aperas roles.
+Status: **v4.15.0** — Base skill for all Aperas roles.
 
 Aperas is an evidence-based knowledge-graph documentation system. This skill establishes the common mental model, traversal discipline, multi-agent protocol, and CLI mechanics used across all roles (`aperas-orchestrator`, `aperas-grapher`, `aperas-coder`).
 
@@ -27,6 +27,15 @@ Aperas is an evidence-based knowledge-graph documentation system. This skill est
 
 ### The Apeiron is the source; `.md` files under `artifacts/` are shadows it casts
 - **Node reference, not file path**: Any `.md` mentioned in Aperas skills or given to you is a node reference, not a file path. Any attempt to access, list, or inspect it with filesystem tools (`view_file`, `cat`, `ls`) mistakes the shadow for the source.
+- **An address is not a path on disk**: A command takes an address or a path inside a graph, never a file of a projection or of a mirror. Side by side:
+
+  | Takes a command | Is a file on disk, which no command takes |
+  |---|---|
+  | `.threads/grapher.md` (the alias of the threads graph) | `.threads/artifacts/grapher.md` |
+  | `aperas://threads.<projectId>/grapher.md` | `docs/graph/.threads/artifacts/grapher.md` (a threads graph that a record of `graphs` puts elsewhere) |
+  | `aperas://<graphId>/design/core.md`, or `design/core.md` for the default graph | `AperasKG/artifacts/design/core.md` |
+
+  The prefix `aperas://` is part of the address and is required. Never pass an `artifacts/` path to a command, whether it came from a listing, an error message or a mirror: take the part under the graph's `artifacts` folder and name it by its address (`aperas://<graphId>/<that part>`; for the threads graph `.threads/<that part>` too). When a command is given such a path it refuses and names the address.
 - Projections can be regenerated from the graph at any time.
 - A projected markdown file is never where a change is made, and never where a question is answered.
 - Modifying a projection mistakes the shadow for the source. Reading it gives text stripped of links, backlinks, and graph position.
@@ -65,7 +74,7 @@ Every recipe writes the command as `aperas <verb>`, and the default caller is th
 ### Mandatory Initial Gate
 > [!CRITICAL]
 > **NEVER START WITH** file-reading tools (`view_file`, `cat`, `head`, `grep_search`) on any path under `artifacts/` before inspecting the graph via `aperas`.
-> An `artifacts/**.md` path in your hand is a **node reference**, not a file path.
+> An `artifacts/**.md` path in your hand is a **node reference**, not a file path: name the node by its address (see *An address is not a path on disk* in Philosophy).
 
 > [!IMPORTANT]
 > **Always begin with View Triage.** Before any inspection or file access, render the structured lens of active views (see [View Triage & Management](#view-triage--management)).
@@ -97,7 +106,7 @@ Choose an entry strategy based on your starting point:
     aperas flush
     grep -n -C3 '<identifier>' <apeiron>/BlockNode.jsonld
     ```
-    `<apeiron>` is the `apeiron` path of the first record of `graphs` in `aperas.config.json` (the config's own directory is the base of the path); where there is no config entry to read, the standard layout is `AperasKG/Apeiron`. `-C3` context is essential to capture the `@id` line and surrounding fields (which vary in position).
+    `<apeiron>` is the `apeiron` path of the record of the graph you mean in `graphs` of `aperas.config.json` (the config's own directory is the base of the path; a project has one record for each graph, so pick the one that holds the target: the graph named by `--graph <id>`, the `graph` field of the HTTP API or the `aperas://<graphId>/` of an address, the graph the config's `default` names for a bare path, or the threads graph, whose mirror is `.threads/Apeiron` unless a record of the id `threads.<projectId>` puts it elsewhere). A graph's id is the `graphId` of the `aperas.graph.json` in its apeiron folder, else `tree`. Where there is no config entry to read, the standard layout is `AperasKG/Apeiron`. `-C3` context is essential to capture the `@id` line and surrounding fields (which vary in position).
     > [!WARNING]
     > **Grep on symlinks (`git grep` and `grep -r` skip a symlinked graph)**:
     > `git grep` and standard `grep -r` (lowercase `-r`) do **not** follow symlinks. In this repository `AperasKG` is a symlink to `../AperasKG`, so they silently skip it when run from the code repo root. Always use `grep -R` (uppercase `-R`) to follow symlinks when searching across repos, or target `<apeiron>/BlockNode.jsonld` directly (here `AperasKG/Apeiron/BlockNode.jsonld`, and `../AperasKG/Apeiron/BlockNode.jsonld` from `monorepo/`).
@@ -152,7 +161,7 @@ Every graph traversal moves along three distinct axes:
 
 > [!IMPORTANT]
 > **`.threads/` is a graph path, not a local directory**:
-> `.threads/` is a graph node path in the project's threads graph. Its mirror is `.threads/Apeiron/` and its projections are `.threads/artifacts/`, both in the project root and Git-ignored (the entries `aperas init` writes to `.gitignore`).
+> `.threads/` is a graph node path in the project's threads graph (`threads.<projectId>`), an alias that every command takes whatever the layout. By default its mirror is `.threads/Apeiron/` and its projections are `.threads/artifacts/`, both in the project root and Git-ignored (the entries `aperas init` writes to `.gitignore`); a record of `graphs` with the id `threads.<projectId>` overrides that place (for example `docs/graph/.threads/`), and then the files are there and the alias stays the same.
 > Never run `ls .threads/` or `cat .threads/...` for a thread. Access threads strictly through graph commands (`aperas tree .threads/grapher.md`, `aperas show .threads/grapher.md`).
 
 A thread represents the complete working memory of a subagent across turns. When starting a fresh thread or continuing an existing one, use this tree structure:
@@ -261,7 +270,7 @@ threads (least abstract — Git-ignored)
 - After each verified mutation, stage changes immediately with `git add`:
   - Code changes in the code repo.
   - Graph mutations: run `aperas flush` once first, then stage. A write changes the graph in the service's memory and the mirror on disk is written later, so `git add` before a flush stages the old mirror. Do not put `--flush` on each write.
-  - Graph mutations in the project's graph, `<apeiron>` and `<artifacts>` from `aperas.config.json`: `git add <apeiron> <artifacts>` when the graph is in the project's repository, and in this repository `git -C AperasKG add -u`, since `AperasKG/` is a repository of its own.
+  - Graph mutations, one `git add <apeiron> <artifacts>` for the pair of each graph written (the pair of its record in `graphs` of `aperas.config.json`; the threads graph's pair too when it is tracked, since by default it is Git-ignored) when the graph is in the project's repository, and in this repository `git -C AperasKG add -u`, since `AperasKG/` is a repository of its own.
 - **When to `aperas flush`**: Once before `git add`; before the mirror is searched with `grep` (`<apeiron>/BlockNode.jsonld` is stale until a flush); and at the end of a turn, after the last write (the Report and its zoom). The service also flushes on its own, each content mirror every 10 seconds and the threads graph and the views graph every 3 seconds, and when it stops, but a command that reads the mirror does not wait for the timer.
 - **What `aperas flush` syncs**: Every graph written since its last flush: the content graphs (every mirror of `graphs` in `aperas.config.json`), the threads graph (`.threads/Apeiron`) and the views graph (`.views`). One call syncs them all; a graph nobody wrote is skipped. A mirror file that changed on disk since the service last read it (a `git pull`, a hand-edit) makes the flush refuse and write nothing; the agent reports a refused flush and never retries it or reaches for `--clobber`: it stops and reports to its upline.
 - **`--clobber` has no place in a recipe**: `aperas flush --clobber` writes every graph over the disk unconditionally, discarding the external change that made a plain flush refuse. Use it only when the user has decided to keep the service's state over the disk's. The counterpart `aperas reload --discard` keeps the disk's.
@@ -305,9 +314,9 @@ aperas check-links [--repair]                                # Sweep / repair li
 ```
 
 ### Where the Graph Is Found & Path Resolution
-- **The project**: `aperas.config.json`, found by the walk-up from the caller's directory, names the project (`projectId`) and its graphs (`graphs`, each `{ "apeiron": ..., "artifacts": ... }`, paths relative to the config). The threads graph (`.threads/`) and the views graph (`.views/`) of the project are kept apart from them.
+- **The project**: `aperas.config.json`, found by the walk-up from the caller's directory, names the project (`projectId`) and its graphs (`graphs`, each `{ "apeiron": ..., "artifacts": ... }`, paths relative to the config; `default` names the graph a bare path means, and is required with several content graphs). The threads graph (`.threads/`) and the views graph (`.views/`) of the project are the folders beside the config unless a record of `graphs` with the id `threads.<projectId>` or `views.<projectId>` puts them elsewhere.
 - **This repository**: Its config names one graph, `AperasKG/Apeiron` and `AperasKG/artifacts`, through the symlink `Aperas/AperasKG -> ../AperasKG` (the graph is a repository of its own, beside the checkout).
-- **Resolution Rule**: CLI paths resolve relative to the `artifacts/` of the project's graph, never against `$CWD` or the code root (`aperas project discussion/foo.md` is correct). A path of the threads graph starts at `.threads/`.
+- **Resolution Rule**: CLI paths resolve inside a graph, never against `$CWD` or the code root (`aperas project discussion/foo.md` is correct). A bare path means the default graph (or the graph `--graph <id>` names); a path of the threads graph starts at `.threads/`; a path of another graph is the address `aperas://<graphId>/<path>`. A path under an `artifacts/` folder on disk is none of these and is refused with the address that names it.
 - **No graph**: A command that needs a graph and finds no config refuses and says where it looked; `aperas init` in the project directory writes the config, an empty graph and the empty Coder and Grapher threads.
 
 ### The Service Rule

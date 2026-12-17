@@ -9,7 +9,7 @@
 
 import { runStart } from './kgService';
 import { readLock } from './service/serviceLock';
-import { wantsHelp, printHelp } from './kgHelp';
+import { wantsHelp, printHelp, HTTP_API_HELP_LINE } from './kgHelp';
 
 export async function main(): Promise<void> {
   const rawArgs = process.argv.slice(2);
@@ -17,6 +17,7 @@ export async function main(): Promise<void> {
     printHelp({
       description: 'Start (or reuse) the ApeironNgn service for the graph in the current directory, and print the URL of its webapp.',
       usage: 'aperas serve',
+      footer: HTTP_API_HELP_LINE,
     });
     return;
   }
@@ -24,6 +25,7 @@ export async function main(): Promise<void> {
   const lock = readLock();
   if (!lock) throw new Error('Service did not report a lock after starting — this should not happen.');
   console.log(`[aperas serve] Open http://127.0.0.1:${lock.httpPort} in a browser.`);
+  console.log(`[aperas serve] HTTP API docs: http://127.0.0.1:${lock.httpPort}/v1/docs`);
 }
 
 if (process.argv[1]?.endsWith('kgServe.ts')) {

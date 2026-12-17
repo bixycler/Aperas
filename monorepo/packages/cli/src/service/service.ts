@@ -56,7 +56,7 @@ import { fileURLToPath } from 'node:url';
 import { legacyRefusal, legacyWarning } from '@aperas/core/legacyState';
 import { storedShapeRefusal } from '@aperas/core/storedShape';
 import { migrationScriptPath } from '../migrationScript';
-import { openDb, closeDb, loadRefusal, REFUSAL_SHOWN_IDS, isThreadScoped, hasFilesFolder, type Db, type Opened } from '@aperas/core/shell/db';
+import { openDb, closeDb, loadRefusal, REFUSAL_SHOWN_IDS, isThreadScoped, hasFilesFolder, pathGraphs, artifactsRootOf, type Db, type Opened } from '@aperas/core/shell/db';
 import { noFilesFolderRefusal } from '@aperas/core/shell/address';
 import { DumpCache } from '@aperas/core/shell/dumpCache';
 import { LiveBlockCounts } from '@aperas/core/shell/liveCounts';
@@ -101,6 +101,47 @@ function resolveWebRoot(): string {
   const builtPath = resolve(__dirname, 'web');
   if (existsSync(builtPath)) return builtPath;
   return resolve(__dirname, '..', '..', '..', 'web', 'dist'); // service -> src -> cli -> packages -> web/dist
+}
+import { findDoc } from './docFiles';
+import { projectionRefusal, type ProjectionRoot } from './projectionPath';
+/** The graphs of the project that have a projection, each with its artifacts root, for `projectionRefusal`: the default graph, every content mirror with a files folder, and the threads graph. */
+function projectionRoots(db: Db): ProjectionRoot[] {
+  const roots: ProjectionRoot[] = [];
+  for (const graph of pathGraphs(db)) {
+    try { roots.push({ graph, root: resolve(artifactsRootOf(db, graph)), threads: graph === db.threadsGraph }); } catch { /* a graph with no projection has no file to name */ }
+  }
+  return roots;
+}
+
+/** The path arguments of a request, from the fields that hold one (`strayArgument.ts`). */
+function pathArguments(req: ServiceRequest): string[] {
+  const fields = req as unknown as Record<string, unknown>;
+  return (['path', 'pathArg', 'ref', 'idArg', 'paths', 'base', 'after', 'before'] as const).flatMap((f) => (Array.isArray(fields[f]) ? fields[f] : [fields[f]]) as unknown[]).filter((a): a is string => typeof a === 'string');
+}
+
+/** The refusal that words a failed path argument that is a file of a projection (`projectionPath.ts`), or null: only an error that says the path is not a tracked one is read, so that what resolves, and every other failure, stays as it was. */
+function projectionRefusalOf(db: Db, req: ServiceRequest, callerDirectory: string, err: unknown): string | null {
+  if (!(err instanceof Error) || !/isn't a tracked artifact\/folder path/.test(err.message)) return null;
+  const roots = projectionRoots(db);
+  for (const arg of pathArguments(req)) {
+    if (!err.message.includes(`'${arg}'`)) continue;
+    const refusal = projectionRefusal(arg, callerDirectory, roots);
+    if (refusal !== null) return refusal;
+  }
+  return null;
+}
+
+/** `resolve` reports a path that fails as a refusal in its result, not as an error: the refusal of a path of a projection is worded there too. */
+function wordResolveRefusals(db: Db, req: ServiceRequest, result: unknown, callerDirectory: string): unknown {
+  const nodes = (result as { nodes?: { input?: string; refusal?: string }[] } | null)?.nodes;
+  if (!Array.isArray(nodes)) return result;
+  const roots = projectionRoots(db);
+  for (const node of nodes) {
+    if (typeof node.refusal !== 'string' || typeof node.input !== 'string' || !/isn't a tracked artifact\/folder path/.test(node.refusal)) continue;
+    const refusal = projectionRefusal(node.input, callerDirectory, roots);
+    if (refusal !== null) node.refusal = refusal;
+  }
+  return result;
 }
 import { runTrack, runReverseTrack } from '../kgTrack';
 import { runIngest } from '../kgIngest';
@@ -1087,7 +1128,11 @@ export function main(): void {
       try { return settingsRequest(project.configPath, body); } finally { resetIdleTimer(); }
     },
     catalog: catalogRequest,
-    async execute(req: ServiceRequest, graph: string | undefined): Promise<ExecuteResult> {
+    readDoc(name) {
+      const file = findDoc(name, __dirname);
+      try { return file === null ? null : readFileSync(file, 'utf-8'); } catch { return null; }
+    },
+    async execute(req: ServiceRequest, graph: string | undefined, callerDirectory?: string): Promise<ExecuteResult> {
       const db = store;
       // A per-graph route serves its graph alone: an argument that resolves to another graph is rejected, naming both. A project-level route follows the argument, and `handle` scopes the paths with no graph of their own by the field `graph` of the request.
       if (graph !== undefined) {
@@ -1096,7 +1141,12 @@ export function main(): void {
       }
       const leave = graph === undefined ? undefined : enterPathGraph(db, graph);
       try {
-        const result = await handle(req);
+        let result: unknown;
+        try { result = await handle(req); } catch (err) {
+          const refusal = callerDirectory === undefined ? null : projectionRefusalOf(db, req, callerDirectory, err);
+          throw refusal === null ? err : new Error(refusal);
+        }
+        if (callerDirectory !== undefined && req.op === 'resolve') result = wordResolveRefusals(db, req, result, callerDirectory);
         const conflict = standingConflict();
         return { result, ...(conflict ? { conflict } : {}), ...(linkWarning ? { linkWarning } : {}) };
       } finally {

@@ -16,6 +16,40 @@ security:
   - bearer: []
   - browserToken: []
 paths:
+  /v1/openapi.yaml:
+    get:
+      operationId: openapiFile
+      summary: this file
+      description: "This OpenAPI description, as the file the service ships (`openapi.yaml`). It needs no credential; a bad `Host` is 400 as on every TCP call, and any method but GET is 405."
+      security: []
+      responses:
+        '200':
+          description: The OpenAPI description.
+          content:
+            application/yaml:
+              schema:
+                type: string
+        '404':
+          $ref: '#/components/responses/Error'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/docs:
+    get:
+      operationId: docs
+      summary: the user documentation
+      description: "The README of the package, which holds the user documentation of the HTTP API, as Markdown. It needs no credential; a bad `Host` is 400 as on every TCP call, and any method but GET is 405."
+      security: []
+      responses:
+        '200':
+          description: The README of the package.
+          content:
+            text/markdown:
+              schema:
+                type: string
+        '404':
+          $ref: '#/components/responses/Error'
+        default:
+          $ref: '#/components/responses/Error'
   /v1/projects/{projectId}/ping:
     get:
       operationId: pingGet

@@ -5,6 +5,31 @@ those of the npm package `aperas` and of the workspace in this repository, which
 
 ## Unreleased
 
+## 0.5.2 - 2026-12-17
+
+Changes to the service, the client and the skills. There is no migration step and the protocol is still 5;
+**restart the service after upgrading** to get the documentation routes.
+
+### For a user of the package
+
+- **The documentation is served by the service.** `GET /v1/openapi.yaml` answers the shipped `openapi.yaml`
+  and `GET /v1/docs` the README of the package, both with no credential (the `Host` check of a TCP call still
+  applies; any other method is 405). `/v1/openapi.json` is not added. The built copy of the service
+  (`.built/current/`) ships the two files too.
+- **A path of a projection is refused with the address that names it.** A command given a file under the
+  `artifacts` folder of a graph (for example `.threads/artifacts/grapher.md`) used to answer "isn't a tracked
+  artifact/folder path"; it now says "'<arg>' is a file of the projection of graph <graphId>; name it by its
+  address: aperas://<graphId>/<path>", with `.threads/<path>` too for the threads graph. What resolved before
+  resolves the same; the client sends its directory in the header `X-Aperas-Caller-Directory` for this, and a
+  caller of the HTTP API with no such header gets the old message.
+- **The help points to the HTTP API.** `aperas --help`, `aperas serve --help` and `aperas service --help` end
+  with one line: "HTTP API: /v1 on the port of the service (httpPort, default 2736); docs at /v1/docs and the
+  OpenAPI file at /v1/openapi.yaml, both with no credential; see the README." `aperas serve` also prints
+  the docs URL (`http://127.0.0.1:<port>/v1/docs`) beside the webapp URL, from the port the service reports.
+- **The skills are 4.15.0.** They tell an address from a path on disk side by side, and describe a project
+  with several graphs: the pair `<apeiron>` and `<artifacts>` of each graph, `--graph <id>`, `default`, an
+  explicit threads graph, and one `git add` for each graph written.
+
 ## 0.5.1 - 2026-12-17
 
 Documentation and packaging only: no change to the service, the CLI or the API. There is no migration step

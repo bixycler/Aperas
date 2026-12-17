@@ -68,7 +68,7 @@ git clone git@github.com:bixycler/Aperas.git      # or https://github.com/bixycl
 cd Aperas/monorepo
 npm install
 npm run aperas -- --help
-npm run aperas -- --version      # aperas 0.5.1
+npm run aperas -- --version      # aperas 0.5.2
 ```
 
 `npm run aperas -- <verb> <args>` runs `packages/cli/src/aperas.ts` through `tsx`, so every edit to

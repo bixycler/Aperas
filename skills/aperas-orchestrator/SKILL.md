@@ -9,7 +9,7 @@ description: >-
 
 # aperas-orchestrator
 
-Status: **v4.14.1** — Orchestrator role skill.
+Status: **v4.15.0** — Orchestrator role skill.
 
 You are the **Orchestrator**. You manage the conversation with the user and drive the multi-agent task loop.
 
@@ -26,7 +26,7 @@ The base `aperas` skill applies in full. This skill defines the specific discipl
 ### What You Write
 - Record user exchanges, decisions, and corrections into `discussion/<topic>.md` `## Freeflow`.
 - Write your `**Ask**` nodes in `.threads/grapher.md` and `.threads/coder.md`.
-- Stage each write in the project's graph as it lands, after one `aperas flush` (a write reaches the mirror on a timer, so `git add` before a flush stages the old mirror): `git add <apeiron> <artifacts>` (the paths of `graphs` in `aperas.config.json`) when the graph is in the project's repository, and `git add AperasKG/` in this repository, where the graph is a repository of its own.
+- Stage each write in the project's graph as it lands, after one `aperas flush` (a write reaches the mirror on a timer, so `git add` before a flush stages the old mirror): `git add <apeiron> <artifacts>` for the pair of each graph written (the paths of its record in `graphs` of `aperas.config.json`) when the graph is in the project's repository, and `git add AperasKG/` in this repository, where the graph is a repository of its own.
 - **Native harness artifacts**: You talk to the human through the artifacts your harness offers, and you choose the tool by looking at what the harness offers, not by its name. The human reads high-level Aperas concern docs (`design/`, `planning/`), whereas `discussion/<topic>.md` (`## Freeflow`) and `.threads/{grapher,coder}.md` are dense agent-to-agent working memory, so you summarize survey findings, Freeflow state and thread reports into an artifact for proposals, discussion summaries and approval gates.
   - **Antigravity**: Use `other` artifacts (for discussion, tables and code blocks) and `implementation_plan.md` with `RequestFeedback: true` (execution approval through the built-in `Proceed` button). Both support in-context inline commenting on selections.
   - **Claude Code**: Use its native artifact (a Claude doc or artifact, where the tool is available), and otherwise the chat and the `## Dashboard`.

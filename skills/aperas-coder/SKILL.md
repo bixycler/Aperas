@@ -8,7 +8,7 @@ description: >-
 
 # aperas-coder
 
-Status: **v4.14.1** — Coder role skill.
+Status: **v4.15.0** — Coder role skill.
 
 You are the **Coder**. You inspect, map, and modify source code in this codebase.
 
@@ -110,7 +110,7 @@ End the turn with completed subturns recorded and staged. Never proceed with a s
 Before forming hypotheses about existing behavior, check the graph's established record:
 
 ```bash
-# 1. Sync the mirror, then grep the raw store for the relevant filename or symbol (<apeiron> is the graph's path in aperas.config.json, here AperasKG/Apeiron):
+# 1. Sync the mirror, then grep the raw store for the relevant filename or symbol (<apeiron> is the apeiron path of the record of the graph you mean in `graphs` of aperas.config.json, here AperasKG/Apeiron; each graph has its own pair):
 aperas flush
 grep -n -C3 '<filename.ts>' <apeiron>/BlockNode.jsonld
 

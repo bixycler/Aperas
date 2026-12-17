@@ -155,6 +155,14 @@ export interface ExecuteResult {
   linkWarning?: string;
 }
 
+/** The documents the API serves with no credential. */
+export type DocName = 'openapi.yaml' | 'README.md';
+/** The two document routes, outside the project's prefix: `GET /v1/openapi.yaml` and `GET /v1/docs`, each with the file it serves and its content type. */
+export const DOC_ROUTES: Readonly<Record<string, { readonly file: DocName; readonly contentType: string }>> = {
+  '/v1/openapi.yaml': { file: 'openapi.yaml', contentType: 'application/yaml; charset=utf-8' },
+  '/v1/docs': { file: 'README.md', contentType: 'text/markdown; charset=utf-8' },
+};
+
 /** What the handler needs of the service. */
 export interface ApiDeps {
   readonly projectId: string;
@@ -181,9 +189,11 @@ export interface ApiDeps {
   /** Puts `fn` in the queue of the project; it runs after what is ahead of it, and one at a time. */
   enqueue<T>(fn: () => Promise<T>): Promise<T>;
   /** Runs the operation in the queue's slot: on a per-graph route (`graph` is the route's graph) with the paths scoped to `graph` and an argument that resolves to another graph rejected, on a project-level route (`graph` undefined) with the scope of the field `graph` of the request, if it has one; the idle timer reset, and the standing conflict and link warning gathered. */
-  execute(req: ServiceRequest, graph: string | undefined): Promise<ExecuteResult>;
+  execute(req: ServiceRequest, graph: string | undefined, callerDirectory?: string): Promise<ExecuteResult>;
   /** Runs the `settings` operation in the queue's slot, with the idle timer reset: the body is `{}` or `{set, unset}`, and a refusal is thrown as an `ApiError`. */
   settings(body: Record<string, unknown>): Promise<unknown>;
+  /** The text of a document the package ships beside the bundle (`openapi.yaml`, `README.md`), or null when the file is not there. */
+  readDoc(name: DocName): string | null;
   /** Runs a call of the catalog in the queue's slot, with the idle timer reset: the list of the graphs, the creation of one and the drop of one. A refusal is thrown as an `ApiError`. */
   catalog(request: CatalogRequest): Promise<unknown>;
 }
@@ -191,7 +201,7 @@ export interface ApiDeps {
 export interface ApiRequest {
   readonly method: string;
   readonly pathname: string;
-  readonly headers: { host?: string; origin?: string; authorization?: string; 'x-aperas-token'?: string };
+  readonly headers: { host?: string; origin?: string; authorization?: string; 'x-aperas-token'?: string; 'x-aperas-caller-directory'?: string };
   readonly transport: ApiTransport;
   /** Reads the body as text, refusing (an `ApiError` 413) a body over `limit` bytes and (408) one that sends nothing for `waitMs`. */
   readBody(limit: number, waitMs: number): Promise<string>;
@@ -203,6 +213,8 @@ export interface ApiAnswer {
   headers?: Record<string, string>;
   /** The connection is to be closed after the answer (a body that was refused unread). */
   close?: boolean;
+  /** A text answer: sent as it is, in place of `body` as JSON; its `content-type` is in `headers`. */
+  raw?: string;
 }
 
 const errorAnswer = (status: number, code: ApiErrorCode, message: string, extra: Partial<ApiAnswer> = {}): ApiAnswer => ({ status, body: { ok: false, error: { code, message } }, ...extra });
@@ -517,9 +529,26 @@ async function handleHandshake(req: ApiRequest, scope: ApiScope, deps: ApiDeps):
   return { status: 200, body: { ok: true, result: deps.handshake(handshakeClient(parseBody(text))) } };
 }
 
+/** The directory the command line was called from, which the client sends in the header `X-Aperas-Caller-Directory` over the unix socket (an absolute path); undefined for any other caller. It only words a refusal of a path (`projectionPath.ts`). */
+function callerOf(req: ApiRequest): string | undefined {
+  const value = req.transport === 'socket' ? req.headers['x-aperas-caller-directory'] : undefined;
+  return value !== undefined && value.startsWith('/') ? value : undefined;
+}
+
+/** A document route: no credential and no queue, but the `Host` check of a TCP call stays (a bad `Host` is 400), and any method but `GET` is 405. A file that is not there is 404 and says which. */
+function handleDoc(req: ApiRequest, deps: ApiDeps, doc: { file: DocName; contentType: string }): ApiAnswer {
+  if (req.transport === 'tcp' && !hostAllowed(req.headers.host, deps.port, deps.bind)) return errorAnswer(400, 'bad_request', "Host must be this listener's own address.");
+  if (req.method !== 'GET') return errorAnswer(405, 'method_not_allowed', `${req.method} is not allowed here; this path answers GET.`, { headers: { allow: 'GET' } });
+  const text = deps.readDoc(doc.file);
+  if (text === null) return errorAnswer(404, 'not_found', `The file ${doc.file} is not in this installation of the service.`);
+  return { status: 200, body: null, raw: text, headers: { 'content-type': doc.contentType } };
+}
+
 /** One call of the API: the credential, the route, the scope, the body, the request, and the answer. Never throws. */
 export async function handleApi(req: ApiRequest, deps: ApiDeps): Promise<ApiAnswer> {
   try {
+    const doc = Object.hasOwn(DOC_ROUTES, req.pathname) ? DOC_ROUTES[req.pathname] : undefined;
+    if (doc !== undefined) return handleDoc(req, deps, doc);
     const scope = authenticate(req, deps);
     if (typeof scope !== 'string') return scope;
     const route = routeOf(req.pathname, deps);
@@ -551,7 +580,7 @@ export async function handleApi(req: ApiRequest, deps: ApiDeps): Promise<ApiAnsw
     if (entry !== undefined) body = applyBrowserScope(spec.op, entry, body);
     const request = requestOf(spec, body);
     const { render, options } = takeRender(request);
-    const done = await inQueue(deps, () => deps.execute(request, graph));
+    const done = await inQueue(deps, () => deps.execute(request, graph, callerOf(req)));
     // Ready-made lines: the lines of the verb and the standing conditions and notes in `errLines`, in place of `result`, `conflict` and `linkWarning`; a refusal in the lines is an error answer, as the operation's own is.
     if (render && isRenderOp(request.op)) return { status: 200, body: { ok: true, ...renderAnswer(request as Parameters<typeof renderAnswer>[0], done, options) } };
     return { status: 200, body: { ok: true, result: done.result, ...(done.conflict ? { conflict: done.conflict } : {}), ...(done.linkWarning ? { linkWarning: done.linkWarning } : {}) } };
@@ -595,7 +624,7 @@ export async function serveApi(req: IncomingMessage, res: ServerResponse, deps: 
     method: req.method ?? 'GET',
     pathname,
     transport,
-    headers: { host: header('host'), origin: header('origin'), authorization: header('authorization'), 'x-aperas-token': header('x-aperas-token') },
+    headers: { host: header('host'), origin: header('origin'), authorization: header('authorization'), 'x-aperas-token': header('x-aperas-token'), 'x-aperas-caller-directory': header('x-aperas-caller-directory') },
     readBody: (limit, waitMs) => readLimitedBody(req, limit, waitMs),
   }, deps);
   res.statusCode = answer.status;
@@ -605,5 +634,5 @@ export async function serveApi(req: IncomingMessage, res: ServerResponse, deps: 
     res.setHeader('connection', 'close');
     res.once('finish', () => req.destroy());
   }
-  res.end(JSON.stringify(answer.body));
+  res.end(answer.raw ?? JSON.stringify(answer.body));
 }

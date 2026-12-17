@@ -58,6 +58,8 @@ function codePaths(): Map<string, string[]> {
   paths.set(`${P}/graphs/{graphId}/batch`, ['post']);
   paths.set(`${P}/graphs`, ['get', 'post']);
   paths.set(`${P}/graphs/{graphId}`, ['delete']);
+  paths.set('/v1/openapi.yaml', ['get']); // the two document routes, outside the project's prefix, with no credential
+  paths.set('/v1/docs', ['get']);
   return paths;
 }
 

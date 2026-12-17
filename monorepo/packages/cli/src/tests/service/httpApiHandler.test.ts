@@ -37,6 +37,7 @@ function makeDeps(over: Partial<ApiDeps> & { answer?: ExecuteResult | (() => Exe
     enqueue: (fn) => fn(),
     async settings(body) { return { echoed: body }; },
     async catalog(request) { return { catalog: request }; },
+    readDoc: (name) => (name === 'openapi.yaml' ? 'openapi: 3.0.3\n' : name === 'README.md' ? '# Aperas\n' : null),
     async execute(req, graph) {
       runs.push({ req, graph });
       return typeof answer === 'function' ? answer() : answer ?? { result: { ran: req.op } };
@@ -858,5 +859,63 @@ describe('the HTTP API handler: ready-made lines', () => {
     const project = ['flush', 'reload', 'checkLinks', 'profiles/create', 'profiles/list', 'profiles/remove', 'views/create', 'views/list', 'views/remove'];
     assert.deepEqual(withRender, [...verbs.flatMap((v) => [`graph:${v}`, `project:${v}`]), ...project.map((r) => `project:${r}`)].sort());
     for (const [op, entry] of Object.entries(BROWSER_SCOPE)) for (const field of ['render', 'format', 'text', 'json', 'verbose', 'confirmed']) assert.ok(!entry!.allowed.includes(field), `${op} ${field}`);
+  });
+});
+
+describe('the HTTP API handler: the document routes', () => {
+  const noCredential = tcp();
+  test('GET /v1/openapi.yaml and /v1/docs answer 200 with no credential and the content type of the file', async () => {
+    const { deps, runs } = makeDeps();
+    const yaml = await call(deps, { method: 'GET', path: '/v1/openapi.yaml', headers: noCredential });
+    assert.equal(yaml.status, 200);
+    assert.equal(yaml.raw, 'openapi: 3.0.3\n');
+    assert.equal(yaml.headers?.['content-type'], 'application/yaml; charset=utf-8');
+    const docs = await call(deps, { method: 'GET', path: '/v1/docs', headers: noCredential });
+    assert.equal(docs.status, 200);
+    assert.equal(docs.raw, '# Aperas\n');
+    assert.equal(docs.headers?.['content-type'], 'text/markdown; charset=utf-8');
+    assert.equal(runs.length, 0, 'no operation ran');
+    assert.equal((await call(deps, { method: 'GET', path: '/v1/docs', headers: { host: `127.0.0.1:${PORT}`, origin: 'http://evil.example' } })).status, 200, 'the page of another origin reads the documents too: they are public');
+  });
+
+  test('every other path under /v1 still needs a credential', async () => {
+    const { deps } = makeDeps();
+    for (const path of [`${prefix}/ping`, onGraph('main.kg', 'show'), `${prefix}/graphs`, `${prefix}/settings`, `${prefix}/handshake`, '/v1/openapi.json', '/v1/docs/', '/v1/openapi.yaml/x', '/v1']) {
+      for (const method of ['GET', 'POST']) {
+        const a = await call(deps, { method, path, headers: noCredential });
+        assert.equal(a.status, 401, `${method} ${path}`);
+        assert.equal(errorOf(a).code, 'unauthorized');
+      }
+    }
+  });
+
+  test('a bad Host is 400 on a document route over TCP; the socket needs none', async () => {
+    const { deps } = makeDeps();
+    for (const path of ['/v1/openapi.yaml', '/v1/docs']) {
+      const a = await call(deps, { method: 'GET', path, headers: { host: 'evil.example' } });
+      assert.equal(a.status, 400, path);
+      assert.equal((await call(deps, { method: 'GET', path, headers: {} })).status, 400, `${path}: no Host`);
+      assert.equal((await call(deps, { method: 'GET', path, headers: {}, transport: 'socket' })).status, 200, `${path}: socket`);
+    }
+  });
+
+  test('any method but GET is 405 with Allow: GET', async () => {
+    const { deps } = makeDeps();
+    for (const method of ['POST', 'PUT', 'DELETE', 'PATCH']) {
+      const a = await call(deps, { method, path: '/v1/docs', headers: noCredential });
+      assert.equal(a.status, 405, method);
+      assert.equal(errorOf(a).code, 'method_not_allowed');
+      assert.equal(a.headers?.allow, 'GET');
+    }
+  });
+
+  test('a file that is not there is 404 and the message says which', async () => {
+    const { deps } = makeDeps({ readDoc: () => null });
+    const yaml = await call(deps, { method: 'GET', path: '/v1/openapi.yaml', headers: noCredential });
+    assert.equal(yaml.status, 404);
+    assert.match(errorOf(yaml).message, /openapi\.yaml/);
+    const docs = await call(deps, { method: 'GET', path: '/v1/docs', headers: noCredential });
+    assert.equal(docs.status, 404);
+    assert.match(errorOf(docs).message, /README\.md/);
   });
 });

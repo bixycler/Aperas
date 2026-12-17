@@ -93,8 +93,8 @@ export function copyAgentFiles(repoRoot, distDir) {
 /** The skills the package ships (`skills/<name>` of the repository, to `dist/skills/<name>`); the built copy of the service holds the same ones. */
 export const BUNDLED_SKILLS = ['aperas', 'aperas-orchestrator', 'aperas-grapher', 'aperas-coder', 'kg-doc-ingest'];
 
-/** The files of the built copy of the service (`monorepo/.built/current/`), by name: the client (the Rust binary `aperas`, the one entry), the bundle (`aperas.js`, which the client runs for the verbs that need Node and the service), the package.json `--version` reads, the record of the build, the webapp's build, and the skills and agent definitions the bundle's `skill install` reads beside itself. */
-export const BUILT_FILES = ['aperas', 'aperas.js', 'package.json', 'build.json', 'web', 'skills', 'agents'];
+/** The files of the built copy of the service (`monorepo/.built/current/`), by name: the client (the Rust binary `aperas`, the one entry), the bundle (`aperas.js`, which the client runs for the verbs that need Node and the service), the package.json `--version` reads, the record of the build, the webapp's build, the skills and agent definitions the bundle's `skill install` reads beside itself, and the two documents the service serves at `/v1/docs` and `/v1/openapi.yaml` (the package README and `openapi.yaml`). */
+export const BUILT_FILES = ['aperas', 'aperas.js', 'package.json', 'build.json', 'web', 'skills', 'agents', 'README.md', 'openapi.yaml'];
 
 /** The `package.json` of a built copy: the name and the version, what `aperas --version` reads next to the bundle. */
 export function builtPackageJson(version) {

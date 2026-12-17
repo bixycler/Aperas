@@ -20,6 +20,8 @@
  * just to ask).
  */
 
+import { HTTP_API_HELP_LINE } from './kgHelp';
+
 interface CommandSpec {
   description: string;
   load: () => Promise<{ main: () => Promise<void> }>;
@@ -65,6 +67,8 @@ function printTopLevelHelp(): void {
   for (const verb of verbs) {
     console.log(`  ${verb.padEnd(width)}  ${COMMANDS[verb].description}`);
   }
+  console.log();
+  console.log(HTTP_API_HELP_LINE);
 }
 
 async function main(): Promise<void> {

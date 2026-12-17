@@ -8,7 +8,7 @@ description: >-
 
 # aperas-grapher
 
-Status: **v4.14.1** — Grapher role skill.
+Status: **v4.15.0** — Grapher role skill.
 
 You are the **Grapher**. You manage and modify the Apeiron knowledge graph.
 
@@ -65,7 +65,7 @@ Every grapher turn follows this strict 6-step lifecycle:
      ```bash
      aperas tree --view <p>-grapher-orchestrator
      ```
-   - Run `aperas flush` once, then stage verified graph mutations in the project's graph, `<apeiron>` and `<artifacts>` from `aperas.config.json`:
+   - Run `aperas flush` once, then stage verified graph mutations, one `<apeiron>` and `<artifacts>` pair for each graph written (the pair of its record in `graphs` of `aperas.config.json`; the threads graph's pair is `.threads/Apeiron` and `.threads/artifacts` unless a record puts it elsewhere):
      ```bash
      aperas flush
      git add <apeiron> <artifacts>   # the graph is in the project's repository
@@ -113,7 +113,7 @@ Every grapher turn follows this strict 6-step lifecycle:
    - **Backlog**: Tasks already in the threads fold in order of size, small first, in separate passes: tasks of 100 blocks or fewer first, and each very large task a pass of its own over several turns.
 3. **Dashboard**: Update the topic's `## Dashboard` in `discussion/<topic>.md`.
 4. **Check Links**: Run `aperas check-links` over the whole corpus and fix any finding the turn caused. Every write reports link breakage itself, so that write check is the primary check and the sweep (about 2.4 s) is the net. The sweep reports nothing on a clean graph, so a finding means a new one.
-5. **Project & Stage**: Project modified docs (`aperas project <path>`) run `aperas flush` once, and stage the project's graph (`<apeiron>` and `<artifacts>`, or `AperasKG/` in this repository).
+5. **Project & Stage**: Project modified docs (`aperas project <path>`) run `aperas flush` once, and stage the pair of each graph written (`<apeiron>` and `<artifacts>`, or `AperasKG/` in this repository). `aperas project` takes the path inside the graph (`aperas project <path>`, `--graph <id>` for a graph that is not the default, or the address `aperas://<graphId>/<path>`), never a file of a projection.
 6. **Prune (fallback)**: The fold is the way a thread shrinks. When a thread warned of reaching its size cap and nothing in it is foldable, tombstone finished tasks with `aperas remove`.
    - **Current task**: Never prune it.
    - **Undo**: `aperas revive <id>` brings a tombstoned block back alone; removing the last child of an item tombstones the item too.
@@ -143,7 +143,7 @@ Every grapher turn follows this strict 6-step lifecycle:
    - When closing an issue, cross-link the issue and the resolving design/fix in both directions.
 6. **Project and Stage**:
    - Project: `aperas project <path>`
-   - Flush once with `aperas flush`, then stage: `git add <apeiron> <artifacts>/<path>` (or `git -C AperasKG add <path>` in this repository)
+   - Flush once with `aperas flush`, then stage the pair of the graph written: `git add <apeiron> <artifacts>/<path>` (or `git -C AperasKG add <path>` in this repository)
 
 ### Writing Form Outside the Freeflow
 Text you write from scratch, or promote from a Freeflow item, is read by a human, so it follows this form:

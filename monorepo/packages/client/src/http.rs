@@ -16,11 +16,19 @@ fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
 
 /// Sends `method path` with a JSON `body` (when there is one) and reads the answer. With `timeout`, the connection, the write and each read give up after it (an `Err` of kind `TimedOut` or `WouldBlock`).
 pub fn call(socket: &Path, method: &str, path: &str, body: Option<&str>, timeout: Option<Duration>) -> io::Result<Answer> {
+    call_with_headers(socket, method, path, body, timeout, &[])
+}
+
+/// `call` with more request headers, each a name and a value on one line.
+pub fn call_with_headers(socket: &Path, method: &str, path: &str, body: Option<&str>, timeout: Option<Duration>, headers: &[(&str, &str)]) -> io::Result<Answer> {
     let mut stream = UnixStream::connect(socket)?;
     stream.set_read_timeout(timeout)?;
     stream.set_write_timeout(timeout)?;
     let payload = body.unwrap_or("");
     let mut head = format!("{method} {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nAccept: application/json\r\n");
+    for (name, value) in headers {
+        head.push_str(&format!("{name}: {value}\r\n"));
+    }
     if body.is_some() {
         head.push_str(&format!("Content-Type: application/json\r\nContent-Length: {}\r\n", payload.len()));
     }

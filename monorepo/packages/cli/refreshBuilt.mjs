@@ -81,6 +81,7 @@ export async function refreshBuilt({ monorepoDir, builtDir = join(monorepoDir, '
     }
     for (const skill of BUNDLED_SKILLS) cpSync(join(repoRoot, 'skills', skill), join(nextDir, 'skills', skill), { recursive: true, filter: shipsFromSkill });
     copyAgentFiles(repoRoot, nextDir);
+    for (const doc of ['README.md', 'openapi.yaml']) copyFileSync(join(cliDir, doc), join(nextDir, doc));
     writeFileSync(join(nextDir, 'package.json'), JSON.stringify(builtPackageJson(version), null, 2) + '\n');
     info = { builtAt: new Date().toISOString(), sourceHash, version };
     writeFileSync(join(nextDir, 'build.json'), JSON.stringify(info, null, 2) + '\n');

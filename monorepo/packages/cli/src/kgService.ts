@@ -23,7 +23,7 @@ import { readFileSync, statSync } from 'node:fs';
 import { graphsOfProject, resolveProjectConfig, noGraphText, resolveServiceSettings, type SettingSource, type SearchMode } from '@aperas/core/graphConfig';
 import { legacyRefusal } from '@aperas/core/legacyState';
 import { migrationScriptPath } from './migrationScript';
-import { wantsHelp, printHelp } from './kgHelp';
+import { wantsHelp, printHelp, HTTP_API_HELP_LINE } from './kgHelp';
 
 function sleep(ms: number): Promise<void> {
   return new Promise((r) => setTimeout(r, ms));
@@ -371,6 +371,7 @@ export async function main(): Promise<void> {
         { name: '--json', description: '`status` only. Print the same as one JSON object on one line, the state word under `state`, the lock of the run directory as parsed under `lock` and, under `mirrorLocks`, an array with one `{ graph, path, lock }` for each mirror of the project in the order of the config (`lock` the file parsed, null when the mirror has none).' },
         { name: '--client-identity', description: "`status` only. Print, instead of the status, the three facts of the handshake a client of this project sends besides its project id and protocol, as one JSON object on one line: `pairs`, `storedShape` and `ops`, the values this code sends in its own handshake. It reads the config and asks no service, so it answers with none running (exit 0)." },
       ],
+      footer: HTTP_API_HELP_LINE,
     });
     return;
   }

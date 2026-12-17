@@ -149,7 +149,15 @@ route, field and answer.
   operations (`tree`, `unfold`, `fold`, `zoom`, `show`, `backlinks`, `update`, `views/list`) and gets 403
   `forbidden` for any other (`settings`, `batch`, `handshake`, the catalog of graphs).
 
+- **The documentation routes**. `GET /v1/openapi.yaml` answers `openapi.yaml` (`application/yaml`) and
+  `GET /v1/docs` answers this README (`text/markdown`). **They need no credential**: no secret, no token, no
+  Bearer header. The `Host` check of a TCP call still applies (a `Host` that is not the listener's own address
+  is 400), any method but `GET` is 405, and a file missing from the installation is 404 and names the file.
+  There is no `/v1/openapi.json`.
+
 ```
+curl http://127.0.0.1:2736/v1/openapi.yaml       # no credential
+curl http://127.0.0.1:2736/v1/docs
 export APERAS_HTTP_SECRET=choose-a-long-secret   # before `aperas service start`
 curl -H "Authorization: Bearer $APERAS_HTTP_SECRET" \
      http://127.0.0.1:2736/v1/projects/<projectId>/ping
@@ -210,6 +218,13 @@ skipped, and the command says so, unless `--force` overwrites it.
 `aperas --help` lists every verb (`init`, `skill`, `track`, `ingest`, `insert`,
 `update`, `remove`, `tree`, `unfold`, `backlinks`, `serve`, `service`, ...); each
 has its own `aperas <verb> --help`. `aperas --version` (or `-v`) prints the version.
+The help of `aperas`, `aperas serve` and `aperas service` ends with the line
+
+```
+HTTP API: /v1 on the port of the service (httpPort, default 2736); docs at /v1/docs and the OpenAPI file at /v1/openapi.yaml, both with no credential; see the README.
+```
+
+and `aperas serve` prints the URL of the docs (`/v1/docs`) beside the URL of the webapp.
 
 ## Status
 

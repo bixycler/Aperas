@@ -13,6 +13,8 @@ use std::time::{Duration, Instant};
 pub const PROTOCOL: u64 = 5;
 
 const API: &str = "v1";
+/// The header that carries the caller's directory on a verb's call over the unix socket (the service reads it for the wording of a refusal of a path of a projection).
+const CALLER_DIRECTORY_HEADER: &str = "X-Aperas-Caller-Directory";
 const PING_TIMEOUT: Duration = Duration::from_millis(300);
 const DEFAULT_READY_TIMEOUT_MS: u64 = 180_000;
 const STILL_STARTING_NOTE_MS: u64 = 10_000;
@@ -238,7 +240,10 @@ fn strings(v: Option<&Value>) -> Vec<String> {
 /// One call of `route` of the project (`POST /v1/projects/<id>/<route>`) with `render: true`. `Err` is the message of an error answer, as the service words it.
 pub fn call(project: &Project, route: &str, mut body: Map<String, Value>) -> Result<Answer, String> {
     body.insert("render".into(), Value::Bool(true));
-    let answer = http::call(&socket_of(project), "POST", &api_path(project, route), Some(&Value::Object(body).to_string()), None).map_err(|e| format!("the service did not answer: {e}"))?;
+    // The directory the command was called from goes along as a header, so that the service can name the address of a file of a projection that an argument points at; it is no field of the request.
+    let caller = crate::config::caller_directory().0.to_string_lossy().into_owned();
+    let headers: Vec<(&str, &str)> = if caller.contains(['\r', '\n']) { vec![] } else { vec![(CALLER_DIRECTORY_HEADER, caller.as_str())] };
+    let answer = http::call_with_headers(&socket_of(project), "POST", &api_path(project, route), Some(&Value::Object(body).to_string()), None, &headers).map_err(|e| format!("the service did not answer: {e}"))?;
     let body = serde_json::from_slice::<Value>(&answer.body).map_err(|_| format!("the service answered {} with a body that is no JSON", answer.status))?;
     if body.get("ok").and_then(Value::as_bool) != Some(true) {
         return Err(error_text(&body, answer.status));

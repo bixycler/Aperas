@@ -36,7 +36,7 @@ fn text(p: &Path) -> String {
 }
 
 /// Where the search for the config begins: `APERAS_CWD` when set, else the working directory.
-fn caller_directory() -> (PathBuf, &'static str) {
+pub fn caller_directory() -> (PathBuf, &'static str) {
     let cwd = env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
     match env::var("APERAS_CWD") {
         Ok(v) if !v.is_empty() => (resolve(&cwd, &v), "APERAS_CWD"),

@@ -12,7 +12,7 @@ import type { LiteralValue } from './schema.ts';
 export interface Rec {
   readonly id: Id;
   readonly kind: string;
-  readonly graph: GraphName;
+  graph: GraphName;
   /** A `Map` and not an object: a field may be named `__proto__`, `constructor` or `toString`. A field with no value has no entry. */
   readonly fields: Map<string, LiteralValue[]>;
   /** For each field whose reverse is built, the set of subjects that hold this node as a value of it. A field with no subject has no entry. */
@@ -119,6 +119,23 @@ export class Registry {
     byKind.set(kind, collection);
     collection.add(rec);
     return rec;
+  }
+
+  /**
+   * Files a record in another graph: out of the collection and, for a root, the roots of the graph it was in, into those of `graph`. The record keeps its id, its
+   * fields, its buckets and its place in the tree; a record that is beneath another stays beneath it, so the caller moves the whole subtree, the top last or first
+   * as it likes. The caller has checked that the graph exists.
+   */
+  rehome(rec: Rec, graph: GraphName): void {
+    if (rec.graph === graph) return;
+    this.roots.get(rec.graph)?.delete(rec);
+    this.collections.get(rec.graph)?.get(rec.kind)?.delete(rec);
+    rec.graph = graph;
+    if (rec.under === undefined) this.roots.get(graph)!.add(rec);
+    const byKind = this.collections.get(graph)!;
+    const collection = byKind.get(rec.kind) ?? new Set<Rec>();
+    byKind.set(rec.kind, collection);
+    collection.add(rec);
   }
 
   /** The record with this id, in whichever graph holds it. */

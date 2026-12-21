@@ -199,7 +199,7 @@ describe('closeDb', () => {
     assert.equal(second.maps.liveAtPath('docs/design.md'), A_DESIGN);
   });
 
-  test('graphs that point into each other through links cannot be dropped: they are kept and still answer, and the views go', () => {
+  test('graphs that point into each other through links go together, after the views', () => {
     put(fixtureDocs());
     const { db } = openDb(scratch.root, newDb().settings);
     const owner = blk(9001);
@@ -208,8 +208,10 @@ describe('closeDb', () => {
     db.write.addPair(THREADS, owner, 'links', link);
     db.write.createNode(link, { kind: 'Link', under: owner });
     db.write.addPair(THREADS, link, 'target', A_DESIGN);
-    assert.deepEqual(closeDb(db), [VIEWS], 'the main graph points into the threads graph (the fixture) and the threads graph into the main graph (this link)');
-    assert.equal(graphOfId(db, A_THREAD), THREADS, 'the graphs kept still answer');
+    const dropped = closeDb(db); // the main graph points into the threads graph (the fixture) and the threads graph into the main graph (this link)
+    assert.equal(dropped[0], VIEWS, 'the views, which nothing points into, go first');
+    assert.deepEqual([...dropped].sort(), [THREADS, TREE, VIEWS].sort(), 'and the two graphs that point into each other go together');
+    assert.equal(graphOfId(db, A_THREAD), undefined, 'none answers any more');
   });
 });
 

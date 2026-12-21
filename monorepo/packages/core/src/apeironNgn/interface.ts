@@ -86,6 +86,13 @@ export interface EngineWrites {
   moveItem(graph: GraphName, host: Id, field: string, item: Id, to: number): void;
   /** Take an item out of the list of an ordered field, as one splice. The item is detached and not deleted. */
   removeItem(graph: GraphName, host: Id, field: string, item: Id): void;
+  /**
+   * Move a node and its subtree to another graph: the node, the nodes beneath it over containment and the nodes it embeds (and those they embed), all with their ids, fields and
+   * relations. Both graphs are told of each (`observeChanges`). The node is a root, listed by no container (the caller takes it out first and lists it again under a host of
+   * `toGraph`, so that its container is read in `toGraph`). Gives the ids moved, the node first. Moving to the graph the node is in changes nothing. `Refused` for a node with no
+   * record, a graph that does not exist, an embedded node (it moves with its owner), a node that a container lists and a node that is beneath another; all are checked before the first change.
+   */
+  moveToGraph(id: Id, toGraph: GraphName): Id[];
   /** Tombstone a node with the timestamp the shell passes in. */
   tombstone(graph: GraphName, id: Id, at: string): void;
   /** Tombstone a node and its subtree over containment, with the timestamp the shell passes in. */
@@ -110,6 +117,8 @@ export interface EngineWrites {
   createGraph(graph: GraphName): void;
   /** Drop a graph, which the engine does only if no pair from the remaining graphs points into it. */
   dropGraph(graph: GraphName): void;
+  /** Drop several graphs at once: the engine refuses only if a pair from a graph that remains points into one that goes, so graphs that point into each other go together. `Refused` for a graph that does not exist; nothing changes then. */
+  dropGraphs(graphs: readonly GraphName[]): void;
 }
 
 export interface EnginePersistence {

@@ -51,12 +51,14 @@ export const BUILT_BY: Readonly<Record<Exclude<keyof Engine, 'schema'>, string>>
   insertItem: 'Batch 6',
   moveItem: 'Batch 6',
   removeItem: 'Batch 6',
+  moveToGraph: 'the cross-graph move',
   tombstone: 'Batch 7',
   tombstoneSubtree: 'Batch 7',
   revive: 'the revive',
   sweep: 'Batch 7',
   createGraph: 'Batch 8',
   dropGraph: 'Batch 8',
+  dropGraphs: 'the cross-graph move',
   danglingRefs: 'Batch 9',
   buildReverses: 'the write profile, item 5',
   observeChanges: 'the cheaper flush',
@@ -68,7 +70,7 @@ export const BUILT_BY: Readonly<Record<Exclude<keyof Engine, 'schema'>, string>>
 };
 
 /** The operations that a batch has built. */
-export const BUILT: ReadonlySet<keyof typeof BUILT_BY> = new Set(['createNode', 'addPair', 'removePair', 'clearField', 'values', 'first', 'subjectsOf', 'firstSubjectOf', 'countSubjectsOf', 'removeNode', 'build', 'idsOfKind', 'record', 'items', 'placeOf', 'insertItem', 'moveItem', 'removeItem', 'tombstone', 'tombstoneSubtree', 'revive', 'sweep', 'createGraph', 'dropGraph', 'graphOf', 'danglingRefs', 'exists', 'size', 'buildReverses', 'observeChanges']);
+export const BUILT: ReadonlySet<keyof typeof BUILT_BY> = new Set(['createNode', 'addPair', 'removePair', 'clearField', 'values', 'first', 'subjectsOf', 'firstSubjectOf', 'countSubjectsOf', 'removeNode', 'build', 'idsOfKind', 'record', 'items', 'placeOf', 'insertItem', 'moveItem', 'removeItem', 'moveToGraph', 'tombstone', 'tombstoneSubtree', 'revive', 'sweep', 'createGraph', 'dropGraph', 'dropGraphs', 'graphOf', 'danglingRefs', 'exists', 'size', 'buildReverses', 'observeChanges']);
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const unbuilt = (operation: keyof typeof BUILT_BY) => (..._args: any[]): never => { throw new NotBuiltError(operation, BUILT_BY[operation]); };
@@ -126,7 +128,7 @@ export function inspectEngine(engine: Engine): { reversesBuilt(): string[]; wait
 }
 
 /** The operations of Batches 4 to 9, over one registry. */
-function built(schema: Schema, registry: Registry, notify: (graph: GraphName, id: Id | undefined) => void): Pick<Engine, 'createNode' | 'addPair' | 'removePair' | 'removeNode' | 'clearField' | 'build' | 'buildReverses' | 'values' | 'first' | 'subjectsOf' | 'firstSubjectOf' | 'countSubjectsOf' | 'idsOfKind' | 'record' | 'exists' | 'size' | 'items' | 'placeOf' | 'insertItem' | 'moveItem' | 'removeItem' | 'tombstone' | 'tombstoneSubtree' | 'revive' | 'sweep' | 'createGraph' | 'dropGraph' | 'graphOf' | 'danglingRefs'> {
+function built(schema: Schema, registry: Registry, notify: (graph: GraphName, id: Id | undefined) => void): Pick<Engine, 'createNode' | 'addPair' | 'removePair' | 'removeNode' | 'clearField' | 'build' | 'buildReverses' | 'values' | 'first' | 'subjectsOf' | 'firstSubjectOf' | 'countSubjectsOf' | 'idsOfKind' | 'record' | 'exists' | 'size' | 'items' | 'placeOf' | 'insertItem' | 'moveItem' | 'removeItem' | 'moveToGraph' | 'tombstone' | 'tombstoneSubtree' | 'revive' | 'sweep' | 'createGraph' | 'dropGraph' | 'dropGraphs' | 'graphOf' | 'danglingRefs'> {
   const kinds = new Map(schema.kinds.map((k) => [k.name, { def: k, fields: new Map(k.fields.map((f) => [f.name, f])) }]));
   const fieldOf = (rec: Rec, name: string): FieldDef | undefined => kinds.get(rec.kind)!.fields.get(name);
 
@@ -439,6 +441,38 @@ function built(schema: Schema, registry: Registry, notify: (graph: GraphName, id
     changed(rec);
   };
 
+  /**
+   * The drop of one graph or of several at once. The check reads across graphs, by a scan of the forward sides of the records of the graphs that remain, so that graphs
+   * that point into each other (two content graphs that link by id both ways) go together; the buckets of a reverse are built on first use, and a drop is rare, so it
+   * does not build the reverse of every field to ask. Nothing changes before it ends.
+   */
+  const dropGraphs = (graphs: readonly GraphName[]): void => {
+    const going = new Set(graphs);
+    for (const graph of going) if (!registry.hasGraph(graph)) throw new Refused(`no graph ${graph}`);
+    for (const rec of registry.records()) {
+      if (going.has(rec.graph)) continue;
+      for (const [name, values] of rec.fields) {
+        if (fieldOf(rec, name)!.storage === 'literal') continue;
+        for (const v of values) {
+          const target = registry.byId(v as Id);
+          if (target !== undefined && going.has(target.graph)) throw new Refused(`${rec.id} in ${rec.graph} points into ${target.graph} through ${name}`);
+        }
+      }
+    }
+    // The pairs that go out of the graphs leave the buckets they sit in (on a record that remains, or in the waiting map); the
+    // records go with their own buckets, whose subjects are all in the graphs that go (a subject of another graph would have been a pair
+    // into them). The tree is inside a graph, so no record of another graph is beneath one that goes.
+    for (const graph of going) {
+      for (const rec of registry.recordsIn(graph)) {
+        for (const [name, values] of rec.fields) {
+          if (fieldOf(rec, name)!.storage === 'literal' || !registry.isReverseBuilt(name)) continue;
+          for (const v of values) registry.removeFromBucket(v as Id, name, rec.id);
+        }
+      }
+    }
+    for (const graph of going) { registry.removeGraph(graph); notify(graph, undefined); }
+  };
+
   /** The tombstone of a node: the checks in their order (the role, the record, the marker of the kind), then nothing more when it is one already. */
   const tombstone = (graph: GraphName, id: Id, at: string): void => {
     const marker = markerOf();
@@ -740,34 +774,41 @@ function built(schema: Schema, registry: Registry, notify: (graph: GraphName, id
       if (!detach(rec, field, item)) throw new Refused(`${item} is not in ${name} of ${host}`);
     },
 
+    moveToGraph(id, toGraph) {
+      const top = registry.byId(id);
+      if (top === undefined) throw new Refused(`no node ${id}`);
+      if (!registry.hasGraph(toGraph)) throw new Refused(`no graph ${toGraph}`);
+      if (top.graph === toGraph) return [];
+      if (ownerOfId(id) !== undefined) throw new Refused(`${id} is an embedded node and moves with its owner`);
+      if (top.under !== undefined) throw new Refused(`${id} is beneath ${top.under.id} and moves only as a root`);
+      const containment = schema.roles.containment;
+      if (containment !== undefined && reverseOf(containment)) { // the reverse is built by this read when it is not
+        for (const subject of registry.bucket(id, containment) ?? []) throw new Refused(`${id} is listed in the ${containment} of ${subject}`);
+      }
+      // The subtree, by an explicit stack and a visited set; the top first, then each record's beneath in turn. The tree is inside one graph.
+      const members: Rec[] = [];
+      const seen = new Set<Rec>([top]);
+      for (const stack = [top]; stack.length > 0; ) {
+        const rec = stack.pop()!;
+        members.push(rec);
+        for (const below of rec.beneath) if (!seen.has(below)) { seen.add(below); stack.push(below); }
+      }
+      const from = top.graph;
+      for (const rec of members) registry.rehome(rec, toGraph);
+      for (const rec of members) { notify(from, rec.id); notify(toGraph, rec.id); }
+      return members.map((rec) => rec.id);
+    },
+
     tombstone,
     tombstoneSubtree,
     revive,
     sweep,
 
     dropGraph(graph) {
-      if (!registry.hasGraph(graph)) throw new Refused(`no graph ${graph}`);
-      // The check reads across graphs, by a scan of the forward sides of the records of the other graphs: the buckets of a reverse are
-      // built on first use, and a drop is rare, so it does not build the reverse of every field to ask. Nothing changes before it ends.
-      for (const rec of registry.records()) {
-        if (rec.graph === graph) continue;
-        for (const [name, values] of rec.fields) {
-          if (fieldOf(rec, name)!.storage === 'literal') continue;
-          for (const v of values) if (registry.get(graph, v as Id) !== undefined) throw new Refused(`${rec.id} in ${rec.graph} points into ${graph} through ${name}`);
-        }
-      }
-      // The pairs that go out of the graph leave the buckets they sit in (on a record that remains, or in the waiting map); the
-      // records go with their own buckets, whose subjects are all in the graph (a subject of another graph would have been a pair
-      // into it). The tree is inside a graph, so no record of another graph is beneath one that goes.
-      for (const rec of registry.recordsIn(graph)) {
-        for (const [name, values] of rec.fields) {
-          if (fieldOf(rec, name)!.storage === 'literal' || !registry.isReverseBuilt(name)) continue;
-          for (const v of values) registry.removeFromBucket(v as Id, name, rec.id);
-        }
-      }
-      registry.removeGraph(graph);
-      notify(graph, undefined);
+      dropGraphs([graph]);
     },
+
+    dropGraphs,
 
     createGraph(graph) {
       if (!isGraphName(graph)) throw new Refused(`${JSON.stringify(graph)} is not a graph name`);

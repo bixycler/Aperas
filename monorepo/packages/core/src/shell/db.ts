@@ -57,6 +57,8 @@ export interface Db {
   readonly write: WriteLayer;
   /** The graphs written through `write` since the caller last took one out: the service flushes a graph that is here and takes it out when its files are written. A load changes none. */
   readonly changed: Set<GraphName>;
+  /** The graphs among `changed` that received a node moved out of another graph (`write.moveToGraph`): a flush writes these first, so that a crash between the files leaves the moved record in both and in none missing. Taken out when the graph's files are written. */
+  readonly receiving: Set<GraphName>;
   /** The callbacks told, as each write is made, the id of every node the write named (the write layer's `watch`, whether or not a recording is open). A holder of derived state (the link status of the service) adds its own and settles what it was told when the operation ends; a callback must only note the id. */
   readonly watchers: Array<(id: Id) => void>;
   /** The graph the operation running now was scoped to by its caller (the route of the HTTP API names one): a path without a graph means that graph's path and not the default graph's. Unset, a path means the default graph, as the command line has it. Only `withPathGraph` sets it.
@@ -80,10 +82,11 @@ function handle(engine: Engine, settings: readonly GraphSettings[], configPath?:
   if (threadsGraph === undefined || viewsGraph === undefined) throw new Error('the settings of the graphs name no threads graph or no views graph');
   const maps = createLookups(engine, graphs, [defaultGraph]); // the paths of the default graph are the shared namespace; every other graph (a content mirror, the threads graph) has one of its own
   const changed = new Set<GraphName>();
-  const touch = (graph: GraphName | undefined): void => { if (graph === undefined) for (const g of graphs) changed.add(g); else changed.add(graph); };
+  const receiving = new Set<GraphName>();
+  const touch = (graph: GraphName | undefined, receives?: boolean): void => { if (graph === undefined) for (const g of graphs) changed.add(g); else { changed.add(graph); if (receives) receiving.add(graph); } };
   const anchors = createAnchorIndex(engine, graphs);
   const watchers: Array<(id: Id) => void> = [];
-  return { engine, maps, anchors, mapping, settings, graphs, mirrors, defaultGraph, threadsGraph, viewsGraph, ...(configPath === undefined ? {} : { configPath }), write: createWriteLayer(engine, maps, touch, graphs, defaultGraph, viewsGraph, (id) => { anchors.mark(id); for (const w of watchers) w(id); }), changed, watchers, scope: {} };
+  return { engine, maps, anchors, mapping, settings, graphs, mirrors, defaultGraph, threadsGraph, viewsGraph, ...(configPath === undefined ? {} : { configPath }), write: createWriteLayer(engine, maps, touch, graphs, defaultGraph, viewsGraph, (id) => { anchors.mark(id); for (const w of watchers) w(id); }), changed, receiving, watchers, scope: {} };
 }
 
 /** What `openDb` gives besides the handle. */
@@ -161,7 +164,7 @@ export function openDb(root: string, settings: readonly GraphSettings[] = defaul
 /**
  * Frees a handle that is replaced (the service's reload builds a new one and lets go of the old): drops its graphs through the engine, so that the records of the old
  * graphs are released and no read of the old handle can answer from them. The engine drops a graph only if no pair from the graphs that remain points into it, so the graphs
- * go in an order that satisfies that: each round drops the graphs that can go, starting with the views and the later graphs of the mapping, until a round drops none. A graph
+ * go in an order that satisfies that: each round drops the graphs that can go, starting with the views and the later graphs of the mapping, until a round drops none. Graphs that only point into one another (two content graphs that link both ways) go together at the end. A graph
  * the engine still refuses is kept. Gives the graphs dropped, in the order they were dropped. The handle is not to be used after.
  */
 export function closeDb(db: Db): GraphName[] {
@@ -175,6 +178,11 @@ export function closeDb(db: Db): GraphName[] {
       dropped.push(graph);
       progress = true;
     }
+  }
+  // What is left points into itself in a ring (two content graphs that link to each other by id): nothing outside it points in, so the engine drops it together.
+  const ring = remaining();
+  if (ring.length > 0) {
+    try { engine.dropGraphs(ring); dropped.push(...ring); } catch { /* kept */ }
   }
   return dropped;
 }

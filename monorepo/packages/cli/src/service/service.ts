@@ -268,10 +268,15 @@ export function main(): void {
       const shown = opened.load.dangling.slice(0, 10).join(', ');
       logService(`[ApeironNgn service] WARNING: ${opened.load.dangling.length} id(s) referenced and never defined: ${shown}${opened.load.dangling.length > 10 ? ', …' : ''}`);
     }
+    // A container entry the load dropped for an id recorded in another graph (a move across graphs cut by a crash after the receiver's file of containers) is still in its file: the graph is written at the next flush, which clears it.
+    for (const graph of opened.load.stale) opened.db.changed.add(graph);
     const refusal = loadRefusal(opened.load);
-    if (refusal === undefined) return;
-    logService(`[ApeironNgn service] START-ANYWAY: ${refusal}`);
+    if (refusal === undefined && opened.load.resolved.length === 0) return;
+    if (opened.load.resolved.length > 0) logService(`[ApeironNgn service] START-ANYWAY: ${opened.load.resolved.length} id(s) carried by more than one document, each settled by the parent rule: ${opened.load.resolved.map((r) => `${r.id} (kept in ${r.kept}, dropped in ${r.dropped.join(', ')})`).join('; ')}`);
+    if (refusal !== undefined) logService(`[ApeironNgn service] START-ANYWAY: ${refusal}`);
     for (const path of saveSkipped(opened)) logService(`[ApeironNgn service] The documents the load skipped are copied to ${path}.`);
+    // A copy the parent rule dropped is still in its file: the graph of that file is written at the next flush, so that no start after meets the repeated id again (the side file holds the copy).
+    for (const r of opened.load.resolved) for (const file of r.dropped) for (const m of opened.db.mapping) if (resolve(contentDir, m.file) === file) opened.db.changed.add(m.graph);
   }
 
   /** Copies the raw documents the load skipped to a side file next to their file; a file already copied with the same documents is not copied again. Gives the paths written. */
@@ -290,7 +295,7 @@ export function main(): void {
     return written;
   }
 
-  const opened = timedPass('load', () => openDb(contentDir, settings, project.configPath), 'start');
+  const opened = timedPass('load', () => openDb(contentDir, settings, project.configPath, { keepByParent: startAnyway }), 'start');
   let store: Db = opened.db;
   /** The link status (`core/src/shell/linkStatus.ts`): the broken links of every graph, node by node, kept current by the writes and brought in step with the files at a start and a reload. Made by the first gate, in `startupSweep`. */
   let linkStatus: LinkStatus | undefined;
@@ -443,6 +448,7 @@ export function main(): void {
     stamps.set(graph, written);
     perf.flushed(graph, performance.now() - began, bytes);
     store.changed.delete(graph);
+    store.receiving.delete(graph);
     conflicts.set(graph, null);
   }
 
@@ -452,6 +458,8 @@ export function main(): void {
    *  mutation stays pending in memory (the graph still written) for the caller to resolve and retry. */
   function flushGraph(graph: GraphName): void {
     if (!store.changed.has(graph)) return;
+    // A graph that received a node moved out of another is written before any other (a crash between the files then leaves the record in both and never in none); when its write is refused, nothing else is written, since this graph may be the one the record left.
+    if (!store.receiving.has(graph)) for (const receiver of [...store.receiving]) flushGraph(receiver);
     const bad = divergedFiles(mirrorFilesOf(store, contentDir, graph), stamps.get(graph) ?? {});
     if (bad.length > 0) {
       // A file is named relative to the directory of its graph; a project graph (the threads graph, the views graph) and one of several content mirrors are named by their id too, since the name of a kind file alone is no place.
@@ -655,7 +663,7 @@ export function main(): void {
     }
     next?.afterFlush?.();
     // What is on disk is read after the flush; with `discard` it is read before the pending changes are given up, so that a load that cannot be accepted leaves them.
-    const result = timedPass('load', () => openDb(contentDir, targetSettings, target.configPath), next === undefined ? 'reload' : 'rebuild');
+    const result = timedPass('load', () => openDb(contentDir, targetSettings, target.configPath, { keepByParent: anyway }), next === undefined ? 'reload' : 'rebuild');
     const refusal = loadRefusal(result.load);
     if (refusal !== undefined && !anyway) {
       closeDb(result.db);

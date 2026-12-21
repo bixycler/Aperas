@@ -109,10 +109,16 @@ function placeUnder(db: Db, host: string, child: string, at?: number): void {
   const graph = graphOfId(db, host);
   if (graph === undefined) throw new Error(`ApeironNgn: '${host}' does not exist — can't place '${child}' under it.`);
   const left = placesOf(db, child);
+  const from = graphOfId(db, child);
   for (const place of left) db.write.removeItem(place.graph, place.host, CONTAINMENT, child);
+  // A host in another graph than the child's: the child and everything beneath it (and what they embed) move to the host's graph first, records and all, so that the
+  // host's graph holds the record and the container of the moved top block is read in it. A refused insert moves it back before the places it left are restored.
+  const moved = from !== undefined && from !== graph;
+  if (moved) db.write.moveToGraph(child, graph);
   try {
     db.write.insertItem(graph, host, CONTAINMENT, child, at);
   } catch (error) {
+    if (moved) db.write.moveToGraph(child, from);
     for (const place of [...left].sort((a, b) => a.index - b.index)) db.write.insertItem(place.graph, place.host, CONTAINMENT, child, place.index);
     // The engine refuses a node under itself or under its own descendant (a cycle in the lists); the refusal names the cause in the shell's words.
     if (error instanceof Error && error.name === 'Refused' && /closes a cycle|its own/.test(error.message)) {

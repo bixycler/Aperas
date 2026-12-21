@@ -29,6 +29,28 @@ Changes to the service, the client and the skills. There is no migration step an
 - **The skills are 4.15.0.** They tell an address from a path on disk side by side, and describe a project
   with several graphs: the pair `<apeiron>` and `<artifacts>` of each graph, `--graph <id>`, `default`, an
   explicit threads graph, and one `git add` for each graph written.
+- **A move of a block to another graph carries its record.** `aperas insert <block> --after <anchor>` with an
+  anchor in another graph than the block's used to leave the record in the source graph's `BlockNode.jsonld` and
+  write only its id into the target's list, so the target graph could not be read alone. The block and everything
+  beneath it and embedded in it now move to the graph of the new host with their ids: the record is in the
+  target's file and gone from the source's, links by id into them still resolve, and the moved top block has the
+  new host as its `parent`.
+- **`--start-anyway` settles an id carried by two documents by the `parent`.** A flush writes the graph that
+  receives a moved block before the graph that gives it, so a crash between the two writes leaves the record in
+  both files and the start refuses that mirror. With `aperas service start --start-anyway` (and `aperas reload
+  --start-anyway`) the load now keeps the copy whose `parent` names a container that lists it, and where several
+  copies fit it keeps the one in the file modified last, which is the graph that received the record. The other
+  copy goes to the side file (`<file>.rejected-<stamp>.json`), and the next flush rewrites its file without it.
+  The file time chooses for the top block of the moved subtree only: every block beneath it is kept from the same
+  graph as its top block, so a subtree is never split between two graphs. When the time chose, the start warns,
+  naming the id: if the kept copy is in the graph the block was moved out of, the move is undone (a tool that
+  rewrote the time of the source's file after the crash does this), and the copy that was dropped is in the side file.
+  A repeated id where no copy fits, or where the files cannot be told apart, stays rejected on every copy, and so
+  does every repeated id without the option.
+- **A start no longer warns again and again of a move a crash cut early.** When the crash left the receiver's file
+  of containers written and its file of blocks not, the receiver lists an id it holds no record of; the load drops
+  the entry with a warning and leaves the id where it was. The load now marks that graph as changed, so the next
+  flush rewrites its file without the entry and the warning does not return at the next start.
 
 ## 0.5.1 - 2026-12-17
 

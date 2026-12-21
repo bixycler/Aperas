@@ -278,6 +278,30 @@ export class Oracle implements Engine {
     this.pairs = this.pairs.filter((p) => p !== pair);
   }
 
+  moveToGraph(id: Id, toGraph: GraphName): Id[] {
+    const top = this.nodes.find((n) => n.id === id);
+    if (top === undefined) throw new Refused(`no node ${id}`);
+    if (!this.graphs.has(toGraph)) throw new Refused(`no graph ${toGraph}`);
+    if (top.graph === toGraph) return [];
+    if (oracleOwnerOfId(id) !== undefined) throw new Refused(`${id} is an embedded node and moves with its owner`);
+    const containment = this.schema.roles.containment;
+    const listed = this.pairs.find((p) => p.field === containment && p.value === id);
+    if (listed !== undefined) throw new Refused(`${id} is listed in the ${containment} of ${listed.subject}`);
+    const members: Id[] = [id];
+    for (let i = 0; i < members.length; i++) {
+      const node = this.node(top.graph, members[i]!);
+      if (node === undefined) continue;
+      for (const p of this.pairs) {
+        if (p.graph !== top.graph || p.subject !== members[i] || members.includes(p.value as Id)) continue;
+        const def = this.field(node.kind, p.field);
+        if ((def?.storage === 'embed' || p.field === containment) && this.node(top.graph, p.value as Id) !== undefined) members.push(p.value as Id);
+      }
+    }
+    this.nodes = this.nodes.map((n) => (n.graph === top.graph && members.includes(n.id) ? { ...n, graph: toGraph } : n));
+    this.pairs = this.pairs.map((p) => (p.graph === top.graph && members.includes(p.subject) ? { ...p, graph: toGraph } : p));
+    return members;
+  }
+
   /** Put `pair` at place `at` of a list whose other pairs are `list`, in the array of pairs. */
   private splice(list: readonly PairRow[], at: number, pair: PairRow): void {
     const before = at < list.length ? this.pairs.indexOf(list[at]!) : list.length > 0 ? this.pairs.indexOf(list[list.length - 1]!) + 1 : this.pairs.length;
@@ -407,13 +431,18 @@ export class Oracle implements Engine {
   }
 
   dropGraph(graph: GraphName): void {
-    this.mustHaveGraph(graph);
-    const inside = new Set(this.nodes.filter((n) => n.graph === graph).map((n) => n.id));
-    const pointing = this.pairs.find((p) => p.graph !== graph && inside.has(p.value as Id) && this.fieldOf(p)?.storage !== 'literal');
-    if (pointing !== undefined) throw new Refused(`${pointing.subject} in ${pointing.graph} points into ${graph} through ${pointing.field}`);
-    this.nodes = this.nodes.filter((n) => n.graph !== graph);
-    this.pairs = this.pairs.filter((p) => p.graph !== graph);
-    this.graphs.delete(graph);
+    this.dropGraphs([graph]);
+  }
+
+  dropGraphs(graphs: readonly GraphName[]): void {
+    for (const graph of graphs) this.mustHaveGraph(graph);
+    const going = new Set(graphs);
+    const inside = new Map(this.nodes.filter((n) => going.has(n.graph)).map((n) => [n.id, n.graph]));
+    const pointing = this.pairs.find((p) => !going.has(p.graph) && inside.has(p.value as Id) && this.fieldOf(p)?.storage !== 'literal');
+    if (pointing !== undefined) throw new Refused(`${pointing.subject} in ${pointing.graph} points into ${inside.get(pointing.value as Id)} through ${pointing.field}`);
+    this.nodes = this.nodes.filter((n) => !going.has(n.graph));
+    this.pairs = this.pairs.filter((p) => !going.has(p.graph));
+    for (const graph of going) this.graphs.delete(graph);
   }
 
   private fieldOf(pair: PairRow): FieldDef | undefined {

@@ -35,6 +35,8 @@ export interface WriteLayer {
   moveItem(graph: GraphName, host: Id, field: string, item: Id, to: number): void;
   /** Take an item out of an ordered field; the item is detached and not deleted. No map is keyed by a list. */
   removeItem(graph: GraphName, host: Id, field: string, item: Id): void;
+  /** Move a node and its subtree to another graph (`Engine.moveToGraph`) and tell the maps; both graphs are written, the target as the one that receives, so that a flush writes it first. Gives the ids moved. */
+  moveToGraph(id: Id, toGraph: GraphName): Id[];
   /** Tombstone a node and tell the maps. */
   tombstone(graph: GraphName, id: Id, at: string): void;
   /** Tombstone a node and its subtree over containment, and tell the maps of each member by id. */
@@ -81,7 +83,7 @@ function subtreeIds(engine: Engine, graph: GraphName, id: Id): Id[] {
 }
 
 /** Which graphs a write changed: one graph, or `undefined` for every graph. */
-export type Touch = (graph: GraphName | undefined) => void;
+export type Touch = (graph: GraphName | undefined, receiving?: boolean) => void;
 
 /** The write layer over an engine and its maps; `touch` is told the graphs each write changed. `graphs` are the graphs of the mapping, which `guard` looks through for the container of a node it takes out; `defaultGraph` is the graph a profile and an
  *  artifact or a folder with no graph given take, and `viewsGraph` the graph of the views. */
@@ -217,6 +219,16 @@ export function createWriteLayer(engine: Engine, maps: Lookups, touch: Touch = (
       touch(graph);
       touchItem(item);
       maps.listChanged(item);
+    },
+    moveToGraph(id, toGraph) {
+      const from = engine.graphOf(id);
+      named(id, 'change');
+      const moved = engine.moveToGraph(id, toGraph);
+      if (moved.length === 0 || from === undefined) return moved;
+      touch(toGraph, true); // the graph that receives is written before the graph that gives
+      touch(from);
+      for (const member of moved) { named(member, 'change'); maps.built(toGraph, member); }
+      return moved;
     },
     tombstone(graph, id, at) {
       named(id, 'remove');

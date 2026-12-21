@@ -5,7 +5,9 @@
 //     is accepted, and an embedded `Link` or `StringProp` is built as a node of its own, with the id it carries and the graph of its
 //     owner; its id is the value of the owner's embed field.
 //   - A repeated `@id`, at the top or embedded, across all the files together: every document that carries it is rejected, none is kept,
-//     the id is reported, and the load goes on.
+//     the id is reported, and the load goes on. With `keepByParent` (the start-anyway option) an id carried by documents that each stand for it
+//     at the top is settled first (`settleRepeats`): the copy whose `parent` names a container that lists it is kept and the others are dropped
+//     and reported as `resolved`; no copy that fits, or several that fit and cannot be told apart, leaves the id rejected on every copy. A repeated id beneath a repeated id follows its top block's graph.
 //   - `parent` and `children` are the file's two statements of one containment. `parent` wins: a node is put at the end of the `children`
 //     of the container its `parent` names, and its entry in any other container is dropped, each with a warning that names both. A `parent`
 //     that names no document that can hold the node leaves it with no container, and the id is returned among the dangling ones. A node
@@ -17,7 +19,7 @@
 //     with them is the service's (design/core.md, "The service lifecycle").
 // A file that is absent is not an error (a fresh checkout has no `.state/`). A file that is not a JSON array stops the load: dumping
 // over it afterwards would lose what it holds.
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { compareIds } from '@aperas/core/apeironNgn/order';
 import { DEFAULT_GRAPH, type BuildRecord, type Engine, type FieldInput, type GraphName, type Id, type Value } from '@aperas/core/apeironNgn/interface';
@@ -48,6 +50,13 @@ export interface RejectedId {
   readonly files: readonly string[];
 }
 
+/** An id carried by several documents that the load settled by the parent rule: the copy kept stands in `kept`, a copy dropped in each of `dropped` (a document of a file; the copy is the raw document of that file, for the side file). */
+export interface ResolvedId {
+  readonly id: Id;
+  readonly kept: string;
+  readonly dropped: readonly string[];
+}
+
 export interface LoadResult {
   /** The graphs the mapping names. */
   readonly graphs: readonly GraphName[];
@@ -55,6 +64,10 @@ export interface LoadResult {
   readonly documents: number;
   readonly embedded: number;
   readonly rejected: readonly RejectedId[];
+  /** The repeated ids the parent rule settled (only with `keepByParent`): the copy kept and the files whose copy was dropped. */
+  readonly resolved: readonly ResolvedId[];
+  /** The graphs whose container listed an id that is recorded in another graph (the entry is dropped): the graphs to write again, so that the entry is not met at the next start. */
+  readonly stale: readonly GraphName[];
   readonly warnings: readonly string[];
   readonly errors: readonly LoadProblem[];
   /** The ids referenced and never defined, sorted by code point: the engine's, and the `parent` that names no document. */
@@ -92,6 +105,8 @@ interface Source {
   readonly doc: Json;
   readonly id: Id;
   readonly kind: string;
+  /** When the file was last modified, in ms: the one fact the parent rule reads of a file. */
+  readonly mtimeMs: number;
 }
 
 /** Every `@id` a value carries, the value's own and those of the entries nested in it, with repeats. */
@@ -113,6 +128,8 @@ export interface DocumentOrigin {
 /** The options of a load. `transform` is given each document as the file holds it, before anything else reads it, and gives the document to build (the same one, or a changed copy): the one raw read of `aperas migrate`, which takes a stored `path` out in memory. The default load has none and is strict. */
 export interface LoadOptions {
   readonly transform?: (doc: Record<string, unknown>, origin: DocumentOrigin) => Record<string, unknown>;
+  /** The parent rule for a repeated id (the option `--start-anyway`; design/core.md, "A repeated `@id` at load"). Off, every document that carries a repeated id is rejected. */
+  readonly keepByParent?: boolean;
 }
 
 /** Reads the files of a mapping into the engine. */
@@ -130,6 +147,7 @@ export function loadMirror(engine: Engine, root: string, mapping: MirrorMapping,
     let parsed: unknown;
     try { parsed = JSON.parse(readFileSync(path, 'utf8')); } catch (e) { throw new MirrorFileError(path, `not JSON (${(e as Error).message})`); }
     if (!Array.isArray(parsed)) throw new MirrorFileError(path, 'not a JSON array');
+    const mtimeMs = statSync(path).mtimeMs;
     parsed.forEach((doc, index) => {
       if (!isObject(doc) || typeof doc['@id'] !== 'string' || typeof doc['@type'] !== 'string') {
         errors.push({ subject: path, class: 'Refused', message: `the document at position ${index} has no @id and @type as strings` });
@@ -137,13 +155,19 @@ export function loadMirror(engine: Engine, root: string, mapping: MirrorMapping,
       }
       if (doc['@type'] !== fileKind) warnings.push(`${doc['@id']} is of the type ${doc['@type']} and stands in the file of ${fileKind} (${path})`);
       const built = options.transform === undefined ? doc : options.transform(doc, { graph, kind: fileKind, file: path });
-      sources.push({ graph, file: path, fileKind, doc: built, id: doc['@id'], kind: doc['@type'] });
+      sources.push({ graph, file: path, fileKind, doc: built, id: doc['@id'], kind: doc['@type'], mtimeMs });
     });
   }
 
-  // 2. A repeated @id, top-level or embedded, across all the files: every document that carries it is rejected.
+  // 2. A repeated @id, top-level or embedded, across all the files: with the option the parent rule settles the ids it can first; every document that still carries a repeated id is rejected.
+  const containment = engine.schema.roles.containment;
+  const derived = containment === undefined ? undefined : engine.schema.kinds.flatMap((k) => k.fields).find((f) => f.name === containment)?.reverse;
+  const droppedAt = new Set<number>();
+  const resolved: ResolvedId[] = [];
+  if (options.keepByParent === true && containment !== undefined && derived !== undefined) settleRepeats(engine, containment, derived, sources, droppedAt, resolved, warnings);
   const carriers = new Map<Id, { count: number; at: Set<number> }>();
   sources.forEach((s, index) => {
+    if (droppedAt.has(index)) return;
     const ids: string[] = [];
     idsIn(s.doc, ids);
     for (const id of ids) {
@@ -162,15 +186,14 @@ export function loadMirror(engine: Engine, root: string, mapping: MirrorMapping,
     rejected.push({ id, files });
     warnings.push(`the id ${id} is carried ${count} times (${[...at].map((index) => `${sources[index]!.id} in ${sources[index]!.file}`).join('; ')}): every document that carries it is rejected`);
   }
-  const live = sources.filter((_, index) => !rejectedAt.has(index));
+  const live = sources.filter((_, index) => !rejectedAt.has(index) && !droppedAt.has(index));
 
   // 3. Containment: the final `children` of each container, with `parent` winning.
-  const containment = engine.schema.roles.containment;
-  const derived = containment === undefined ? undefined : engine.schema.kinds.flatMap((k) => k.fields).find((f) => f.name === containment)?.reverse;
   const children = new Map<Id, Id[]>();
   const unplaced: Id[] = [];
+  const staleIn = new Set<GraphName>();
   if (containment !== undefined && derived !== undefined) {
-    resolveContainment(engine, containment, derived, live, children, warnings, unplaced);
+    resolveContainment(engine, containment, derived, live, children, warnings, unplaced, staleIn);
   }
 
   // 4. The graphs, then the documents.
@@ -214,7 +237,95 @@ export function loadMirror(engine: Engine, root: string, mapping: MirrorMapping,
   // 5. The ids referenced and never defined.
   const dangling = new Set<Id>(unplaced);
   for (const graph of graphs) for (const id of engine.danglingRefs(graph)) dangling.add(id);
-  return { graphs, documents, embedded, rejected, warnings, errors, dangling: [...dangling].sort(compareIds) };
+  return { graphs, documents, embedded, rejected, resolved, stale: [...staleIn], warnings, errors, dangling: [...dangling].sort(compareIds) };
+}
+
+/**
+ * The parent rule for an id that several documents carry at the top (the option `--start-anyway`): of the copies, the one whose `parent` names a container that lists the id is kept and the others are dropped
+ * (`droppedAt`, with a `resolved` entry for each id and one warning for each top block). A container is looked for in the file of the copy first, as the copies of a moved subtree are each in the file of their own graph.
+ * Several copies that fit (a move across graphs that a crash cut between the two writes leaves the record under a container in each file) are told apart by the file: the one modified last is the graph a flush
+ * writes first, the one that receives, so its copy is kept; copies that fit and are of files modified at one time, or no copy that fits, leave the id to the strict rule.
+ * A repeated id whose copies all name one repeated id as their `parent` is a descendant of that block, not a top block: it is kept from the graph of the copy kept for its parent, and its own `parent` and the time of its files
+ * are never read (its copies are equal, so they say nothing, and a subtree is not split between two graphs); a descendant of a block the rule left to the strict rule is left to it too.
+ * An id that is also carried embedded (a document that carries it but does not stand for it) is left to the strict rule too, which decides it once the owner it sits in is dropped or not.
+ */
+function settleRepeats(engine: Engine, containment: string, derived: string, sources: readonly Source[], droppedAt: Set<number>, resolved: ResolvedId[], warnings: string[]): void {
+  const holds = new Set(engine.schema.kinds.filter((k) => k.fields.some((f) => f.name === containment && !f.derived)).map((k) => k.name));
+  const standing = new Map<Id, number[]>();
+  const counts = new Map<Id, number>();
+  sources.forEach((s, index) => {
+    const ids: string[] = [];
+    idsIn(s.doc, ids);
+    for (const id of ids) counts.set(id, (counts.get(id) ?? 0) + 1);
+    standing.set(s.id, [...(standing.get(s.id) ?? []), index]);
+  });
+  const lists = (container: Source, id: Id): boolean => Array.isArray(container.doc[containment]) && (container.doc[containment] as unknown[]).includes(id);
+  const fits = (index: number): boolean => {
+    const s = sources[index]!;
+    const claim = s.doc[derived];
+    if (typeof claim !== 'string') return false;
+    const containers = (standing.get(claim) ?? []).map((i) => sources[i]!).filter((c) => holds.has(c.kind));
+    const here = containers.filter((c) => c.file === s.file);
+    return (here.length > 0 ? here : containers).some((c) => lists(c, s.id));
+  };
+  const repeated = [...standing].filter(([id, at]) => at.length >= 2 && counts.get(id) === at.length).map(([id]) => id).sort(compareIds);
+  const isRepeated = new Set(repeated);
+  /** For each id settled, the graph of the copy kept, and the top block it belongs to. */
+  const keptGraph = new Map<Id, GraphName>();
+  const topOf = new Map<Id, Id>();
+  const tops: Array<{ id: Id; winner: number; gone: number[]; why: string; byTime: boolean }> = [];
+  const drop = (id: Id, winner: number, gone: number[]): void => {
+    for (const i of gone) droppedAt.add(i);
+    resolved.push({ id, kept: sources[winner]!.file, dropped: gone.map((i) => sources[i]!.file) });
+    keptGraph.set(id, sources[winner]!.graph);
+  };
+  const pending = new Set<Id>(repeated);
+  for (let progress = true; progress && pending.size > 0;) {
+    progress = false;
+    for (const id of repeated) {
+      if (!pending.has(id)) continue;
+      const at = standing.get(id)!;
+      const claims = new Set(at.map((i) => sources[i]!.doc[derived]));
+      const above = claims.size === 1 ? [...claims][0] : undefined;
+      if (typeof above === 'string' && isRepeated.has(above)) {
+        const graph = keptGraph.get(above);
+        if (graph === undefined) continue; // its parent is not settled (yet)
+        pending.delete(id);
+        progress = true;
+        const mine = at.filter((i) => sources[i]!.graph === graph);
+        if (mine.length !== 1) continue; // no one copy in that graph: the strict rule decides it
+        drop(id, mine[0]!, at.filter((i) => i !== mine[0]));
+        topOf.set(id, topOf.get(above) ?? above);
+        continue;
+      }
+      const fitting = at.filter(fits);
+      let winner: number | undefined;
+      let why = '';
+      let byTime = false;
+      if (fitting.length === 1) { winner = fitting[0]; why = `its parent ${sources[winner!]!.doc[derived]} lists it and no other copy has a parent that does`; }
+      else if (fitting.length > 1) {
+        const newest = Math.max(...fitting.map((i) => sources[i]!.mtimeMs));
+        const last = fitting.filter((i) => sources[i]!.mtimeMs === newest);
+        if (last.length === 1) { winner = last[0]; byTime = true; why = `its parent ${sources[winner!]!.doc[derived]} lists it, as the parent of the other copies does, and its file was modified last`; }
+      }
+      if (winner === undefined) { pending.delete(id); continue; }
+      pending.delete(id);
+      progress = true;
+      const gone = at.filter((i) => i !== winner);
+      drop(id, winner, gone);
+      topOf.set(id, id);
+      tops.push({ id, winner, gone, why, byTime });
+    }
+  }
+  for (const { id, winner, gone, why, byTime } of tops) {
+    const below = [...topOf].filter(([d, t]) => t === id && d !== id).length;
+    const files = gone.map((i) => sources[i]!.file).join(' and ');
+    warnings.push(
+      `the id ${id} is carried ${gone.length + 1} times: the copy in ${sources[winner]!.file} is kept (${why}); the copy in ${files} is dropped and copied to a side file` +
+        (below > 0 ? `; the ${below} block(s) beneath it are kept from the same file` : '') +
+        (byTime ? `. Both copies fit and the file time alone chose: if the kept copy is in the graph the block was moved out of, the move to the other graph is undone, and the dropped copy in the side file holds the moved block` : '')
+    );
+  }
 }
 
 /**
@@ -223,7 +334,7 @@ export function loadMirror(engine: Engine, root: string, mapping: MirrorMapping,
  * node only if it is that node's container: the entry in any other is dropped, and the node is appended to the container its `parent`
  * names if that one does not list it. Every change is a warning that names the node and both containers.
  */
-function resolveContainment(engine: Engine, containment: string, derived: string, live: readonly Source[], children: Map<Id, Id[]>, warnings: string[], unplaced: Id[]): void {
+function resolveContainment(engine: Engine, containment: string, derived: string, live: readonly Source[], children: Map<Id, Id[]>, warnings: string[], unplaced: Id[], staleIn: Set<GraphName>): void {
   const holds = new Set(engine.schema.kinds.filter((k) => k.fields.some((f) => f.name === containment && !f.derived)).map((k) => k.name));
   const byId = new Map(live.map((s) => [s.id, s]));
   const canHold = (id: Id): boolean => {
@@ -264,6 +375,10 @@ function resolveContainment(engine: Engine, containment: string, derived: string
     for (const item of list) {
       if (owner.get(item) !== container) {
         const to = owner.get(item);
+        // An entry for an id whose record is in another graph is the trace of a move across graphs that a crash cut: the graph of the container is written again at the next flush, which clears it.
+        const record = byId.get(item);
+        const holder = byId.get(container);
+        if (record !== undefined && holder !== undefined && record.graph !== holder.graph) staleIn.add(holder.graph);
         warnings.push(`${item} is listed in the ${containment} of ${container} but its ${derived} is ${to === null ? 'not a container' : (to ?? 'unstated')}: the entry is dropped`);
       } else if (kept.includes(item)) warnings.push(`${item} is listed twice in the ${containment} of ${container}: once is kept`);
       else kept.push(item);
@@ -296,7 +411,9 @@ export interface SkippedDocuments {
  * strings). A flush after such a load writes each file whole and removes them, so the service copies them to a side file first (design/packaging.md, the rule for a load that
  * rejects a document). Only the files that hold one are given; a file that is absent or unreadable holds none.
  */
-export function skippedDocuments(root: string, mapping: MirrorMapping, load: Pick<LoadResult, 'rejected' | 'errors'>): SkippedDocuments[] {
+export function skippedDocuments(root: string, mapping: MirrorMapping, load: Pick<LoadResult, 'rejected' | 'errors'> & Partial<Pick<LoadResult, 'resolved'>>): SkippedDocuments[] {
+  const droppedIn = new Map<string, Set<string>>();
+  for (const r of load.resolved ?? []) for (const file of r.dropped) droppedIn.set(file, (droppedIn.get(file) ?? new Set<string>()).add(r.id));
   const wanted = new Set<string>([...load.rejected.map((r) => r.id), ...load.errors.map((e) => e.subject)]);
   const found: SkippedDocuments[] = [];
   for (const { file } of mapping) {
@@ -310,7 +427,7 @@ export function skippedDocuments(root: string, mapping: MirrorMapping, load: Pic
       if (!isObject(doc) || typeof doc['@id'] !== 'string' || typeof doc['@type'] !== 'string') return malformed;
       const ids: string[] = [];
       idsIn(doc, ids);
-      return ids.some((id) => wanted.has(id));
+      return ids.some((id) => wanted.has(id)) || (droppedIn.get(path)?.has(doc['@id'] as string) ?? false);
     });
     if (documents.length > 0) found.push({ file: path, documents });
   }

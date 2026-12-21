@@ -7,4 +7,5 @@ export default defineSuite(import.meta.url, [
   '../caches/searchOff.test.ts',
   '../caches/linkStatus.test.ts',
   '../caches/crashFlush.test.ts',
+  '../caches/crashMove.test.ts',
 ], 25);

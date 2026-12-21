@@ -30,7 +30,7 @@ export async function main(): Promise<void> {
       usage: 'aperas reload [--discard] [--start-anyway]',
       flags: [
         { name: '--discard', description: "Resolve a flush conflict (disk diverged since this service last read it) by dropping the pending local mutation and taking disk's content as-is, instead of leaving the reload stuck." },
-        { name: '--start-anyway', description: "Accept a load that did not read the mirror in full (an id carried by more than one document, or a document the engine refused) and replace the graph in memory with what was read; the documents the load skipped are copied to a side file next to their file first. Without it such a reload is refused and the graph in memory is kept." },
+        { name: '--start-anyway', description: "Accept a load that did not read the mirror in full (an id carried by more than one document, or a document the engine refused) (an id carried by two documents is first settled by the parent rule, as for `aperas service start --start-anyway`) and replace the graph in memory with what was read; the documents the load skipped are copied to a side file next to their file first. Without it such a reload is refused and the graph in memory is kept." },
       ],
     });
     return;

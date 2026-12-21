@@ -1,12 +1,17 @@
 {
   "projectId": "aperas.prj",
   "name": "Aperas",
+  "threadSizeCap": 10000,
+  "perfLog": true,
   "graphs": [
     {
       "apeiron": "AperasKG/Apeiron",
       "artifacts": "AperasKG/artifacts"
+    },
+    {
+      "apeiron": "AperasKG/concepts/Apeiron",
+      "artifacts": "AperasKG/concepts/artifacts"
     }
   ],
-  "threadSizeCap": 10000,
-  "perfLog": true
+  "default": "kg.aperas.prj"
 }

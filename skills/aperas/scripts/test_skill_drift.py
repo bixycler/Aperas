@@ -2,6 +2,7 @@
 """Tests of skill_drift.py on a scratch skills tree: `python3 skills/aperas/scripts/test_skill_drift.py`."""
 
 import importlib.util
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -64,6 +65,64 @@ class ReferencesAreRead(unittest.TestCase):
         ref.write_text("## Mechanics\n\n" + PARA + "\n")
         _, bad = self.mod.status_findings(self.mod.find_skill_files(), [("id", "delta: ## v4.9 additions")])
         self.assertEqual(bad, ["aperas/references/mechanics: no `Status: **vN**` line"])
+
+
+class DefaultGraph(unittest.TestCase):
+    """`graph_dir_from_config` follows the `default` of `aperas.config.json`."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.mod = load(self.root)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def graph(self, name: str, gid: str | None = None) -> dict:
+        (self.root / name / "Apeiron").mkdir(parents=True)
+        if gid:
+            write(self.root / name / "Apeiron" / "aperas.graph.json", json.dumps({"graphId": gid}))
+        return {"apeiron": f"{name}/Apeiron", "artifacts": f"{name}/artifacts"}
+
+    def config(self, **fields) -> None:
+        write(self.root / "aperas.config.json", json.dumps(fields))
+
+    def test_default_names_the_second_graph(self):
+        first, second = self.graph("one", "first.prj"), self.graph("two", "second.prj")
+        self.config(graphs=[first, second], default="second.prj")
+        self.assertEqual(self.mod.graph_dir_from_config(self.root), (self.root / "two" / "Apeiron").resolve())
+
+    def test_default_names_the_first_graph(self):
+        first, second = self.graph("one", "first.prj"), self.graph("two", "second.prj")
+        self.config(graphs=[second, first], default="first.prj")
+        self.assertEqual(self.mod.graph_dir_from_config(self.root), (self.root / "one" / "Apeiron").resolve())
+
+    def test_one_graph_without_default(self):
+        self.config(graphs=[self.graph("one", "first.prj")])
+        self.assertEqual(self.mod.graph_dir_from_config(self.root), (self.root / "one" / "Apeiron").resolve())
+
+    def test_graph_without_id_file_is_tree(self):
+        self.config(graphs=[self.graph("one")], default="tree")
+        self.assertEqual(self.mod.graph_dir_from_config(self.root), (self.root / "one" / "Apeiron").resolve())
+
+    def test_several_graphs_without_default_stops_naming_the_field(self):
+        self.config(graphs=[self.graph("one", "first.prj"), self.graph("two", "second.prj")])
+        with self.assertRaises(SystemExit) as ctx:
+            self.mod.graph_dir_from_config(self.root)
+        self.assertIn("`default`", str(ctx.exception))
+
+    def test_default_naming_no_graph_stops(self):
+        self.config(graphs=[self.graph("one", "first.prj")], default="other.prj")
+        with self.assertRaises(SystemExit) as ctx:
+            self.mod.graph_dir_from_config(self.root)
+        self.assertIn("other.prj", str(ctx.exception))
+
+    def test_older_graph_form_still_works(self):
+        self.config(graph=self.graph("one", "first.prj"))
+        self.assertEqual(self.mod.graph_dir_from_config(self.root), (self.root / "one" / "Apeiron").resolve())
+
+    def test_no_config_gives_none(self):
+        self.assertIsNone(self.mod.graph_dir_from_config(self.root))
 
 
 if __name__ == "__main__":

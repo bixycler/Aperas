@@ -1,6 +1,6 @@
 # Aperas CLI Mechanics Reference
 
-Status: **v4.17.0** — On-demand reference manual for advanced graph mutations, AST parsing details, CLI syntax subtleties, and troubleshooting. Consulted by subagents when executing non-trivial graph operations.
+Status: **v4.20.0** — On-demand reference manual for advanced graph mutations, AST parsing details, CLI syntax subtleties, and troubleshooting. Consulted by subagents when executing non-trivial graph operations.
 
 ---
 
@@ -14,6 +14,7 @@ Status: **v4.17.0** — On-demand reference manual for advanced graph mutations,
 - [Inserting into Lists](#inserting-into-lists)
 - [Updating an Existing List Item (`aperas update <item-id>`)](#updating-an-existing-list-item-aperas-update-item-id)
 - [Updating a Heading (`--text-only`)](#updating-a-heading---text-only)
+- [Making the First Children of a Block That Has None](#making-the-first-children-of-a-block-that-has-none)
 - [Changing Block Types (`aperas retype`)](#changing-block-types-aperas-retype)
 - [Renaming Artifacts](#renaming-artifacts)
 - [Shell Quoting Gotcha](#shell-quoting-gotcha)
@@ -133,6 +134,41 @@ aperas insert <node-id> --after <anchor-id> < /dev/null
   echo "## Corrected Heading" | aperas update <heading-id> --text-only
   ```
   `--text-only` updates `.title` and `.text` while leaving child blocks completely untouched.
+
+---
+
+## Making the First Children of a Block That Has None
+`aperas update <id> --text-only` is the one call that gives a block with no children its first ones, because `insert` needs a sibling to anchor on and an empty block has none. It is the overflow that the warning under *Updating an Existing List Item* names, used on purpose.
+- **The call**: The first line is the block's own text, written as it should stand (for a heading, its `## ` line, whose title this call also changes if the line differs from the old one; for a list item, its text with its lead-in), and every line after it is the subtree to create, piped in the same call. The call replaces the block's text with what the first line gives, so a block that has a body (see *A heading with a body*) must be given the body in the piped text, or the body is lost:
+  ```bash
+  cat << 'EOF' | aperas update <block-id> --text-only
+  ## Empty
+  - child one
+    - a sub-item
+  - child two
+  ### A sub-heading
+  - item under it
+  EOF
+  ```
+  The block keeps its id, and the new blocks come in the nesting written, with new ids that stay the same across a flush and a restart of the service.
+- **The whole subtree goes in one call**: A list with sub-items and a heading of a deeper level both arrive as written.
+- **A heading with a body**: The paragraph that stands directly under a heading is the heading's own text and not a child block (`show --text` of the heading prints it, and `tree` shows it after the title). The call replaces that text, so a heading line alone as the first line removes the body, with or without children after it. To keep the body, pipe the heading line, then the body paragraph, then the children (a blank line between the heading line and the paragraph is optional, and so is one before the children); the paragraph becomes the text again and the lines after it become the children:
+  ```bash
+  cat << 'EOF' | aperas update <heading-id> --text-only
+  ## Heading
+
+  the body paragraph, as it should stand
+  - child one
+  - child two
+  EOF
+  ```
+  Put the body on the heading line itself (`## Heading body`) and the title becomes `Heading body` and the body is lost. A second body paragraph becomes a child block, and a list after it nests under that paragraph. A list item whose text has two lines behaves the same way: with its first line alone the second line is lost, and with both lines (the second indented) as the first lines of the piped text it is kept.
+- **Once, for a block with no child blocks**: The call does not look at the children the block has, so a repeat on a block that now has them makes a second copy of the subtree in front of the old children, and nothing is reconciled. To add to a block that has children, use `insert` with `--after` or `--before` a child, and a new child serves as an anchor for a move as well:
+  ```bash
+  echo "- another" | aperas insert <block-id> --after <existing-child-id>
+  aperas insert <other-block-id> --after <existing-child-id> < /dev/null    # a move
+  ```
+- **How it differs from the warning**: The warning is about piping a list as the text of a block that should keep its text: the first line is then the list's first item, the block loses its text and the rest become children. Here the first line is the block's own text, so the block keeps it and the rest become the children it did not have.
 
 ---
 
@@ -263,7 +299,7 @@ aperas tree --view comparison-lens
 ---
 
 ## Breadcrumbs in `aperas tree`
-The first line of an `aperas tree` render is a breadcrumb: `aperas://tree/<path>`.
+The first line of an `aperas tree` render is a breadcrumb: `aperas://<graphId>/<path>` (here `aperas://kg.aperas.prj/<path>`; the threads graph is `aperas://threads.<projectId>/<path>`).
 - Represents the walkable path of the starting apex, directly reusable as a `<ref>`.
 - Appears once at the top; child lines are implicitly relative to it.
 - When an unfolded link escapes into an external viewcone, an indented breadcrumb marks the jump.

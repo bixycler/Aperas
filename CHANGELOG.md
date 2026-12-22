@@ -5,6 +5,8 @@ those of the npm package `aperas` and of the workspace in this repository, which
 
 ## Unreleased
 
+- **The default thread size cap is 1000 blocks** (it was 200): a thread warns on a write past it. A project that sets `threadSizeCap` in `aperas.config.json` is unchanged.
+
 ## 0.5.2 - 2026-12-17
 
 Changes to the service, the client and the skills. There is no migration step and the protocol is still 5;

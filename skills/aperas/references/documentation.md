@@ -1,6 +1,6 @@
 # Documentation shape
 
-Status: **v4.17.0** — Reference for how a project's documents are laid out: the concerns, the gradient between them, the Freeflow, the thread of a task, and a suggested start for a new project. Read it when you write a first document, file something, or are unsure where a statement belongs.
+Status: **v4.20.0** — Reference for how a project's documents are laid out: the concerns, the gradient between them, the Freeflow, the thread of a task, and a suggested start for a new project. Read it when you write a first document, file something, or are unsure where a statement belongs.
 
 A document here is a node reference in the graph, not a file on disk (see *An address is not a path on disk* in the base skill). The sections below say what each document holds; the markdown under `artifacts/` is only its projection.
 
@@ -18,8 +18,16 @@ Each topic has one document per concern, kept at `<concern>/<topic>.md` in the g
   - `## Open Issues`, `## Pending Tasks` and `## Resolved`.
   - An entry is a list item with a bold lead-in and the sub-items `Symptom`, `Wanted`, `Closing condition` and `Source`.
   - A resolved entry gains a `Fix` sub-item that links up to the history entry recording the fix.
+  - **A complicated issue is a subtree**: An issue whose content would run past a screen of text is broken down into a subtree under the one block that is the issue, and an issue that is simple stays one item. The block's own text is a bold title, one sentence of claim and any `Filed` date; its children, in this order and leaving out any with no content, are `Symptom`, `Root cause`, `Measurements`, `Not proven`, `Fix directions`, `Workaround` and `Related`. We choose it because the block keeps its id, so every backlink holds, and a reader finds each part in the same place from one issue to the next.
+    - **Root cause**: The established cause comes first, with its rationale as sub-items; a single cause sits directly under it, and several suspected causes sit under a heading that says they are suspected and that no run has attributed the symptom to them.
+    - **Measurements**: One bullet for each figure, tagged measured, read or derived, with its date, its conditions and its caveat.
+    - **Fix directions**: What was proposed or decided, and the measurements still to take; "none decided" only where that is so.
+    - **Bullets**: A bullet is a sentence or two, about 400 characters at most, and a point with several parts becomes sub-items; two sibling bullets that open with the same words are refused by the check of the slug path, so their lead-ins differ.
+    - **Claim strength**: Each claim keeps the strength it was written with ("measured", "read", "derived", "untested", "consistent with"), and nothing is worded as "explains", "shows" or "proves" where the old text said less.
+    - **A restructuring loses nothing**: Every number, date, code span and link target of the old text is found in the new subtree, which is checked by comparing the saved old text with the subtree.
 - **planning**: Steps to implement.
   - `## Implementation Plan`, `## Task Breakdown` and `## Verification Plan`.
+  - **Two places for a todo**: A short-term todo of the topic, to be done in the next few steps, goes in the Freeflow; a long-term todo, or one not sure to be done in a few turns, goes in `planning/<topic>.md`. We choose by how soon it is done, so that a todo does not sit in the Freeflow until it is lost.
 - **history**: Facts in time or state.
   - `## Current Status` and `## Milestones`; a milestone is a list item with a bold lead-in.
 - **discussion**: Reasoning, rejected ideas, motivation, and the workspace of the topic. Its fixed slots, in this order:
@@ -87,7 +95,7 @@ The `aperas-orchestrator` skill sets out the form with a before-and-after exampl
 Only the Grapher promotes. Capture raw in the Freeflow before it is understood, confirm it, then promote.
 
 - **Defects and gaps** become `issues/` entries in the Filing Turn that records them.
-- **Recurring patterns and lessons** go to `concepts.md` at the finishing turn.
+- **Recurring patterns and lessons** go to the concept map (`concepts.md`) at the finishing turn.
 - **Settled outcomes** go to design and history at the finishing turn, and the origin gets its `Promoted to` up link.
 - **A Settled item** moves from Open Questions by a move.
 - **Batches**: In an active design discussion, update the design document for settled decisions only and in batches, not for each answer or example.
@@ -104,13 +112,13 @@ The walk-through, from open to fold:
 4. The Coder changes the code and reports; the orchestrator verifies the diff and tests; the Grapher files the result and marks issues resolved. These three repeat as needed.
 5. Each hand-off zooms the sender's view onto the Ask or Report: the view carries the graph state and the chat only control.
 6. The **finishing turn** (Grapher, last turn of the task), in this order:
-   - Promote what lasts: recurring patterns and lessons to `concepts.md`, settled outcomes to design and history.
+   - Promote what lasts: recurring patterns and lessons to the concept map, settled outcomes to design and history.
    - **Fold** the task's two threads: extract the task's lasting content first, repoint every link into the task from the content graph (find them with `aperas backlinks`), then remove the blocks. Leave a stub: the task heading with one item naming what was extracted, links to the destinations and the `Transcript` paths; a turn that yielded a lesson keeps its heading as a sub-stub linked to the lesson, and a chain that yielded nothing leaves no stub. Only the Grapher folds, both threads, the finished task only.
    - Update the topic's `## Dashboard`.
    - Run `aperas check-links`, then project and stage.
    - Prune only as a fallback when a fold is not possible.
 
-A thread has a size cap (200 blocks by default, set by `threadSizeCap` in `aperas.config.json`) and warns on a write past it; the fold is how a thread shrinks.
+A thread has a size cap (1000 blocks by default, set by `threadSizeCap` in `aperas.config.json`) and warns on a write past it; the fold is how a thread shrinks.
 
 ## 5. A suggested start for a new project
 

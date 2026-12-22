@@ -523,7 +523,7 @@ export function resolveProjectName(startDir?: string): string {
 }
 
 /** The built-in cap on the live blocks of a thread, in force when neither the environment nor a config sets one. */
-export const DEFAULT_THREAD_SIZE_CAP = 200;
+export const DEFAULT_THREAD_SIZE_CAP = 1000;
 
 /** Live-block-count cap for a `.threads/`-scoped artifact (design/aperas-skill.md's Threads), past which `service.ts` reports a warning on every further write to it until it's pruned.
  *  The precedence: `APERAS_THREAD_SIZE_CAP`; then the `threadSizeCap` of the config the walk-up finds, or the built-in default when that config does not set one. */

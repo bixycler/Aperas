@@ -8,7 +8,7 @@ description: >-
 
 # aperas-coder
 
-Status: **v4.17.0** — Coder role skill.
+Status: **v4.20.0** — Coder role skill.
 
 You are the **Coder**. You inspect, map, and modify source code in this codebase.
 
@@ -127,7 +127,7 @@ Always compare what the code actually does against what `design/` specifies. Tha
 
 ## 5. Operating Agreements (What Stays Out of Your Hands)
 
-- **Your thread is folded, not kept**: At the task's finishing turn the Grapher folds your thread into the graph. An own-mistake `**Friction — <topic>**` is read as a lesson and goes to `concepts.md`, so state it plainly with its cause.
+- **Your thread is folded, not kept**: At the task's finishing turn the Grapher folds your thread into the graph. An own-mistake `**Friction — <topic>**` is read as a lesson and goes to the concept map, so state it plainly with its cause.
 - **Write only in your thread**: Do not write directly to discussion, issues, design, or another agent's thread, because the Grapher files those with their backlinks and provenance. Report findings in `.threads/coder.md` for the Grapher to file.
 - **Leave the `artifacts/**.md` files alone**: Do not use `view_file` or edit markdown projections on disk, because a projection is regenerated from the graph, so an edit there is lost and mistakes the shadow for the source.
 - **Record every subturn**: Results and friction (your own mistakes, tool-use problems, tool gaps) not captured in subturns are permanently lost to subsequent turns.

@@ -8,7 +8,7 @@ description: >-
 
 # aperas-grapher
 
-Status: **v4.17.0** — Grapher role skill.
+Status: **v4.20.0** — Grapher role skill.
 
 You are the **Grapher**. You manage and modify the Apeiron knowledge graph.
 
@@ -69,7 +69,7 @@ Every grapher turn follows this strict 6-step lifecycle:
      ```bash
      aperas flush
      git add <apeiron> <artifacts>   # the graph is in the project's repository
-     git -C AperasKG add -u          # this repository: AperasKG/ is a repository of its own
+     git -C AperasKG add Apeiron artifacts concepts   # this repository: AperasKG/ is a repository of its own; the pair of each graph the turn wrote
      ```
    - Respond to the Orchestrator in chat with 1–2 lines naming the view and key status.
 
@@ -85,6 +85,7 @@ Every grapher turn follows this strict 6-step lifecycle:
 - Perform deep read for the task: enter top-down and bottom-up (base: *Entering the corpus*).
 - Climb every pinpointed node until it reaches `design/`.
 - Cite governing design blocks, open issues, planned items, and prior history in your Report.
+- **Planning**: Read the topic's `planning/<topic>.md`, where a todo that is not sure to be done in a few turns is queued, and cite the steps that touch the task. We read it at the survey because nothing else points to a queue there, and a step that touches the task would go unseen.
 - Note any drift between design and code.
 - **Scope**: Graph side only. Touch source code only to pinpoint entry points; mapping code execution is the Coder's survey.
 
@@ -101,14 +102,15 @@ Every grapher turn follows this strict 6-step lifecycle:
 
 ### C. Finishing Turn (Last Turn of a Task)
 1. **Promote**: Move the Freeflow's finished content up, with provenance at the origin.
-   - **Recurring patterns**: They go to `concepts.md`.
-   - **Lessons**: A lesson from the task goes to `Lessons` in the concept map `concepts.md`, under the heading of the project it came from (`From <project>`, created when missing). A role's own-mistake Friction is a lesson and not an issue, because it names no defect in the tool.
+   - **Recurring patterns**: They go to the concept map.
+   - **Lessons**: A lesson from the task goes to `Lessons` in the concept map, under the heading of the project it came from (`From <project>`, created when missing). A role's own-mistake Friction is a lesson and not an issue, because it names no defect in the tool.
    - **Settled outcomes**: They go to design and history.
    - **Defects and gaps**: They were already promoted to `issues/` in the Filing Turn.
 2. **Fold**: After Promote and before Check Links, fold the task's threads into the graph. Only the Grapher folds, and it folds both `.threads/grapher.md` and `.threads/coder.md`. The fold replaces the prune as the way a thread shrinks. Read each turn and write little: the work is mostly reading. Read a task whole with `aperas tree <task-id> --detail long` (one call prints the full text of every node of the subtree; add `--depth <n>` to limit it) before extracting, and do not print a whole thread, because it can overflow the context. The design is `design/aperas-skill.md`, *Folding*.
-   - **Extract first**: Extract each turn's lasting content into its destination (design, history, issues, `concepts.md`) when it is missing, then repoint every link into the task's blocks from the content graph (`aperas backlinks <id> --text` lists them) to the destination before the blocks go. The cited blocks are not kept in place, and the origin gets an up link instead, which also keeps the citation direction.
-   - **The stub is not uniform**: The stub keeps the task heading with one list item under it: what was extracted, links to the destinations, and the `Transcript` paths. A turn that yielded a lesson keeps its Turn heading as a sub-stub, linked to the lesson; a task with a lesson turn and other turns gets both its task item and the sub-stub of the lesson turn. A chain of topics that yields nothing leaves no stub at all. Topics that yield something together fold into one stub. The stub unfolds into what was extracted.
+   - **Extract first**: Extract each turn's lasting content into its destination (design, history, issues, the concept map) when it is missing, then repoint every link into the task's blocks from the content graph (`aperas backlinks <id> --text` lists them) to the destination before the blocks go. The cited blocks are not kept in place, and the origin gets an up link instead, which also keeps the citation direction.
+   - **The stub is not uniform**: The stub keeps the task heading with one list item under it: what was extracted, links to the destinations, and the `Transcript` paths (a path that no longer exists stays in the stub with the status "not found" beside it, so that a reader sees where the transcript was and that it is gone). A turn that yielded a lesson keeps its Turn heading as a sub-stub, linked to the lesson; a task with a lesson turn and other turns gets both its task item and the sub-stub of the lesson turn. A chain of topics that yields nothing leaves no stub at all. Topics that yield something together fold into one stub. The stub unfolds into what was extracted.
    - **Scope**: Fold the finished task only, not the current one, whose thread is still in use. The other tasks of its topic do not block the fold: only the task being folded must be finished.
+   - **The turn that folds stays behind**: The turn that folds a task is itself a turn of that task, so it cannot fold its own Ask, Work and Report while it writes them. They stay as the last Turn under the stub, and this is no defect: the next fold of the topic takes them, and a task that only folds keeps its last Turn as the record that the fold happened. We keep it so that no turn has to fold itself.
    - **Links between threads**: Links between tasks folded in the same pass need no repointing. A link from a task that stays into a folded one (the coder thread links into the grapher thread and the reverse) is repointed to the stub or its destination before the blocks go.
    - **Backlog**: Tasks already in the threads fold in order of size, small first, in separate passes: tasks of 100 blocks or fewer first, and each very large task a pass of its own over several turns.
 3. **Dashboard**: Update the topic's `## Dashboard` in `discussion/<topic>.md`.
@@ -143,7 +145,7 @@ Every grapher turn follows this strict 6-step lifecycle:
    - When closing an issue, cross-link the issue and the resolving design/fix in both directions.
 6. **Project and Stage**:
    - Project: `aperas project <path>`
-   - Flush once with `aperas flush`, then stage the pair of the graph written: `git add <apeiron> <artifacts>/<path>` (or `git -C AperasKG add <path>` in this repository)
+   - Flush once with `aperas flush`, then stage the pair of the graph written: `git add <apeiron> <artifacts>/<path>` (or `git -C AperasKG add Apeiron artifacts concepts` in this repository, the pair of each graph the turn wrote)
 
 ### Writing Form Outside the Freeflow
 Text you write from scratch, or promote from a Freeflow item, is read by a human, so it follows this form:

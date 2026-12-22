@@ -61,11 +61,22 @@ ID_RE = re.compile(r"(?:#id/|aperas://id/)(BlockNode:[0-9A-Z]+)")
 STATUS_RE = re.compile(r"^Status:\s+\*\*v(\d+(?:\.\d+)*)\*\*", re.M)
 
 
+def graph_id_of(apeiron: Path) -> str:
+    """The id of the graph whose Apeiron folder is `apeiron`: the `graphId` of its `aperas.graph.json`, else `tree`."""
+    try:
+        gid = json.loads((apeiron / "aperas.graph.json").read_text()).get("graphId")
+    except (OSError, ValueError, AttributeError):
+        gid = None
+    return gid if isinstance(gid, str) and gid else "tree"
+
+
 def graph_dir_from_config(base: Path) -> Path | None:
-    """The first graph's Apeiron directory that the `aperas.config.json` in `base` names, when it exists.
+    """The Apeiron directory of the graph that the `aperas.config.json` in `base` points at, when the config exists.
 
     The config lists its graphs as `graphs: [{ "apeiron": ..., "artifacts": ... }]` (a single record or a
     plain path stands for a list of one); the older `graph: { "apeiron": ... }` form is read too.
+    The graph is the one whose id `default` names. With one graph and no `default` it is that one. With several graphs
+    and no `default`, or a `default` that names none of them, the script stops with an error.
     """
     cfg_file = base / "aperas.config.json"
     if not cfg_file.is_file():
@@ -77,15 +88,28 @@ def graph_dir_from_config(base: Path) -> Path | None:
     graphs = cfg.get("graphs", cfg.get("graph"))
     if isinstance(graphs, (str, dict)):
         graphs = [graphs]
+    dirs = []
     for g in graphs or []:
         rel = str(Path(g) / "Apeiron") if isinstance(g, str) else (g or {}).get("apeiron")
         if rel and (base / rel).is_dir():
-            return (base / rel).resolve()
-    return None
+            dirs.append((base / rel).resolve())
+    if not dirs:
+        return None
+    default = cfg.get("default")
+    if default:
+        for d in dirs:
+            if graph_id_of(d) == default:
+                return d
+        sys.exit(f"{cfg_file}: `default` names the graph {default!r}, which is none of its graphs "
+                 f"({', '.join(graph_id_of(d) for d in dirs)})")
+    if len(dirs) > 1:
+        sys.exit(f"{cfg_file} names {len(dirs)} graphs and no `default`: set the field `default` to the id of the graph "
+                 f"to check ({', '.join(graph_id_of(d) for d in dirs)})")
+    return dirs[0]
 
 
 def find_graph_dir() -> Path:
-    """The graph's Apeiron directory: the config's first graph from the caller's directory up, else the standard layout.
+    """The graph's Apeiron directory: the config's default graph from the caller's directory up, else the standard layout.
 
     The fallback is the two-repository layout of the Aperas checkout (`AperasKG/Apeiron` beside the skills' repository).
     """

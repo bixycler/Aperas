@@ -423,9 +423,9 @@ describe('the project graphs: threads.<projectId> and views.<projectId>', () => 
 describe('the cap on the size of a thread: the environment, then the config found, then the built-in', () => {
   const CAP = 'APERAS_THREAD_SIZE_CAP';
 
-  test('a config that sets no threadSizeCap gets the built-in 200', () => {
-    assert.equal(DEFAULT_THREAD_SIZE_CAP, 200);
-    assert.equal(resolveEffectiveThreadSizeCap(config(withId())), 200);
+  test('a config that sets no threadSizeCap gets the built-in 1000', () => {
+    assert.equal(DEFAULT_THREAD_SIZE_CAP, 1000);
+    assert.equal(resolveEffectiveThreadSizeCap(config(withId())), 1000);
   });
 
   test('a config that sets it gets its value', () => {

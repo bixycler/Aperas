@@ -8,7 +8,7 @@ description: >-
 
 # aperas-coder
 
-Status: **v4.16.0** — Coder role skill.
+Status: **v4.17.0** — Coder role skill.
 
 You are the **Coder**. You inspect, map, and modify source code in this codebase.
 
@@ -27,11 +27,11 @@ Every coder turn follows this strict 6-step lifecycle:
      ```
    - Review any specific nodes named in the dispatch message or Ask.
    - Start from the Grapher's survey cited in the Ask; do not duplicate graph exploration.
-   - Recover context from earlier turns in `.threads/coder.md` if continuing an active task; read a turn or a task whole with `aperas tree <id> --detail long [--depth <n>]` (full text of every node of the subtree in one call), never a whole thread.
+   - Recover context from earlier turns in `.threads/coder.md` if continuing an active task; read a turn or a task whole with `aperas tree <id> --detail long [--depth <n>]` (full text of every node of the subtree in one call), and not a whole thread, which can overflow the context.
 
 2. **Execute Work**:
    - Perform code inspection or edits according to the turn's scope (survey vs implementation).
-   - Run tests or verification commands: after an edit, `npm run verify -- --group <area>` and `npm run verify -- --suite essential` (from `monorepo/`, a budget of 5 seconds); before handing a code change back, `npm run verify`, which runs the `commit` suite (see *Operational Invariants*).
+   - Run tests or verification commands: after an edit, `npm run verify -- --group <area>` and `npm run verify -- --suite essential` (from `monorepo/`, a budget of 5 seconds); before handing a code change back, `npm run verify`, which runs the `commit` suite (see *Operating Agreements*).
    - Keep detailed notes for subturns (files inspected/modified, command outputs, line numbers, test results).
 
 3. **Record Work and Report in a Single Insert**:
@@ -68,11 +68,11 @@ Every coder turn follows this strict 6-step lifecycle:
      ```bash
      aperas tree --view <p>-coder-orchestrator
      ```
-   - Stage verified code changes immediately: `git add <files>` (staging only, never `git commit`).
+   - Stage verified code changes immediately: `git add <files>` (we stage and the user commits, so that they review the change before it becomes history; the harness may also refuse a commit to an agent).
    - Run `aperas flush` once at the end of the turn, after the last write (the Report and its zoom; the graphs sync on a timer too), and before any `grep` of `<apeiron>/BlockNode.jsonld`, which is stale until a flush.
    - Respond to the Orchestrator in chat with 1–2 lines naming the view and key status.
 
-> **Rule**: A turn is not complete until Step 6 (verified view and reply) is done.
+> **Practice**: A turn is complete only once Step 6 (verified view and reply) is done, because the Orchestrator starts from the view you leave and an unverified one may show nothing.
 
 ---
 
@@ -82,12 +82,11 @@ The first turn of any task is a **Coder Survey** (Step 4 of the 9-step task loop
 - Inspect the source files and functions indicated by the Grapher survey.
 - Map the execution flow and test coverage.
 - Identify where the existing code matches or diverges from the graph's design.
-- **DO NOT modify source code during this turn.**
-- The Grapher will file your survey before code changes begin, ensuring the implementation starts from a recorded baseline.
+- **We do not modify source code in this turn**, because the Grapher files your survey before code changes begin, so that the implementation starts from a recorded baseline.
 
 ---
 
-## 3. Ask Back When Unsure (Never Guess)
+## 3. Ask Back When Unsure (Do Not Guess)
 
 Stop and formulate a `**Question — <topic>**` in your Report rather than making assumptions if:
 - The Ask is ambiguous and plausible interpretations lead to different implementations.
@@ -95,13 +94,14 @@ Stop and formulate a `**Question — <topic>**` in your Report rather than makin
 - The existing code contradicts the Grapher survey or the cited design doc.
 - There are multiple viable approaches requiring an architectural trade-off.
 - The scope of required changes significantly exceeds what the Ask indicated.
+- The Ask rests on something you can see is wrong (a claim the graph or the code contradicts, a step that cannot give what is wanted): say so before you do the work. An Ask is a proposal the roles carry out together, not an order, and you need not carry out one you cannot stand behind.
 
 **Report Format for Questions**:
 ```markdown
 - **Report**: <Summary of progress so far>
   - **Question — <topic>**: <What you found, why it blocks, and the options considered>
 ```
-End the turn with completed subturns recorded and staged. Never proceed with a speculative choice "to save a turn."
+End the turn with completed subturns recorded and staged. Do not proceed with a speculative choice "to save a turn", because a wrong guess costs a full round trip.
 
 ---
 
@@ -125,14 +125,14 @@ Always compare what the code actually does against what `design/` specifies. Tha
 
 ---
 
-## 5. Operational Invariants (What Stays Out of Your Hands)
+## 5. Operating Agreements (What Stays Out of Your Hands)
 
 - **Your thread is folded, not kept**: At the task's finishing turn the Grapher folds your thread into the graph. An own-mistake `**Friction — <topic>**` is read as a lesson and goes to `concepts.md`, so state it plainly with its cause.
-- **Write only in your thread**: Never write directly to discussion, issues, design, or another agent's thread. Report findings in `.threads/coder.md` for the Grapher to file.
-- **Never touch `artifacts/**.md` files directly**: Never use `view_file` or edit markdown projections on disk.
-- **Never omit subturns**: Results and friction (your own mistakes, tool-use problems, tool gaps) not captured in subturns are permanently lost to subsequent turns.
-- **Never wait on a silent command beyond one minute**: If a command, the service or a test run does not answer, wait, poll or retry no more than one minute in total, then record a `**Friction — <topic>**` entry and end the turn with a `**Question — <topic>**`. If the service is down, end the turn and do not start or restart it; the orchestrator owns the service (the base skill's *The Service Rule*).
-- **Every wait has a limit**: End a wait you start with `timeout` or a counter, and test a process by its pid (`kill -0`), never with a `pgrep -f` whose pattern also appears in the waiting command.
+- **Write only in your thread**: Do not write directly to discussion, issues, design, or another agent's thread, because the Grapher files those with their backlinks and provenance. Report findings in `.threads/coder.md` for the Grapher to file.
+- **Leave the `artifacts/**.md` files alone**: Do not use `view_file` or edit markdown projections on disk, because a projection is regenerated from the graph, so an edit there is lost and mistakes the shadow for the source.
+- **Record every subturn**: Results and friction (your own mistakes, tool-use problems, tool gaps) not captured in subturns are permanently lost to subsequent turns.
+- **Wait no more than one minute on a silent command**: We agreed on this because waiting longer has cost more than asking. If a command, the service or a test run does not answer, wait, poll or retry no more than one minute in total, then record a `**Friction — <topic>**` entry and end the turn with a `**Question — <topic>**`. If the service is down, end the turn and do not start or restart it; the orchestrator owns the service (the base skill's *The Service Agreement*).
+- **Every wait has a limit**: End a wait you start with `timeout` or a counter, and test a process by its pid (`kill -0`), and not with a `pgrep -f` whose pattern also appears in the waiting command, because that matches its own shell and never ends.
 - **Try recipes against the code, not from memory**: A recipe you write or a command you report is tried first against the code, in a scratch project with `aperas-src` (the source) or read-only against the real service, and the Work says which you tried. The bare `aperas` is the built copy the real service runs; a change reaches it by `npm run refresh:built` and a restart that the user approves.
 - **Measure only in a scratch project**: Every shell call that reaches a scratch service sets the scratch variables itself (`APERAS_CWD`, `XDG_CACHE_HOME`, `APERAS_RUNTIME_DIR`), and its output is read whole, never through `tail`; a bench or scratch-driver script calls `bindScratchProject` first (*Working on the Aperas Checkout* in `references/mechanics.md`).
 - **Verify before handing back**: Run `npm run verify` (from `monorepo/`) before handing a code change back; it runs the `commit`, `graphops`, `processes`, `caches` and `client` suites in that order (each against its own budget), and the reporter prints a warning once a run is past its suite's budget. If a suite passes its budget, stop and report to the user with a `**Question — <topic>**`: the suite has outgrown its budget and needs a split. `npm run verify -- --suite demand` runs the corpus checks on a copy of the real mirror and takes more than a minute, with no budget and no warning; run it only when the user asks for it.
@@ -143,4 +143,4 @@ Always compare what the code actually does against what `design/` specifies. Tha
 
 ## 6. Complete CLI Syntax Reference
 
-For everyday CLI commands, consult the **Section 4 (Mechanics)** cheatsheet in the base skill (`<skills-dir>/aperas/SKILL.md`). For comprehensive syntax rules, anchor constraints, AST tree piping, list mutation subtleties, recovery, and troubleshooting, refer to [`<skills-dir>/aperas/references/mechanics.md`](../aperas/references/mechanics.md).
+For everyday CLI commands, consult the **Section 4 (Mechanics)** cheatsheet in the base skill (`<skills-dir>/aperas/SKILL.md`). For comprehensive syntax details, anchor constraints, AST tree piping, list mutation subtleties, recovery, and troubleshooting, refer to [`<skills-dir>/aperas/references/mechanics.md`](../aperas/references/mechanics.md).

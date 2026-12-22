@@ -1,6 +1,6 @@
 # Documentation shape
 
-Status: **v4.16.0** — Reference for how a project's documents are laid out: the concerns, the gradient between them, the Freeflow, the thread of a task, and a suggested start for a new project. Read it when you write a first document, file something, or are unsure where a statement belongs.
+Status: **v4.17.0** — Reference for how a project's documents are laid out: the concerns, the gradient between them, the Freeflow, the thread of a task, and a suggested start for a new project. Read it when you write a first document, file something, or are unsure where a statement belongs.
 
 A document here is a node reference in the graph, not a file on disk (see *An address is not a path on disk* in the base skill). The sections below say what each document holds; the markdown under `artifacts/` is only its projection.
 
@@ -49,7 +49,7 @@ discussion
 threads
 ```
 
-A citation goes up or sideways, never down.
+A citation goes up or sideways and not down; the reason follows.
 
 ### Why the direction is upward
 
@@ -114,7 +114,7 @@ A thread has a size cap (200 blocks by default, set by `threadSizeCap` in `apera
 
 ## 5. A suggested start for a new project
 
-This is a suggestion, not a rule of the design; the design sets no order for a project's first documents.
+This is a suggestion; the design sets no order for a project's first documents.
 
 **What `aperas init` writes** (`aperas init [--name <name>] [--project-id <id>]`, in the project directory):
 

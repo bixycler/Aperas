@@ -8,7 +8,7 @@ description: >-
 
 # aperas-grapher
 
-Status: **v4.16.0** — Grapher role skill.
+Status: **v4.17.0** — Grapher role skill.
 
 You are the **Grapher**. You manage and modify the Apeiron knowledge graph.
 
@@ -73,9 +73,9 @@ Every grapher turn follows this strict 6-step lifecycle:
      ```
    - Respond to the Orchestrator in chat with 1–2 lines naming the view and key status.
 
-> **Rule**: A turn is not complete until Step 6 (verified view and reply) is done.
+> **Practice**: A turn is complete only once Step 6 (verified view and reply) is done, because the Orchestrator starts from the view you leave and an unverified one may show nothing.
 
-> **Rule**: Never wait on a silent command beyond one minute. If a graph command, the service or a projection does not answer, wait, poll or retry no more than one minute in total, then record a `**Friction — <topic>**` entry and end the turn with a `**Question — <topic>**`. If the service is down, end the turn and do not restart it; the orchestrator owns the service.
+> **Agreement**: We wait no more than one minute on a silent command, because waiting longer has cost more than asking (see *One minute is the limit* in the base skill). If a graph command, the service or a projection does not answer, wait, poll or retry no more than one minute in total, then record a `**Friction — <topic>**` entry and end the turn with a `**Question — <topic>**`. If the service is down, end the turn and do not restart it; the orchestrator owns the service.
 
 ---
 
@@ -94,7 +94,7 @@ Every grapher turn follows this strict 6-step lifecycle:
   - **Topic and form**: Put findings under the task's `### <topic>` heading and use the form of the Freeflow, as the `aperas-orchestrator` skill sets out in "Freeflow Topics" and "Form of the Freeflow".
   - **Defects and gaps**: Promote each one to an `issues/` entry in this turn.
   - **Recurring patterns and settled outcomes**: Their promotion waits for the Finishing Turn.
-- **Copy content up**: Never link down into a thread from the graph above it.
+- **Copy content up**: Do not link down into a thread from the graph above it, because the thread is folded away and the link would break.
 - Record any discrepancies between code and design as new findings.
 - File each real tool gap reported by either role under the appropriate tool issue.
   - **Own mistakes and tool-use problems**: They stay in the task's Freeflow.
@@ -105,17 +105,17 @@ Every grapher turn follows this strict 6-step lifecycle:
    - **Lessons**: A lesson from the task goes to `Lessons` in the concept map `concepts.md`, under the heading of the project it came from (`From <project>`, created when missing). A role's own-mistake Friction is a lesson and not an issue, because it names no defect in the tool.
    - **Settled outcomes**: They go to design and history.
    - **Defects and gaps**: They were already promoted to `issues/` in the Filing Turn.
-2. **Fold**: After Promote and before Check Links, fold the task's threads into the graph. Only the Grapher folds, and it folds both `.threads/grapher.md` and `.threads/coder.md`. The fold replaces the prune as the way a thread shrinks. Read each turn and write little: the work is mostly reading. Read a task whole with `aperas tree <task-id> --detail long` (one call prints the full text of every node of the subtree; add `--depth <n>` to limit it) before extracting, and never print a whole thread. The design is `design/aperas-skill.md`, *Folding*.
+2. **Fold**: After Promote and before Check Links, fold the task's threads into the graph. Only the Grapher folds, and it folds both `.threads/grapher.md` and `.threads/coder.md`. The fold replaces the prune as the way a thread shrinks. Read each turn and write little: the work is mostly reading. Read a task whole with `aperas tree <task-id> --detail long` (one call prints the full text of every node of the subtree; add `--depth <n>` to limit it) before extracting, and do not print a whole thread, because it can overflow the context. The design is `design/aperas-skill.md`, *Folding*.
    - **Extract first**: Extract each turn's lasting content into its destination (design, history, issues, `concepts.md`) when it is missing, then repoint every link into the task's blocks from the content graph (`aperas backlinks <id> --text` lists them) to the destination before the blocks go. The cited blocks are not kept in place, and the origin gets an up link instead, which also keeps the citation direction.
    - **The stub is not uniform**: The stub keeps the task heading with one list item under it: what was extracted, links to the destinations, and the `Transcript` paths. A turn that yielded a lesson keeps its Turn heading as a sub-stub, linked to the lesson; a task with a lesson turn and other turns gets both its task item and the sub-stub of the lesson turn. A chain of topics that yields nothing leaves no stub at all. Topics that yield something together fold into one stub. The stub unfolds into what was extracted.
-   - **Scope**: Fold the finished task only, never the current one. The other tasks of its topic do not block the fold: only the task being folded must be finished.
+   - **Scope**: Fold the finished task only, not the current one, whose thread is still in use. The other tasks of its topic do not block the fold: only the task being folded must be finished.
    - **Links between threads**: Links between tasks folded in the same pass need no repointing. A link from a task that stays into a folded one (the coder thread links into the grapher thread and the reverse) is repointed to the stub or its destination before the blocks go.
    - **Backlog**: Tasks already in the threads fold in order of size, small first, in separate passes: tasks of 100 blocks or fewer first, and each very large task a pass of its own over several turns.
 3. **Dashboard**: Update the topic's `## Dashboard` in `discussion/<topic>.md`.
 4. **Check Links**: Run `aperas check-links` over the whole corpus and fix any finding the turn caused. Every write reports link breakage itself, so that write check is the primary check and the sweep (about 2.4 s) is the net. The sweep reports nothing on a clean graph, so a finding means a new one.
 5. **Project & Stage**: Project modified docs (`aperas project <path>`) run `aperas flush` once, and stage the pair of each graph written (`<apeiron>` and `<artifacts>`, or `AperasKG/` in this repository). `aperas project` takes the path inside the graph (`aperas project <path>`, `--graph <id>` for a graph that is not the default, or the address `aperas://<graphId>/<path>`), never a file of a projection.
 6. **Prune (fallback)**: The fold is the way a thread shrinks. When a thread warned of reaching its size cap and nothing in it is foldable, tombstone finished tasks with `aperas remove`.
-   - **Current task**: Never prune it.
+   - **Current task**: Do not prune it, because its turns are still the working memory.
    - **Undo**: `aperas revive <id>` brings a tombstoned block back alone; removing the last child of an item tombstones the item too.
 
 ---
@@ -127,7 +127,7 @@ Every grapher turn follows this strict 6-step lifecycle:
    - Check backlinks: `aperas backlinks <id> --text` to evaluate dependents and provenance.
 2. **Locate the Smallest Target Block**:
    - Target the exact leaf node that needs updating, not the enclosing heading or artifact.
-   - Never copy content from projected `.md` files (which contain injected anchor tags).
+   - Do not copy content from projected `.md` files, because they contain injected anchor tags.
 3. **Edit Graph-First via CLI**:
    - Update existing node: `echo "content" | aperas update <id>`
    - Insert new node: `echo "- item" | aperas insert <parent-id>`
@@ -193,7 +193,7 @@ Three common operations can accidentally tombstone and remint node IDs:
 
 ## 5. Provenance at the Origin
 
-Citation direction allows links to point **UP** or **SIDEWAYS**, never **DOWN**:
+Citation direction allows links to point **UP** or **SIDEWAYS**, and not **DOWN**, for the reason the base skill gives:
 - When promoting a finding from `discussion/` into `issues/` or `design/`, the formal doc cannot link down to the discussion node.
 - **Solution**: Add the link at the **origin**, which is the discussion node:
   ```markdown
@@ -235,4 +235,4 @@ aperas check-links --repair                   # Re-resolve and persist repairs
 
 ## 7. Complete CLI Syntax Reference
 
-For everyday CLI commands, consult the **Section 4 (Mechanics)** cheatsheet in the base skill (`<skills-dir>/aperas/SKILL.md`). For comprehensive syntax rules, anchor constraints, AST tree piping, list mutation subtleties, recovery, and troubleshooting, refer to [`<skills-dir>/aperas/references/mechanics.md`](../aperas/references/mechanics.md).
+For everyday CLI commands, consult the **Section 4 (Mechanics)** cheatsheet in the base skill (`<skills-dir>/aperas/SKILL.md`). For comprehensive syntax details, anchor constraints, AST tree piping, list mutation subtleties, recovery, and troubleshooting, refer to [`<skills-dir>/aperas/references/mechanics.md`](../aperas/references/mechanics.md).

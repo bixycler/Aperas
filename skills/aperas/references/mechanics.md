@@ -1,13 +1,13 @@
 # Aperas CLI Mechanics Reference
 
-Status: **v4.16.0** — On-demand reference manual for advanced graph mutations, AST parsing rules, CLI syntax subtleties, and troubleshooting. Consulted by subagents when executing non-trivial graph operations.
+Status: **v4.17.0** — On-demand reference manual for advanced graph mutations, AST parsing details, CLI syntax subtleties, and troubleshooting. Consulted by subagents when executing non-trivial graph operations.
 
 ---
 
 ## Table of Contents
 
 - [Wikilink & Link Syntax](#wikilink--link-syntax)
-- [Anchor Placement — The Bold-Colon Rule](#anchor-placement--the-bold-colon-rule)
+- [Anchor Placement — The Colon Outside the Bold](#anchor-placement--the-colon-outside-the-bold)
 - [Sketching a Structure](#sketching-a-structure)
 - [Markdown Subtree AST Parsing & Multi-Node Piping](#markdown-subtree-ast-parsing--multi-node-piping)
 - [Moving a Node (`insert` with No Body)](#moving-a-node-insert-with-no-body)
@@ -31,7 +31,7 @@ Status: **v4.16.0** — On-demand reference manual for advanced graph mutations,
 ---
 
 ## Wikilink & Link Syntax
-The stored form of every internal reference is `[title](aperas://id/<ID>)`, with `<ID>` the full `Kind:snowflake` id of the target, for example `[the rule](aperas://id/BlockNode:00E5KCY8T8002)` or `[the document](aperas://id/ArtifactNode:00E5KCY580000)`.
+The stored form of every internal reference is `[title](aperas://id/<ID>)`, with `<ID>` the full `Kind:snowflake` id of the target, for example `[the entry](aperas://id/BlockNode:00E5KCY8T8002)` or `[the document](aperas://id/ArtifactNode:00E5KCY580000)`.
 - **Write the canonical form**: Put `aperas://id/<ID>` in the text you pipe to `insert` and `update`, and read links in the same form from `show --text`, `tree` and `unfold`. No agent computes a relative path or an anchor.
 - **The compatible form is for browsing a projected file**: `aperas project` writes `[title](../folder/file.md#id/BlockNode:<ID>)` into the Markdown on disk from the target's current location, so that a browser can follow it. It is never the form to write or to copy back from a projected file.
 - **Other input forms are converted**: `insert`, `update` and `ingest` turn a relative path with an `#id/` fragment, a relative path to a whole document, and `aperas://tree/<path>` into the canonical form where they resolve, and the line `Links: N resolved, M dangling, K changed.` reports it. Do not rely on this: an anchor-only fragment (`file.md#heading`) is kept as written.
@@ -41,7 +41,7 @@ The stored form of every internal reference is `[title](aperas://id/<ID>)`, with
 
 ---
 
-## Anchor Placement — The Bold-Colon Rule
+## Anchor Placement — The Colon Outside the Bold
 In list items, the lead-in colon must sit **outside** the bold span:
 - `**Term**: text` (CORRECT)
 - `**Term:** text` (INCORRECT — rejected by lead-in detector; anchor gets spliced into random text).
@@ -122,7 +122,7 @@ aperas insert <node-id> --after <anchor-id> < /dev/null
   - Updating an item never changes its position in the list (ordered or unordered, its sequence position is preserved). To reorder or renumber, update the parent heading with the complete list.
 - **Deliberately blank text**: A bare `- ` (bullet with nothing after it) clears the item's text while allowing children to be attached.
 - **Title Tracking**: The title updates if text has a bold lead-in (`**Term**: ...`). Without one, title falls back to the item's ID.
-- **Symmetry Rule**: Whichever piece you do not restate without `--text-only` is wiped. If you pipe only text with no children and no `--text-only`, existing children are tombstoned. Restate whichever side you are not modifying, or use `--text-only`.
+- **What an update wipes**: Whichever piece you do not restate without `--text-only` is wiped. If you pipe only text with no children and no `--text-only`, existing children are tombstoned. Restate whichever side you are not modifying, or use `--text-only`.
 
 ---
 
@@ -167,7 +167,7 @@ A piped `echo "..."` silently drops nested double quotes in bash (`"foo "bar" ba
 ---
 
 ## Service State & Recovery
-Read the service before touching it; the rule for who may start, stop or kill it is *The Service Rule* in the base skill.
+Read the service before touching it; who may start, stop or kill it is agreed in *The Service Agreement* in the base skill.
 ```bash
 aperas --version                  # the version of the CLI; does not touch the service
 aperas service status             # one state word and its details; starts, stops and clears nothing

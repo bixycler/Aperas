@@ -67,6 +67,7 @@ export default defineSuite(import.meta.url, [
   '../service/codeFingerprint.test.ts',
   '../service/ops.test.ts',
   '../service/cliText.test.ts',
+  '../service/projectDryRunBytes.test.ts',
   '../service/renderedLines.test.ts',
   '../service/httpApiHandler.test.ts',
   '../service/docFiles.test.ts',

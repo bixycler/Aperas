@@ -1,6 +1,6 @@
 # Documentation shape
 
-Status: **v4.20.0** — Reference for how a project's documents are laid out: the concerns, the gradient between them, the Freeflow, the thread of a task, and a suggested start for a new project. Read it when you write a first document, file something, or are unsure where a statement belongs.
+Status: **v4.21.0** — Reference for how a project's documents are laid out: the concerns, the gradient between them, the Freeflow, the thread of a task, and a suggested start for a new project. Read it when you write a first document, file something, or are unsure where a statement belongs.
 
 A document here is a node reference in the graph, not a file on disk (see *An address is not a path on disk* in the base skill). The sections below say what each document holds; the markdown under `artifacts/` is only its projection.
 

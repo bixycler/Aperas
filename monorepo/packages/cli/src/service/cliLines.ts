@@ -496,8 +496,12 @@ export function projectOutput(path: string, result: ReturnType<typeof runProject
       afterNo: ['[aperas project] Skipped — nothing was written. Re-run with --force, or answer yes, to overwrite.'],
     };
   }
-  // A dry run prints the markdown as `console.log` does: each element followed by a newline, the last empty one included when the markdown ends in a newline.
-  if (dryRun) return { lines: result.markdown.split('\n'), exit: 0 };
+  // A dry run prints the bytes the write would: each element is followed by a newline, so the markdown that ends in a newline gives its lines without the empty one that the split leaves after it.
+  if (dryRun) {
+    const lines = result.markdown.split('\n');
+    if (result.markdown.endsWith('\n')) lines.pop();
+    return { lines, exit: 0 };
+  }
   return { lines: [], exit: 0, write: { file: result.targetFile, markdown: result.markdown, afterWrite: [`[aperas project] Projected '${path}' to '${result.targetFile}'.`] } };
 }
 

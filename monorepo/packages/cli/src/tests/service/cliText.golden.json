@@ -352,7 +352,7 @@
     "stderr": ""
   },
   "project a dry run": {
-    "stdout": "# Beta <a name='id/BlockNode:<id6>' class='aperas-anchor aperas-id'></a>\n\nBeta intro.\n\n## Early <a name='id/BlockNode:<id30>' class='aperas-anchor aperas-id'></a>\n\n## Beta Section <a name='id/BlockNode:<id7>' class='aperas-anchor aperas-id'></a>\n\nBeta section text, changed.\n\n## Middle <a name='id/BlockNode:<id29>' class='aperas-anchor aperas-id'></a>\n\nMiddle text.\n\n## Other <a name='id/BlockNode:<id8>' class='aperas-anchor aperas-id'></a>\n\nOther text, changed.\n\n",
+    "stdout": "# Beta <a name='id/BlockNode:<id6>' class='aperas-anchor aperas-id'></a>\n\nBeta intro.\n\n## Early <a name='id/BlockNode:<id30>' class='aperas-anchor aperas-id'></a>\n\n## Beta Section <a name='id/BlockNode:<id7>' class='aperas-anchor aperas-id'></a>\n\nBeta section text, changed.\n\n## Middle <a name='id/BlockNode:<id29>' class='aperas-anchor aperas-id'></a>\n\nMiddle text.\n\n## Other <a name='id/BlockNode:<id8>' class='aperas-anchor aperas-id'></a>\n\nOther text, changed.\n",
     "stderr": ""
   },
   "project": {
